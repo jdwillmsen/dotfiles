@@ -7,8 +7,7 @@ here must hold for any model; tool-specific rules live in that tool's own file. 
 
 ## Working Style
 
-- Be concise. Fix what was asked — no unsolicited refactors or speculative
-  features.
+- Be concise. Fix what was asked; no unsolicited refactors or speculative features.
 - Reproduce a bug end-to-end before fixing it, and run the check that proves
   a fix before calling it done. Report failures with their output.
 - Optimize for correctness and review cost, not development time: models
@@ -67,8 +66,7 @@ touched block; never comment out dead code. Match surrounding density.
   dispatched agent's work depends on an open PR, start every worktree from
   that PR's branch (`git worktree add <path> -b <branch> origin/<pr-branch>`;
   `gwta` takes no start point) and tell each agent its base and what is
-  pending in it. A stale base yields claims the open PR falsifies, invisible
-  in review because each diff reads fine alone.
+  pending in it.
 
 ## Commits
 
@@ -160,21 +158,18 @@ unsure, classify up. Put the result on the PR and ticket as labels
   approval is the owner's own review or chat message naming that PR, never an
   agent's. The captain merges on chat only via `merge-captain approve-from-chat`: the owner's whole
   T3 message, exactly `approve owner/repo#N <full 40-char head sha>` (show them that line, and that a retraction must name owner/repo#N).
-- **A PR that needs an approving review is opened as the bot.** GitHub blocks
-  self-approval and these repos have one maintainer, so one opened under the
-  human's `gh` auth can only merge by bypass. Before `gh pr create`,
-  check the base branch for a required approval or CODEOWNERS gate in both
-  rulesets (`gh api repos/<owner>/<repo>/rules/branches/<base>`) and classic
-  protection (`.../branches/<base>/protection`); an access error is not a
-  "no". If gated, author it as `jdwlabs-agent-bot` (jdwlabs repos; elsewhere,
-  say so first). Method: dotfiles `docs/bot-authored-prs.md`.
-  The merge captain approves R0–R2 org PRs as `merge-captain-approver` once the
-  tier's review is done.
+- **A PR that needs an approving review is opened as the bot** (self-approval
+  is blocked and these repos have one maintainer). Before `gh pr create`, check
+  the base branch for a required approval or CODEOWNERS gate in both rulesets
+  (`gh api repos/<owner>/<repo>/rules/branches/<base>`) and classic protection
+  (`.../branches/<base>/protection`); an access error is not a "no". If gated,
+  author it as `jdwlabs-agent-bot` (jdwlabs repos; elsewhere, say so first).
+  Method: dotfiles `docs/bot-authored-prs.md`. The merge captain approves R0-R2
+  org PRs as `merge-captain-approver` once the tier's review is done.
 - **Link every PR to the T3 Code thread that owns it** (where the
-  `link_pull_request` tool exists): call it right after any PR is created,
-  including PRs a subagent opened — briefs tell subagents to return the PR URL
-  so the parent can link it — and before finishing, compare
-  `list_thread_pull_requests` with the PRs you touched and link what is missing.
+  `link_pull_request` tool exists): right after any PR is created, including a
+  subagent's (briefs ask subagents to return the PR URL); before finishing,
+  compare `list_thread_pull_requests` with PRs you touched and link what is missing.
 - Title `type(scope): short description`, under 70 chars. **Body is for the
   reviewer, ~150 words max**, only sections with content: *Why* (1–3 sentences); *Needs attention* —
   risky spots as `file:line` and the feedback wanted; *Risk/rollout* only if
@@ -182,9 +177,8 @@ unsure, classify up. Put the result on the PR and ticket as labels
   lists, restated diff, pasted prompts, logs or unticked checkboxes. Every
   claim must match the final diff — rewrite the body after the last push.
 - **Every PR you mention in a reply is a full link**, `[owner/repo#N](url)`,
-  never a bare `#N` or `repo #N`: the owner works across many repos and orgs,
-  so a bare number names no repository and cannot be opened. This covers
-  summaries, tables and status reports, not only PRs you create.
+  never a bare `#N` or `repo #N` (it names no repository), in summaries, tables
+  and status reports too, not only PRs you create.
 - **In review loops, fix only what each finding is about.** Decline what the
   reviewer marked nit or out of scope, with a one-line reason on the thread —
   never a security finding or one from the tier's required review. File

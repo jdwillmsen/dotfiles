@@ -1604,6 +1604,10 @@ expect 24 needs-human
 [ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged after the label was removed"
 chat 1 24 "lgtm live#24 $(hs 24)"
 grep -q 'withdrawn when its label was removed' "$out" || fail "a withdrawn approval was re-armed" "$(cat "$out")"
+# A different, new message for the same head does not re-arm it either.
+t3 m-24b thr-1 web user 2026-10-23T19:30:00Z "approve live#24 $(hs 24)"
+chat 1 24 "approve live#24 $(hs 24)"
+grep -q 'withdrawn when its label was removed' "$out" || fail "a new message re-armed a withdrawn head" "$(cat "$out")"
 [ "$(count '^pr edit 24 .*--add-label approved/owner-chat' "$S/gh.log")" = 1 ] || fail "the label was put back" "$(cat "$S/gh.log")"
 
 # 15: a row whose label step never finished does not count, even with a label from an earlier head still on.
@@ -1617,7 +1621,11 @@ printf '{"repo":"acme/live","pr":36,"head":"%s","thread":"thr-1","message":"m-36
 want 0 run
 expect 36 needs-human
 [ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged on a row whose label step never finished"
-# A retry finishes it: same message, no second comment or row, then the marker.
+# With the label off (the run above took it off), a retry cannot tell a failure from a withdrawal: refused.
+chat 1 36 "approve live#36 $(hs 36)"
+grep -q 'half-done recording of this approval has no label' "$out" || fail "a label-less pending row was finished" "$(cat "$out")"
+# With the label on, a retry finishes it: same message, no second comment or row, then the marker.
+fx pr 36 "headRefOid=$(hsha 36)" 'labels=[{"name":"approved/owner-chat"}]'
 chat 0 36 "approve live#36 $(hs 36)"
 [ "$(count '^pr comment 36 .*' "$S/gh.log")" -le 1 ] && [ "$(grep -c '"quote"' "$STATE/chat-approvals.jsonl")" = 1 ] &&
     grep -q '"status": "labelled"' "$STATE/chat-approvals.jsonl" || fail "a retry did not finish the pending row" "$(cat "$STATE/chat-approvals.jsonl")"
@@ -1853,6 +1861,18 @@ echo 4 >"$S/unlabel_at_26"
 want 0 run
 expect 26 skipped "chat approval withdrawn"
 [ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged after the label was withdrawn mid-run"
+
+# The label goes between the merge's own read and the last check: that check reads GitHub afresh and stops it.
+newcase
+chat_pr 40
+t3 m-40 thr-1 web user 2026-10-23T19:00:00Z "approve live#40 $(hs 40)"
+chat 0 40 "approve live#40 $(hs 40)"
+fx pace 1 lane=claude-opus provider=claudeAgent model=claude-opus-5-5
+fx rev claude 1 approve
+echo 5 >"$S/unlabel_at_40"
+want 0 run
+expect 40 skipped "chat approval withdrawn"
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged after the label went during the last check"
 
 # What approve-from-chat refuses, with nothing written: the owner typed exactly this, and it is still not a plain
 # approval. Every bypass the reviews found is here.

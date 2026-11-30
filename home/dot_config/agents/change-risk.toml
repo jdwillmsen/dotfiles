@@ -236,21 +236,42 @@ tier = "R3"
 content = ['\brm\s+(-[a-zA-Z]+\s+|--[a-z-]+\s+)+(/(?!tmp/[A-Za-z0-9_.-]*[A-Za-z0-9_-](\s|[\x22\x27]|$))|~|[\x22\x27]?\$HOME)', '\bkubectl\s+delete\b', '\bterraform\s+destroy\b', '\bgit\s+push\b[^\n;|&]*\s(-f\b|--force\b|\+[^\s]+)', '(?i)\bDROP\s+(TABLE|DATABASE|SCHEMA)\b', '(?i)\bTRUNCATE\s+TABLE\b', '(?i)\bDELETE\s+FROM\b(?![^;]*\bWHERE\b)']
 exclude = ["**/*.md", "docs/**", "tests/**", "**/test_*.sh"]
 
-# Lab and crew files that name FWB, or fwb-seed's ports (31300, 31301,
-# 31310-31329, public 19135), point at a real players' world, which the
-# lab-pg-crew exception must never reach. Comment lines are skipped because the
-# lab charts explain themselves against FWB throughout: `#` and `//` lines, a
-# block comment that runs to the end of its line, and a `*/` with only `}}`
-# after it. A line opening with `*` is scanned, since `* )` and `*fwb*)` are
-# shell case arms. Test and doc excludes stay outside charts/*/templates,
-# which renders every file it holds into prd.
+# Lab and crew files that name FWB point at a real players' world, which the
+# lab-pg-crew exception must never reach. Comment-only lines are skipped
+# because the lab charts explain themselves against FWB throughout: `#` and
+# `//` lines, a block comment that runs to the end of its line, and a `*/`
+# with only `}}` after it. A line opening with `*` is scanned, since `* )` and
+# `*fwb*)` are shell case arms. A template that singles out a unit by id
+# (`eq .id "crew-23"`) names no FWB text and is not caught. Test and doc
+# excludes stay outside charts/*/templates, which renders every file it holds
+# into prd.
 [[rule]]
 id = "fwb-reference"
 tag = "players"
 tier = "R3"
 repos = ["jdwillmsen/jdw-deployments", "jdwillmsen/gameops"]
-content = ['(?i)^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![a-z])fwb',
-           '^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![0-9])(3130[01]|313[12][0-9]|19135)(?![0-9])']
+content = ['(?i)^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![a-z])fwb']
+exclude = ["*.md", "docs/**", "tests/**", "tools/tests/**", "tools/**/test_*", "tools/**/test-*",
+           "packs/**/*.md",
+           "minecraft/**/*.md", "minecraft/**/docs/**", "minecraft/**/tests/**", "minecraft/**/*_test.go",
+           "minecraft/**/*.test.*", "minecraft/**/test_*", "minecraft/**/test-*"]
+
+# The same guard for the ports of FWB (31132, 31134, 31160-31179, public
+# 19132) and fwb-seed (31300, 31301, 31310-31329, public 19135), in decimal or
+# hex, with or without `_` separators or leading hex zeros. Only in
+# jdw-deployments, where these ports are FWB's: 19132 is also Bedrock's
+# default, which gameops crew code uses for its own local servers. Ports
+# written any other way (octal, arithmetic, split strings) are not caught. The
+# public relay ranges 19160-19179 and 19200-19219 are deliberately not
+# matched: the charts only ever write them beside the NodePorts they map to
+# (31160-31179, 31310-31329), which are.
+[[rule]]
+id = "fwb-port"
+tag = "players"
+tier = "R3"
+repos = ["jdwillmsen/jdw-deployments"]
+content = ['^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![0-9_])(3_?1_?3_?0_?[01]|3_?1_?3_?[12]_?[0-9]|3_?1_?1_?3_?[24]|3_?1_?1_?[67]_?[0-9]|1_?9_?1_?3_?[25])(?![0-9_])',
+           '(?i)^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![0-9a-z_])0x(_?0)*_?(7_?a_?4_?[45ef]|7_?a_?5_?[0-9a-f]|7_?a_?6_?[01]|4_?a_?b_?[cf]|7_?9_?9_?[ce]|7_?9_?b_?[89a-f]|7_?9_?c_?[0-9ab])(?![0-9a-f_])']
 exclude = ["*.md", "docs/**", "tests/**", "tools/tests/**", "tools/**/test_*", "tools/**/test-*",
            "packs/**/*.md",
            "minecraft/**/*.md", "minecraft/**/docs/**", "minecraft/**/tests/**", "minecraft/**/*_test.go",

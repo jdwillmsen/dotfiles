@@ -1136,7 +1136,7 @@ lab_diff R2 "      server: crew-lab"
 lab_diff R2 "  # An idle unit holds what an FWB AFK bot holds."
 lab_diff R3 "      chest: *fwbSeedDeliveryChest"
 lab_diff R3 "        port: 31301"
-grep -q 'fwb-reference,R3,charts/crew-lab/values.yaml' "$out" || fail "an fwb-seed port gave no fwb-reference reason" "$(cat "$out")"
+grep -q 'fwb-port,R3,charts/crew-lab/values.yaml' "$out" || fail "an fwb-seed port gave no fwb-port reason" "$(cat "$out")"
 lab_diff R3 "        nodePort: 31315"
 lab_diff R2 "        port: 31302"
 lab_diff R2 "  # fwb-seed listens on 31301."
@@ -1158,6 +1158,15 @@ lab_diff R3 "{{/* endpoint */}}    server: minecraft-fwb"
 lab_diff R2 "{{- /* An idle unit holds what an FWB AFK bot holds. */}}"
 lab_diff R3 "        {{- /* seed */}} port: 31301"
 
+# FWB's own ports, and both servers' ports in hex or with `_`, are R3 too.
+for port in 31132 31134 31160 31179 19132 31_301 0x7A45 0x7a_45 0x79B8 0x4ABC; do
+    lab_diff R3 "        port: $port"
+done
+lab_diff R2 "        port: 31180"
+lab_diff R2 "        port: 0x7A46"
+lab_diff R3 "        port: 0x00007A45"
+lab_diff R2 "        port: 0x00007A46"
+
 # Test-looking files under a chart's templates render into prd, so the test
 # excludes never reach them.
 lab_file_diff() {
@@ -1177,6 +1186,29 @@ grep -q fwb-reference "$out" && fail "a repo test file tripped fwb-reference" "$
 # A chart's own docs are scanned too: only repo-level docs and tests are skipped.
 lab_file_diff R3 charts/crew-lab/README.md "crew-23 plays on fwb-seed."
 lab_file_diff R3 charts/crew-lab/docs/units.md "crew-23 plays on fwb-seed."
+
+# FWB's ports count only in jdw-deployments: 19132 is also Bedrock's default,
+# which gameops crew code uses for its own local servers. FWB's name counts in
+# both repos.
+crew_repo="$tmp/crew-repo"
+new_repo "$crew_repo"
+printf '# base\n' >"$crew_repo/README.md"
+commit_all "$crew_repo" base
+git -C "$crew_repo" update-ref refs/remotes/origin/main HEAD
+crew_line() {
+    local want="$1" path="$2" line="$3"
+    git -C "$crew_repo" reset -q --hard origin/main
+    mkdir -p "$crew_repo/$(dirname "$path")"
+    printf '%s\n' "$line" >>"$crew_repo/$path"
+    commit_all "$crew_repo" change
+    ( cd "$crew_repo" && "$cc" --rules "$rules" --repo jdwillmsen/gameops ) >"$out" 2>"$err"
+    grep -qx "tier: $want" "$out" || fail "gameops $path line '$line' did not classify $want" "$(cat "$out")"
+}
+crew_line R1 minecraft/crew/internal/config/config.go '	port, err := intInRange("MC_PORT", 19132, 1, maxPort)'
+crew_line R1 minecraft/crew/lab/compose.yaml '      - "127.0.0.1:19132:19132/udp"'
+crew_line R1 minecraft/crew/loadtest/run.sh 'HOST=127.0.0.1 LPORT=19132 BASE=18100'
+crew_line R3 minecraft/crew/internal/config/config.go '	if strings.Contains(lab, "fwb") {'
+grep -q 'fwb-reference,R3' "$out" || fail "an FWB name in gameops gave no fwb-reference reason" "$(cat "$out")"
 
 # A plain crew-lab template change stays R2. crew-23's own values file is R3 by
 # path, since its port, image or plan edits need not name FWB.

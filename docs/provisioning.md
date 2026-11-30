@@ -218,7 +218,7 @@ These run as part of `chezmoi apply` and need no root:
 | Script | Installs |
 |---|---|
 | `run_before_29-install-claude-code.sh` | Claude Code's native build, the only install that updates itself (migrates a winget/brew/npm install with `claude install`); on Windows also moves `~/.local/bin` to the front of the user PATH. Runs every apply so a failed first install is retried |
-| `run_once_42-install-cli-tools.sh` | ripgrep, delta, fd, eza, zoxide, starship, fzf, direnv, nvim, btop, sox (Claude Code voice mode's recorder, useful only on a host that has a microphone of its own), cmake, bubblewrap (Codex sandbox) |
+| `run_once_42-install-cli-tools.sh` | ripgrep, delta, fd, eza, zoxide, starship, fzf, direnv, nvim, btop, sox (Claude Code voice mode's recorder, useful only on a host that has a microphone of its own), cmake, bubblewrap (Codex sandbox), xvfb, x11vnc, novnc (agent-browser's display stack, on apt hosts) |
 | `run_onchange_43-install-agent-clis.sh.tmpl` | the CLIs the agent skills drive — version-pinned, see below |
 | `run_once_45-install-python-tools.sh` | uv, pipx |
 | `run_once_46-install-cloud-clis.sh` | terraform (kept at or above a minimum version), aws, gcloud, az |

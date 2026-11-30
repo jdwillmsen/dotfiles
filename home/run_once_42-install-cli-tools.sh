@@ -11,6 +11,9 @@ set -euo pipefail
 # bwrap is Linux-only by nature — it is the kernel-namespace sandbox Codex puts
 # its own tool calls inside. Without it Codex falls back to a bundled copy and
 # says so on every invocation.
+# Xvfb, x11vnc and websockify are agent-browser's display stack. The websockify
+# row installs novnc, which depends on websockify and also ships the viewer
+# pages agent-browser serves from /usr/share/novnc.
 TOOLS='
 rg|ripgrep|BurntSushi.ripgrep.MSVC|ripgrep|ripgrep|ripgrep
 delta|git-delta|dandavison.delta|delta|git-delta|git-delta
@@ -25,6 +28,9 @@ btop|btop|aristocratos.btop4win|btop|btop|
 sox|sox||sox|sox|
 cmake|cmake|Kitware.CMake|cmake|cmake|
 bwrap||||bubblewrap|
+Xvfb||||xvfb|
+x11vnc||||x11vnc|
+websockify||||novnc|
 '
 
 # apt is the only manager here that needs root. `chezmoi apply` runs unattended

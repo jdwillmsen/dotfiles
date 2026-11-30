@@ -1158,6 +1158,26 @@ lab_diff R3 "{{/* endpoint */}}    server: minecraft-fwb"
 lab_diff R2 "{{- /* An idle unit holds what an FWB AFK bot holds. */}}"
 lab_diff R3 "        {{- /* seed */}} port: 31301"
 
+# Test-looking files under a chart's templates render into prd, so the test
+# excludes never reach them.
+lab_file_diff() {
+    local want="$1" path="$2" line="$3"
+    git -C "$lab_repo" reset -q --hard origin/main
+    mkdir -p "$lab_repo/$(dirname "$path")"
+    printf '%s\n' "$line" >>"$lab_repo/$path"
+    commit_all "$lab_repo" change
+    ( cd "$lab_repo" && "$cc" --rules "$rules" --repo jdwillmsen/jdw-deployments ) >"$out" 2>"$err"
+    grep -qx "tier: $want" "$out" || fail "$path line '$line' did not classify $want" "$(cat "$out")"
+}
+for path in test-x.yaml tests/x.yaml x.test.yaml test_x.yaml x.md docs/x.yaml; do
+    lab_file_diff R3 "charts/crew-lab/templates/$path" "server: minecraft-fwb-seed"
+done
+lab_file_diff R2 tools/tests/test-crew-units.sh "other = {\"crew-23\": \"fwb-afk-bot-2\"}"
+grep -q fwb-reference "$out" && fail "a repo test file tripped fwb-reference" "$(cat "$out")"
+# A chart's own docs are scanned too: only repo-level docs and tests are skipped.
+lab_file_diff R3 charts/crew-lab/README.md "crew-23 plays on fwb-seed."
+lab_file_diff R3 charts/crew-lab/docs/units.md "crew-23 plays on fwb-seed."
+
 # A plain crew-lab template change stays R2. crew-23's own values file is R3 by
 # path, since its port, image or plan edits need not name FWB.
 exc_diff jdwillmsen/jdw-deployments R2 charts/crew-lab/values.yaml

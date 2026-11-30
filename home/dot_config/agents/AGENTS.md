@@ -120,7 +120,7 @@ unsure, classify up. Put the result on the PR and ticket as labels
   model scoreboard can raise what a model may do (`lanes.toml`), never what a
   tier requires.
 - Read your own diff before you open any PR. Merge R0–R2 yourself once its gate is met, via the repo's rebase merge; leave
-  R3 for the human. After merging, run the repo's rollout and confirm it live.
+  R3 for the human or for the captain on a recorded chat approval (Pull Requests). After merging, run the repo's rollout and confirm it live.
 
 ## Tickets — Stuck Work and Handoffs
 
@@ -159,7 +159,7 @@ unsure, classify up. Put the result on the PR and ticket as labels
 - **Never submit an approving review as the owner or with their login.** R3
   approval is the owner's own review or chat message naming that PR, never an
   agent's. The captain merges on chat only via `merge-captain approve-from-chat`: the owner's whole
-  T3 message, exactly `approve repo#N <full 40-char head sha>` (show them that line, and that a retraction must name repo#N).
+  T3 message, exactly `approve owner/repo#N <full 40-char head sha>` (show them that line, and that a retraction must name owner/repo#N).
 - **A PR that needs an approving review is opened as the bot.** GitHub blocks
   self-approval and these repos have one maintainer, so one opened under the
   human's `gh` auth can only merge by bypass. Before `gh pr create`,

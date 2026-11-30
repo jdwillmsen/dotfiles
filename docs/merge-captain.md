@@ -122,8 +122,8 @@ full 40-character sha. An agent asking for approval shows the exact line to copy
 how to take it back, for example:
 
 ```
-Approve: approve jdwillmsen/dotfiles#150 5f37f9634a2b1da1999f05e37743572979e825
-To withdraw later, send any message naming jdwillmsen/dotfiles#150, e.g. hold dotfiles#150
+Approve: approve jdwillmsen/dotfiles#150 5f37f96342b79a1da1999f05e37743572979e825
+To withdraw later, send any message naming jdwillmsen/dotfiles#150, e.g. hold jdwillmsen/dotfiles#150
 ```
 
 Any shorter prefix is refused. The agent that pushes the code can make two commits that
@@ -137,8 +137,11 @@ are `approve`, `approved`, `lgtm`, `ship it` and `merge it`; the PR is `repo#N`,
 `owner/repo#N` or its URL. Anything else is refused, including a message with no sha or
 a 39-character one, "go dotfiles#150 <sha>", "approve dotfiles#150 <sha> if Opus
 agrees", a pasted command line, backticks, `>` and any non-ASCII character (zero-width
-spaces, curly apostrophes, dashes). The sha must be the PR's current head, so a push
-of any other commit, including one pushed back after the approval, voids it.
+spaces, curly apostrophes, dashes). The sha must be the PR's current head. A push of any
+other commit stops the merge while that commit is the head; once a run has seen it, the
+label is off and the approval cannot be re-armed. If the branch goes back to the
+approved commit before any run sees the other one, the approval still counts: it is
+the exact code the owner approved.
 
 The message itself is the proof, not the agent's say-so. The command opens T3 Code's
 own store (`~/.t3/userdata/statev2.sqlite`, read-only) and looks in that thread for a
@@ -161,8 +164,13 @@ it looks like it holds a credential, the repository is not `live`, the captain i
 paused or a run holds its lock, or the PR is not open. Otherwise, under the run lock,
 it posts one comment (marker `merge-captain:chat-approval`, the thread, the message
 id, its time and the owner's full message as T3 holds it), appends a row to
-`chat-approvals.jsonl` in the state directory and then adds the `approved/owner-chat`
-label. Recording the same message again changes nothing.
+`chat-approvals.jsonl` in the state directory, adds the `approved/owner-chat` label and
+only then writes the `labelled` row that makes the approval count. A row without it,
+from a run that failed part-way, never counts, even with a label from an earlier head
+still on. Recording the same message again finishes a half-done recording (label and
+`labelled` row, no second comment) and otherwise changes nothing; once the approval
+was finished, a missing label means it was withdrawn, and the command refuses to put
+it back.
 
 A run then treats that PR as the owner-approved exception to step 4, and only while
 all of these hold:
@@ -177,11 +185,13 @@ all of these hold:
   reviewer `agent-pace` assigns for R3 (Opus), and a `changes` verdict blocks.
 
 A push voids the approval: the sha no longer matches, the next run takes the label off
-and comments `needs-human`. If T3 cannot be read (store missing, schema changed),
-nothing counts and the PR stays with the owner. The approver App still never approves
-above R2 and never as the owner, so on a repository whose ruleset requires an
-approving review the PR stops at `blocked` `merge state BLOCKED` (or `skipped` `R3
-above R2` where `approver = true`) until the owner approves on GitHub.
+and comments `needs-human`. The owner's messages are read again right before the merge,
+so a retraction sent while the review runs stops it. If T3 cannot be read (store
+missing, schema changed), the PR waits as `t3-unreadable` with its label kept, and is
+checked again next run. The approver App never approves above R2 and never as the
+owner, so where the ruleset requires an approving review an owner-approved R3 stops as
+`blocked` before any review is spent (`merge state BLOCKED` without `approver = true`),
+until the owner approves on GitHub.
 
 This check stops mistakes, not a hostile agent. `statev2.sqlite` is owned by the same
 user every agent runs as (mode 644, so writable by that user), and so is the T3 server

@@ -539,6 +539,7 @@ class DiffParser:
         self.lines = 0
         self.total = 0
         self.truncated = False
+        self.unread = set()
         self._known = set()
         self._file = None
         self._current = None
@@ -586,6 +587,18 @@ class DiffParser:
             for old, new in f["candidates"]:
                 self._add(old)
                 self._add(new)
+        if f is not None and f.get("binary"):
+            # A binary diff shows no lines, so nothing in it was read.
+            for old, new in f["candidates"]:
+                for raw in (old, new):
+                    key = canon(raw, set()) if raw else None
+                    if key:
+                        self.unread.add(key)
+            for side in ("minus", "plus"):
+                if f.get(side):
+                    key = canon(f[side], set())
+                    if key:
+                        self.unread.add(key)
         self._file = None
 
     def _sure(self, raw):
@@ -639,6 +652,10 @@ class DiffParser:
             self._sure(path_token(line.split(" from ", 1)[1]))
         elif line.startswith(("rename to ", "copy to ")):
             self._current = self._sure(path_token(line.split(" to ", 1)[1]))
+        elif line.startswith(("Binary files ", "GIT binary patch")):
+            if self._file is None:
+                self._begin()
+            self._file["binary"] = True
         elif line.startswith("@@ "):
             m = HUNK_HEADER.match(line)
             if m:
@@ -682,7 +699,7 @@ def pr_inputs(number, repo):
         cmd += ["--repo", repo]
     parser = stream_diff(cmd, None, True, f"gh pr diff {number}")
     changed = None if parser.truncated else parser.changed
-    return parser.paths, parser.bad, parser.lines, changed
+    return parser.paths, parser.bad, parser.lines, changed, parser.unread
 
 
 def diff_inputs(root, base):
@@ -746,7 +763,7 @@ def diff_inputs(root, base):
         lines += len(added)
         if changed is not None and key:
             changed.setdefault(key, []).extend(added)
-    return paths, bad, lines, changed
+    return paths, bad, lines, changed, parser.unread
 
 
 def read_paths(value):
@@ -806,7 +823,7 @@ def _path_in_scope(exc, path):
 
 
 def classify(paths, bad, lines, changed, plan_text, policy, repo, repo_known, content_scanned, explain,
-             scan_skipped=False):
+             scan_skipped=False, unread=frozenset()):
     reasons = []
     warnings = []
     tags = set()
@@ -899,7 +916,7 @@ def classify(paths, bad, lines, changed, plan_text, policy, repo, repo_known, co
     # (an FWB name in a lab file), so a path whose lines were not all read
     # keeps the tier its rule set.
     for row, rule, exc in lowered:
-        if changed is not None and row["where"] not in clipped_where:
+        if changed is not None and row["where"] not in clipped_where and row["where"] not in unread:
             continue
         row["rule"], row["tier"] = rule["id"], rule["tier"]
         best = max(best, TIER_INDEX[rule["tier"]])
@@ -1055,13 +1072,14 @@ def main(argv):
     bad = set()
     content_scanned = None
     scan_skipped = False
+    unread = set()
     if args.files is not None:
         paths, bad = read_paths(args.files)
         lines = 0
         changed = None
         content_scanned = False
     elif args.pr is not None:
-        paths, bad, lines, changed = pr_inputs(args.pr, args.repo)
+        paths, bad, lines, changed, unread = pr_inputs(args.pr, args.repo)
         content_scanned = changed is not None
         scan_skipped = changed is None
     elif args.plan and not (args.diff or args.base):
@@ -1075,12 +1093,12 @@ def main(argv):
             fail("not a git repository")
     else:
         base = resolve_base(args.base, root)
-        paths, bad, lines, changed = diff_inputs(root, base)
+        paths, bad, lines, changed, unread = diff_inputs(root, base)
         content_scanned = changed is not None
         scan_skipped = changed is None
 
     result = classify(paths, bad, lines, changed, plan_text, policy, repo, repo_known, content_scanned,
-                      args.explain, scan_skipped)
+                      args.explain, scan_skipped, unread)
     emit_result(result)
 
     if args.fail_at and TIER_INDEX[result["tier"]] >= TIER_INDEX[args.fail_at]:

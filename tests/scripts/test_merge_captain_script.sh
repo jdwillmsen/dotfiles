@@ -441,6 +441,8 @@ with open(f"{S}/{name}.calls", "a") as f:
                         "gh_token": "GH_TOKEN" in os.environ, "api_key": "SOME_API_KEY" in os.environ,
                         "provider_key": "PLATFORMCTL_JDWLABS_NVIDIA_API_KEY" in os.environ,
                         "lockdown": os.environ.get("OPENCODE_CONFIG_CONTENT", "")}) + "\n")
+if os.path.exists(f"{S}/rev_hook"):
+    subprocess.run(["bash", f"{S}/rev_hook"], check=True)
 if os.path.exists(f"{S}/rev_{name}_{k}.nap"):
     time.sleep(float(open(f"{S}/rev_{name}_{k}.nap").read()))
 if os.path.exists(f"{S}/rev_{name}_{k}.sleep"):
@@ -1520,17 +1522,19 @@ grep -q '"name": "approved/owner-chat"' "$S/pr_21.json" || fail "chat approval l
 grep -q "\"head\": \"$SHA21\"" "$STATE/chat-approvals.jsonl" && grep -q '"message": "m-21"' "$STATE/chat-approvals.jsonl" &&
     grep -q "\"quote\": \"approve live#21 $(hs 21)!\"" "$STATE/chat-approvals.jsonl" ||
     fail "chat approval not in state" "$(cat "$STATE/chat-approvals.jsonl" 2>/dev/null)"
-grep -n '' "$S/gh.log" | grep -E 'pr comment 21|--add-label approved/owner-chat' | head -2 | cut -d: -f1 | tr '\n' ' ' >"$S/order"
-python3 -I - "$S/order" <<'PY' || fail "the label went on before the comment"
+python3 -I - "$S/gh.log" <<'PY' || fail "the comment did not come before the label" "$(cat "$S/gh.log")"
 import sys
-a, b = map(int, open(sys.argv[1]).read().split())
-sys.exit(0 if a < b else 1)
+lines = open(sys.argv[1]).read().splitlines()
+c = next((i for i, x in enumerate(lines) if x.startswith("pr comment 21 ")), None)
+lab = next((i for i, x in enumerate(lines) if x.startswith("pr edit 21 ") and "--add-label approved/owner-chat" in x), None)
+sys.exit(0 if c is not None and lab is not None and c < lab else 1)
 PY
+grep -q '"status": "labelled"' "$STATE/chat-approvals.jsonl" || fail "no labelled marker after recording" "$(cat "$STATE/chat-approvals.jsonl")"
 [ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "recording an approval merged"
 # Recording the same message again changes nothing.
 chat 0 21 "approve live#21 $(hs 21)!"
 grep -q '^already: true' "$out" || fail "a repeat record is not idempotent" "$(cat "$out")"
-[ "$(count '^pr comment 21' "$S/gh.log")" = 1 ] && [ "$(wc -l <"$STATE/chat-approvals.jsonl")" = 1 ] ||
+[ "$(count '^pr comment 21' "$S/gh.log")" = 1 ] && [ "$(wc -l <"$STATE/chat-approvals.jsonl")" = 2 ] ||
     fail "a repeat record wrote again" "$(cat "$S/gh.log")"
 # explain and a run: R3 is reviewed at R3 (agent-pace picks the reviewer) and merged with the head pinned.
 want 0 explain acme/live#21
@@ -1598,6 +1602,63 @@ PY
 want 0 run
 expect 24 needs-human
 [ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged after the label was removed"
+chat 1 24 "lgtm live#24 $(hs 24)"
+grep -q 'withdrawn when its label was removed' "$out" || fail "a withdrawn approval was re-armed" "$(cat "$out")"
+[ "$(count '^pr edit 24 .*--add-label approved/owner-chat' "$S/gh.log")" = 1 ] || fail "the label was put back" "$(cat "$S/gh.log")"
+
+# 15: a row whose label step never finished does not count, even with a label from an earlier head still on.
+newcase
+chat_pr 36
+t3 m-36 thr-1 web user 2026-10-23T19:00:00Z "approve live#36 $(hs 36)"
+fx pr 36 "headRefOid=$(hsha 36)" 'labels=[{"name":"approved/owner-chat"}]'
+mkdir -p "$STATE"
+printf '{"repo":"acme/live","pr":36,"head":"%s","thread":"thr-1","message":"m-36","quote":"approve live#36 %s","at":"2026-10-23T19:00:00Z"}\n' \
+    "$(hsha 36)" "$(hs 36)" >"$STATE/chat-approvals.jsonl"
+want 0 run
+expect 36 needs-human
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged on a row whose label step never finished"
+# A retry finishes it: same message, no second comment or row, then the marker.
+chat 0 36 "approve live#36 $(hs 36)"
+[ "$(count '^pr comment 36 .*' "$S/gh.log")" -le 1 ] && [ "$(grep -c '"quote"' "$STATE/chat-approvals.jsonl")" = 1 ] &&
+    grep -q '"status": "labelled"' "$STATE/chat-approvals.jsonl" || fail "a retry did not finish the pending row" "$(cat "$STATE/chat-approvals.jsonl")"
+
+# 3: the owner retracts while the review runs; the merge reads T3 again and does not go ahead.
+newcase
+chat_pr 37
+t3 m-37 thr-1 web user 2026-10-23T19:00:00Z "approve live#37 $(hs 37)"
+chat 0 37 "approve live#37 $(hs 37)"
+fx pace 1 lane=claude-opus provider=claudeAgent model=claude-opus-5-5
+fx rev claude 1 approve
+printf 'python3 -I %q t3 m-37b thr-4 mobile user 2026-10-23T19:10:00Z %q\n' "$tmp/fx.py" "hold acme/live#37" >"$S/rev_hook"
+want 0 run
+expect 37 skipped "chat approval withdrawn"
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged after a retraction during the review"
+
+# 4: an unreadable store blocks the merge but keeps the label, so the approval is checked again next run.
+newcase
+chat_pr 38
+t3 m-38 thr-1 web user 2026-10-23T19:00:00Z "approve live#38 $(hs 38)"
+chat 0 38 "approve live#38 $(hs 38)"
+mv "$S/t3.sqlite" "$S/t3.away"
+want 0 run
+expect 38 waiting "t3-unreadable"
+grep -q 'remove-label approved/owner-chat' "$S/gh.log" && fail "the label came off on an unreadable store"
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged with an unreadable store"
+mv "$S/t3.away" "$S/t3.sqlite"
+fx pace 1 lane=claude-opus provider=claudeAgent model=claude-opus-5-5
+fx rev claude 1 approve
+want 0 run
+expect 38 merged "owner chat approval"
+
+# 5: a ruleset that wants an approving review stops an owner-approved R3 before any reviewer is spent.
+APPROVER=1 newcase
+chat_pr 39
+fx pr 39 "headRefOid=$(hsha 39)" reviewDecision=REVIEW_REQUIRED mergeStateStatus=BLOCKED
+t3 m-39 thr-1 web user 2026-10-23T19:00:00Z "approve live#39 $(hs 39)"
+chat 0 39 "approve live#39 $(hs 39)"
+want 0 run
+expect 39 blocked "needs the owner's approving review on GitHub"
+[ ! -e "$S/pace.log" ] || fail "an R3 review was spent on a PR only the owner can approve on GitHub"
 
 # A later owner message that names the PR without approving this head retracts the approval, at record and run time.
 newcase
@@ -1615,6 +1676,13 @@ t3 m-30 thr-1 web user 2026-10-23T19:00:00Z "approve live#30 $(hs 30)"
 t3 m-30b thr-1 web user 2026-10-23T19:05:00Z "hold live#30"
 chat 1 30 "approve live#30 $(hs 30)"
 grep -q 'later message from the owner names acme/live#30' "$out" || fail "recorded over a retraction" "$(cat "$out")"
+# The URL is matched in any case, so an upper-case one still retracts.
+newcase
+chat_pr 30
+t3 m-30 thr-1 web user 2026-10-23T19:00:00Z "approve live#30 $(hs 30)"
+t3 m-30b thr-2 web user 2026-10-23T19:05:00Z "hold https://github.com/acme/live/PULL/30"
+chat 1 30 "approve live#30 $(hs 30)"
+grep -q 'later message from the owner names acme/live#30' "$out" || fail "an upper-case URL retraction was missed" "$(cat "$out")"
 # A later message about another PR is not a retraction.
 newcase
 chat_pr 30
@@ -1673,6 +1741,9 @@ forged() {  # N message-id: an R3 PR carrying the label and a state row that poi
     mkdir -p "$STATE"
     printf '{"repo":"acme/live","pr":%s,"head":"%s","thread":"thr-1","message":"%s","quote":"approve live#%s %s","at":"2026-10-23T19:00:00Z"}\n' \
         "$1" "$(hsha "$1")" "$2" "$1" "$(hs "$1")" >"$STATE/chat-approvals.jsonl"
+    printf '{"repo":"acme/live","pr":%s,"head":"%s","message":"%s","status":"labelled"}\n' \
+        "$1" "$(hsha "$1")" "$2" >>"$STATE/chat-approvals.jsonl"
+    t3 m-filler thr-0 web user 2026-10-23T18:00:00Z "hello"  # the store exists; the forged message may not
 }
 forged_rejected() {  # N why
     want 0 run
@@ -1715,7 +1786,9 @@ newcase
 forged 25 m-25
 t3 m-25 thr-1 web user 2026-10-23T19:00:00Z "approve live#25 $(hs 25)"
 rm -f "$S/t3.sqlite"
-forged_rejected 25 "no T3 store"
+want 0 run
+expect 25 waiting "t3-unreadable"
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] && [ ! -e "$S/pace.log" ] || fail "merged or reviewed with no T3 store"
 newcase
 chat_pr 25
 t3 m-25 thr-1 web user 2026-10-23T19:00:00Z "approve live#25 $(hs 25)"
@@ -1837,20 +1910,30 @@ want 2 approve-from-chat acme/live#27 --thread 'bad thread' --quote "ship it liv
 want 2 approve-from-chat acme/live#27 --thread thr-1
 # A run in progress holds the lock: nothing is recorded under it.
 mkdir -p "$STATE"
-python3 -I - "$STATE/lock" "$tmp/locked" <<'PY' &
+python3 -I - "$STATE/lock" "$tmp/locked" "$tmp/release" <<'PY' &
 import fcntl, os, sys, time
 f = open(sys.argv[1], "w")
 fcntl.flock(f, fcntl.LOCK_EX)
 open(sys.argv[2], "w").close()
-time.sleep(20)
+deadline = time.monotonic() + 120
+while not os.path.exists(sys.argv[3]) and time.monotonic() < deadline:
+    time.sleep(0.1)
 PY
 locker=$!
-until [ -e "$tmp/locked" ]; do sleep 0.1; done
+for _ in $(seq 100); do
+    [ -e "$tmp/locked" ] || ! kill -0 "$locker" 2>/dev/null && break
+    sleep 0.1
+done
+if [ ! -e "$tmp/locked" ]; then
+    kill "$locker" 2>/dev/null || true
+    wait "$locker" 2>/dev/null || true
+    fail "the lock helper never took the lock"
+fi
 chat 1 27 "ship it live#27 $H27"
 grep -q 'run is in progress' "$out" || fail "recorded while a run held the lock" "$(cat "$out")"
-kill "$locker" 2>/dev/null || true
+touch "$tmp/release"
 wait "$locker" 2>/dev/null || true
-rm -f "$tmp/locked"
+rm -f "$tmp/locked" "$tmp/release"
 want 0 pause
 chat 1 27 "ship it live#27 $H27"
 grep -q 'paused' "$out" || fail "recording while paused" "$(cat "$out")"

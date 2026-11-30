@@ -819,11 +819,14 @@ def classify(paths, bad, lines, changed, plan_text, policy, repo, repo_known, co
     content_rules = [r for r in active if r["content"]]
     plan_rules = [r for r in active if r["plan"]]
     clipped = False
+    clipped_where = set()
+    lowered = []
 
     def clip_reason(where):
         nonlocal clipped
         nonlocal best
         clipped = True
+        clipped_where.add(where)
         reasons.append({"rule": "scan-truncated", "tier": "R2", "where": where, "tag": None})
         best = max(best, TIER_INDEX["R2"])
 
@@ -854,7 +857,10 @@ def classify(paths, bad, lines, changed, plan_text, policy, repo, repo_known, co
                                  lambda e: _path_in_scope(e, path))
             if exc:
                 tier, name = exc["tier"], f"{rule['id']} ({exc['id']})"
-            reasons.append({"rule": name, "tier": tier, "where": path, "tag": rule["tag"]})
+            row = {"rule": name, "tier": tier, "where": path, "tag": rule["tag"]}
+            reasons.append(row)
+            if exc:
+                lowered.append((row, rule, exc))
             tags.add(rule["tag"])
             best = max(best, TIER_INDEX[tier])
 
@@ -888,6 +894,18 @@ def classify(paths, bad, lines, changed, plan_text, policy, repo, repo_known, co
                                     "tag": rule["tag"]})
                     tags.add(rule["tag"])
                     best = max(best, TIER_INDEX[rule["tier"]])
+
+    # An exception trusts the content rules to catch what its paths cannot
+    # (an FWB name in a lab file), so a path whose lines were not all read
+    # keeps the tier its rule set.
+    for row, rule, exc in lowered:
+        if changed is not None and row["where"] not in clipped_where:
+            continue
+        row["rule"], row["tier"] = rule["id"], rule["tier"]
+        best = max(best, TIER_INDEX[rule["tier"]])
+        note = f"exception {exc['id']} not applied where content was not fully scanned"
+        if note not in warnings:
+            warnings.append(note)
 
     if plan_text:
         if len(plan_text) > PLAN_SCAN_CAP:

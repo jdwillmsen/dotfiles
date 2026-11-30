@@ -1028,12 +1028,50 @@ exc_paths() {
     got="$(sed -n 's/^tier: //p' "$out")"
     [ "$got" = "$want" ] || fail "$repo $* classified $got, want $want" "$(cat "$out")"
 }
-exc_paths jdwillmsen/jdw-deployments R2 charts/crew-lab/values-prd.yaml charts/crew-lab/templates/crew-deployment.yaml
+# An exception lowers only what the content rules have read in full, so the
+# in-scope cases run as diffs and --files alone keeps R3.
+exc_n=0
+exc_diff() {
+    local repo="$1" want="$2" dir got=0 p
+    shift 2
+    exc_n=$((exc_n + 1))
+    dir="$tmp/exc-diff-$exc_n"
+    new_repo "$dir"
+    printf '# base\n' >"$dir/README.md"
+    commit_all "$dir" base
+    git -C "$dir" update-ref refs/remotes/origin/main HEAD
+    for p in "$@"; do
+        mkdir -p "$dir/$(dirname "$p")"
+        printf 'replicas: 2\n' >>"$dir/$p"
+    done
+    commit_all "$dir" change
+    ( cd "$dir" && "$cc" --rules "$rules" --repo "$repo" ) >"$out" 2>"$err" || got=$?
+    [ "$got" = 0 ] || fail "classifying the $* diff as $repo exited $got" "$(cat "$out" "$err")"
+    got="$(sed -n 's/^tier: //p' "$out")"
+    [ "$got" = "$want" ] || fail "$repo diff of $* classified $got, want $want" "$(cat "$out")"
+}
+exc_diff jdwillmsen/jdw-deployments R2 charts/crew-lab/values-prd.yaml charts/crew-lab/templates/crew-deployment.yaml
+( cd "$tmp/exc-diff-$exc_n" && "$cc" --rules "$rules" --repo jdwillmsen/jdw-deployments --explain ) >"$out"
 grep -qx '  prd-config (lab-pg-crew),R2,charts/crew-lab/values-prd.yaml' "$out" \
     || fail "a lowered hit does not name the exception" "$(cat "$out")"
-exc_paths jdwillmsen/jdw-deployments R2 charts/proving-grounds/values-prd.yaml tools/proving-grounds-lab.py
-exc_paths jdwillmsen/jdw-deployments R2 charts/crew-lab/templates/crew-control-db-externalsecret.yaml
-exc_paths jdwillmsen/gameops R2 minecraft/crew-control/internal/store/store.go minecraft/crew-control/migrations/0007_events.sql
+exc_diff jdwillmsen/jdw-deployments R2 charts/proving-grounds/values-prd.yaml tools/proving-grounds-lab.py
+exc_diff jdwillmsen/jdw-deployments R2 charts/crew-lab/templates/crew-control-db-externalsecret.yaml
+exc_diff jdwillmsen/gameops R2 minecraft/crew-control/internal/store/store.go minecraft/crew-control/migrations/0007_events.sql
+exc_paths jdwillmsen/jdw-deployments R3 charts/crew-lab/values-prd.yaml
+grep -q 'not fully scanned' "$out" || fail "an unscanned lab path gave no warning" "$(cat "$out")"
+
+# A line past the scan cap could hide an FWB name, so it is not lowered.
+exc_n=$((exc_n + 1))
+long_repo="$tmp/exc-diff-$exc_n"
+new_repo "$long_repo"
+mkdir -p "$long_repo/charts/crew-lab"
+printf 'a: 1\n' >"$long_repo/charts/crew-lab/values-prd.yaml"
+commit_all "$long_repo" base
+git -C "$long_repo" update-ref refs/remotes/origin/main HEAD
+python3 -c "open('$long_repo/charts/crew-lab/values-prd.yaml','a').write('x: \"' + 'a' * 5000 + '\" server: minecraft-fwb\n')"
+commit_all "$long_repo" long
+( cd "$long_repo" && "$cc" --rules "$rules" --repo jdwillmsen/jdw-deployments ) >"$out" 2>"$err"
+grep -qx 'tier: R3' "$out" || fail "a truncated lab line was lowered" "$(cat "$out")"
 exc_paths jdwillmsen/jdw-deployments R3 charts/crew-lab/values-prd.yaml charts/minecraft-fwb/values.yaml
 exc_paths jdwillmsen/jdw-deployments R3 charts/minecraft-fwb/values.yaml
 exc_paths jdwillmsen/jdw-deployments R3 charts/fwb-seed/values-prd.yaml

@@ -1187,6 +1187,23 @@ grep -q fwb-reference "$out" && fail "a repo test file tripped fwb-reference" "$
 lab_file_diff R3 charts/crew-lab/README.md "crew-23 plays on fwb-seed."
 lab_file_diff R3 charts/crew-lab/docs/units.md "crew-23 plays on fwb-seed."
 
+# A binary diff shows no lines to scan, so it keeps its rule's tier.
+git -C "$lab_repo" reset -q --hard origin/main
+mkdir -p "$lab_repo/charts/crew-lab/files/worlds/region"
+printf 'mca\0\1\2fwb\0' >"$lab_repo/charts/crew-lab/files/worlds/region/r.0.0.mca"
+commit_all "$lab_repo" binary
+( cd "$lab_repo" && "$cc" --rules "$rules" --repo jdwillmsen/jdw-deployments ) >"$out" 2>"$err"
+grep -qx 'tier: R3' "$out" || fail "a binary world file under the lab was lowered" "$(cat "$out")"
+grep -q 'game-world,R3,charts/crew-lab/files/worlds/region/r.0.0.mca' "$out" \
+    || fail "the binary world file gave no game-world reason" "$(cat "$out")"
+grep -q 'not fully scanned' "$out" || fail "an unread binary gave no warning" "$(cat "$out")"
+printf 'replicas: 2\n' >"$lab_repo/charts/crew-lab/values-prd.yaml"
+commit_all "$lab_repo" text-too
+( cd "$lab_repo" && "$cc" --rules "$rules" --repo jdwillmsen/jdw-deployments --explain ) >"$out" 2>"$err"
+grep -qx '  prd-config (lab-pg-crew),R2,charts/crew-lab/values-prd.yaml' "$out" \
+    || fail "a text lab file beside a binary lost its exception" "$(cat "$out")"
+git -C "$lab_repo" reset -q --hard origin/main
+
 # FWB's ports count only in jdw-deployments: 19132 is also Bedrock's default,
 # which gameops crew code uses for its own local servers. FWB's name counts in
 # both repos.

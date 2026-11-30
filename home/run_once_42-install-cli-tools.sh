@@ -99,4 +99,10 @@ while IFS='|' read -r cmd brew_id winget_id scoop_id apt_id cargo_id; do
     install_one "$cmd" "$brew_id" "$winget_id" "$scoop_id" "$apt_id" "$cargo_id"
 done <<< "$TOOLS"
 
+# websockify on PATH doesn't imply novnc; agent-browser needs /usr/share/novnc.
+# apt-only and non-fatal, like the table rows; no shim needed (novnc ships no binary).
+if [ ! -d /usr/share/novnc ] && command -v apt-get &>/dev/null && sudo -n true 2>/dev/null; then
+    apt_install novnc novnc
+fi
+
 echo "CLI tool provisioning complete"

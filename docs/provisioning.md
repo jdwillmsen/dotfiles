@@ -232,6 +232,11 @@ what chezmoi matches ignore patterns against. Without `47` there is no Go, so
 the statusline build is ignored too and Claude Code keeps its default
 statusline.
 
+Since the `xvfb`, `x11vnc` and `novnc` rows are apt-only, every Linux host
+with passwordless sudo — including `gaming` and laptop roles — now gets
+agent-browser's display stack (`novnc` pulls in `websockify`); a host without
+passwordless sudo skips it.
+
 `42` is table-driven across brew, winget, scoop, apt, and cargo, in that order —
 prebuilt-binary managers first, cargo last because it compiles from source. The
 apt branch is used only when `sudo -n` succeeds, so a machine without

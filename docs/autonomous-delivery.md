@@ -38,12 +38,23 @@ path globs of its scope, and lowers a hit only when that path is in scope.
 Every other path keeps its own tier, so a mixed change stays high. Plans are
 never lowered, because no word list can prove a sentence stays in scope, so a
 plan for scoped work still gets the R3 interview. Content rules (secrets, keys,
-cluster RBAC, destructive commands, FWB references) can never be lowered, and
-an unknown repo lowers nothing.
+cluster RBAC, destructive commands, FWB names and FWB or fwb-seed ports) can
+never be lowered, so a path is lowered only when its changed lines were read in
+full: `--files`, a binary diff, a truncated line or file and an unknown repo
+lower nothing.
+
+`fwb-reference` (both repos) matches FWB's name and `fwb-port`
+(jdw-deployments only) its ports, both skipping comment-only lines and
+repo-level docs and tests. `fwb-port` covers FWB's ports (31132, 31134,
+31160-31179, 19132) and fwb-seed's (31300, 31301, 31310-31329, 19135) in
+decimal or hex, with or without `_` or leading zeros. It stays out of gameops
+because 19132 is also Bedrock's default, which crew code uses locally. Neither
+catches ports written any other way or a template that singles out a unit by
+id (`eq .id "crew-23"`).
 
 | Exception | Tops out at | Scope | Stays R3 |
 |---|---|---|---|
-| `lab-pg-crew` | R2 | `jdwillmsen/jdw-deployments` `charts/crew-lab`, `charts/proving-grounds` and their `tools/` scripts; `jdwillmsen/gameops` `minecraft/crew`, `minecraft/crew-control`, `minecraft/lab-packs`, `packs/lab-mods-*` | FWB, `fwb-seed`, `argocd/prd/config.yaml` (it also carries FWB), `minecraft/agent` (FWB's chat agent), any changed non-comment line naming FWB (`fwb-reference`), and every plan (production, restarts, money and the rest) |
+| `lab-pg-crew` | R2 | `jdwillmsen/jdw-deployments` `charts/crew-lab`, `charts/proving-grounds` and their `tools/` scripts; `jdwillmsen/gameops` `minecraft/crew`, `minecraft/crew-control`, `minecraft/lab-packs`, `packs/lab-mods-*` | FWB, `fwb-seed`, `argocd/prd/config.yaml` (it also carries FWB), `minecraft/agent` (FWB's chat agent), `charts/crew-lab/values-fwb-seed-unit.yaml` (crew-23, the unit that plays on fwb-seed; rule `fwb-seed-unit`), any changed non-comment line naming FWB (`fwb-reference`) or, in jdw-deployments, an FWB or fwb-seed port (`fwb-port`), and every plan (production, restarts, money and the rest) |
 
 Tuning: a false R3 is a rule to narrow (add an `exclude`, tighten a glob), not a
 reason to lower the tier. A missed R3 is a rule to add, and that is a

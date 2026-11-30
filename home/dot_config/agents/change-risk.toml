@@ -242,7 +242,8 @@ exclude = ["**/*.md", "docs/**", "tests/**", "**/test_*.sh"]
 # lab charts explain themselves against FWB throughout: `#` and `//` lines, a
 # block comment that runs to the end of its line, and a `*/` with only `}}`
 # after it. A line opening with `*` is scanned, since `* )` and `*fwb*)` are
-# shell case arms.
+# shell case arms. Test and doc excludes stay outside charts/*/templates,
+# which renders every file it holds into prd.
 [[rule]]
 id = "fwb-reference"
 tag = "players"
@@ -250,7 +251,10 @@ tier = "R3"
 repos = ["jdwillmsen/jdw-deployments", "jdwillmsen/gameops"]
 content = ['(?i)^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![a-z])fwb',
            '^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![0-9])(3130[01]|313[12][0-9]|19135)(?![0-9])']
-exclude = ["**/*.md", "docs/**", "tests/**", "**/tests/**", "**/*_test.go", "**/*.test.*", "**/test_*", "**/test-*"]
+exclude = ["*.md", "docs/**", "tests/**", "tools/tests/**", "tools/**/test_*", "tools/**/test-*",
+           "packs/**/*.md",
+           "minecraft/**/*.md", "minecraft/**/docs/**", "minecraft/**/tests/**", "minecraft/**/*_test.go",
+           "minecraft/**/*.test.*", "minecraft/**/test_*", "minecraft/**/test-*"]
 
 # --- plan rules --------------------------------------------------------------
 # Tried against the plan text (or a ticket body or PR description). A hit

@@ -1141,6 +1141,23 @@ lab_diff R3 "        nodePort: 31315"
 lab_diff R2 "        port: 31302"
 lab_diff R2 "  # fwb-seed listens on 31301."
 
+# A shell case arm starts with `*` but is code, not a comment.
+git -C "$lab_repo" reset -q --hard origin/main
+mkdir -p "$lab_repo/tools"
+printf '  *fwb*) target=production ;;\n' >"$lab_repo/tools/crew-lab-route-prd.sh"
+commit_all "$lab_repo" case-arm
+( cd "$lab_repo" && "$cc" --rules "$rules" --repo jdwillmsen/jdw-deployments ) >"$out" 2>"$err"
+grep -qx 'tier: R3' "$out" || fail "a shell case arm naming FWB was skipped as a comment" "$(cat "$out")"
+# A line opening with `*` may be a shell case arm, so only a `*/` with nothing
+# but `}}` after it counts as a comment.
+lab_diff R3 "  * a block comment line about fwb"
+lab_diff R3 "* ) host=fwb-seed ;;"
+lab_diff R3 "*/}}{{ \$p := 31301 }}"
+lab_diff R2 "  */}}"
+lab_diff R3 "{{/* endpoint */}}    server: minecraft-fwb"
+lab_diff R2 "{{- /* An idle unit holds what an FWB AFK bot holds. */}}"
+lab_diff R3 "        {{- /* seed */}} port: 31301"
+
 # A plain crew-lab template change stays R2. crew-23's own values file is R3 by
 # path, since its port, image or plan edits need not name FWB.
 exc_diff jdwillmsen/jdw-deployments R2 charts/crew-lab/values.yaml

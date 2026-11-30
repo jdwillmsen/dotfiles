@@ -239,14 +239,17 @@ exclude = ["**/*.md", "docs/**", "tests/**", "**/test_*.sh"]
 # Lab and crew files that name FWB, or fwb-seed's ports (31300, 31301,
 # 31310-31329, public 19135), point at a real players' world, which the
 # lab-pg-crew exception must never reach. Comment lines are skipped because the
-# lab charts explain themselves against FWB throughout.
+# lab charts explain themselves against FWB throughout: `#` and `//` lines, a
+# block comment that runs to the end of its line, and a `*/` with only `}}`
+# after it. A line opening with `*` is scanned, since `* )` and `*fwb*)` are
+# shell case arms.
 [[rule]]
 id = "fwb-reference"
 tag = "players"
 tier = "R3"
 repos = ["jdwillmsen/jdw-deployments", "jdwillmsen/gameops"]
-content = ['(?i)^(?!\s*(#|//|/\*|\*|\{\{-?\s*/\*)).*(?<![a-z])fwb',
-           '^(?!\s*(#|//|/\*|\*|\{\{-?\s*/\*)).*(?<![0-9])(3130[01]|313[12][0-9]|19135)(?![0-9])']
+content = ['(?i)^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![a-z])fwb',
+           '^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![0-9])(3130[01]|313[12][0-9]|19135)(?![0-9])']
 exclude = ["**/*.md", "docs/**", "tests/**", "**/tests/**", "**/*_test.go", "**/*.test.*", "**/test_*", "**/test-*"]
 
 # --- plan rules --------------------------------------------------------------

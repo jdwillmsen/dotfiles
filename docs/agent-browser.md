@@ -18,7 +18,8 @@ Packages: `xvfb`, `x11vnc`, `websockify`, `novnc`, `google-chrome-stable`, `curl
 plus `uv` for `check` and `py`. `run_once_42-install-cli-tools.sh` installs the display packages
 on apt hosts with passwordless sudo, and `run_once_45-install-python-tools.sh` installs `uv`;
 Chrome and tailscale are installed by hand. Runtime state (pids, logs, leases) lives in
-`$XDG_RUNTIME_DIR/agent-browser`.
+`$XDG_RUNTIME_DIR/agent-browser`. The `novnc` package pulls in `nodejs` (a distro
+`/usr/bin/node`) and its `python3-novnc` dependency creates a locked `nova` system user.
 
 ## Parallel agents: leases and slots
 

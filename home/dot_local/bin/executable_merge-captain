@@ -580,6 +580,9 @@ def t3_db():
     return Path(ACCOUNT_HOME) / ".t3/userdata/statev2.sqlite"
 
 
+T3_UNREADABLE = "the T3 message store cannot be read"
+
+
 def owner_messages(thread=None, n=None):
     """(message id, sent epoch, text) for every message the owner typed, oldest first: in `thread`, or in every
     thread when it is None (then only messages that mention #n or /pull/n are read, which every naming of the pull
@@ -596,7 +599,8 @@ def owner_messages(thread=None, n=None):
     if thread is not None:
         sql, args = sql + " AND thread_id = ?", (thread,)
     else:
-        sql, args = sql + " AND (instr(payload_json, ?) > 0 OR instr(payload_json, ?) > 0)", (f"#{n}", f"/pull/{n}")
+        sql, args = sql + " AND (instr(payload_json, ?) > 0 OR instr(lower(payload_json), ?) > 0)", (f"#{n}",
+                                                                                                    f"/pull/{n}")
     con = None
     try:
         con = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=5)
@@ -631,7 +635,7 @@ def owner_approval(thread, repo, n, head, quote=None, message_id=None, need_owne
     theirs in any thread that names the pull request without approving this head is a retraction, and wins."""
     msgs = owner_messages(thread)
     if msgs is None:
-        return None, "the T3 message store cannot be read"
+        return None, T3_UNREADABLE
     hits = [m for m in msgs if (message_id is None or m[0] == message_id)
             and (quote is None or normal_text(m[2]) == normal_text(quote))]
     if not hits:
@@ -641,7 +645,7 @@ def owner_approval(thread, repo, n, head, quote=None, message_id=None, need_owne
         return None, f"the owner's message is not an approval of {repo}#{n} at {head[:12]}"
     everywhere = owner_messages(None, n)
     if everywhere is None:
-        return None, "the T3 message store cannot be read"
+        return None, T3_UNREADABLE
     if any(m[1] >= hit[1] and m[0] != hit[0] and names_pr(m[2], repo, n)
            and not approves_pr(m[2], repo, n, head, need_owner) for m in everywhere):
         return None, f"a later message from the owner names {repo}#{n} without approving it"
@@ -1391,6 +1395,7 @@ class Captain:
         self.pending = None
         self.recorded_lane = None
         self.standing = None
+        self.t3_unreadable = False
         self.open_assignment = None
         self.lanes = None
         self.deadline_logged = False
@@ -1724,16 +1729,23 @@ class Captain:
         look at; it counts only if T3 still holds that message, typed by the owner in that thread, reading as a plain
         approval of this pull request naming this head's full sha, with no later retraction. The row and the label
         are bookkeeping: either can be forged, so neither is trusted on its own."""
-        rows = [r for r in read_jsonl(CHAT_APPROVALS)
-                if r.get("repo") == repo and r.get("pr") == n and r.get("head") == head
+        ledger = read_jsonl(CHAT_APPROVALS)
+        done = {r.get("message") for r in ledger if r.get("repo") == repo and r.get("pr") == n
+                and r.get("head") == head and r.get("status") == "labelled"}
+        rows = [r for r in ledger
+                if r.get("repo") == repo and r.get("pr") == n and r.get("head") == head and "status" not in r
                 and isinstance(r.get("thread"), str) and THREAD_ID.fullmatch(r["thread"])
-                and isinstance(r.get("message"), str)]
+                and isinstance(r.get("message"), str) and r["message"] in done]
+        self.t3_unreadable = False
         for r in reversed(rows):
             hit, why = owner_approval(r["thread"], repo, n, head, message_id=r["message"],
                                       need_owner=bare_name_shared(self.cfg["repos"], repo))
             if hit:
                 return r
             self.step("owner", why)
+            if why == T3_UNREADABLE:
+                self.t3_unreadable = True
+                return None
         return None
 
     def human_noted(self, repo, n, head, kind):
@@ -2481,6 +2493,9 @@ class Captain:
             owner_ok = self.chat_approval(repo, n, head) if CHAT_LABEL in labels else None
             if owner_ok:
                 self.step("owner", f"chat approval from thread {owner_ok['thread']} for {head[:12]}")
+            elif CHAT_LABEL in labels and self.t3_unreadable:
+                # Unreadable is not invalid: keep the label so a valid approval is checked again next run.
+                raise Stop("waiting", "t3-unreadable")
             else:
                 text = (f"Risk tier {tier} is above the {ceiling} this repository lets the captain merge, "
                         "so it is left for a person.")
@@ -2496,6 +2511,8 @@ class Captain:
 
         needs_approval = self.gate(rc, n, details)
         self.step("gates", "met, approval required" if needs_approval else "met")
+        if needs_approval and TIERS.index(tier) > TIERS.index("R2"):
+            raise Stop("blocked", f"{tier} needs the owner's approving review on GitHub; the App approves up to R2")
 
         lane = None
         owner_note = f"owner chat approval in thread {owner_ok['thread']}; " if owner_ok else ""
@@ -2527,13 +2544,14 @@ class Captain:
             if needs_approval:
                 self.approve(rc, n, head, tier, None if tier == "R0" else lane or self.recorded_lane, reasons, details)
                 reason += "; approved by merge-captain-approver"
-            self.merge(repo, n, head, d, reason, lane, CHAT_LABEL if owner_ok else None)
+            self.merge(repo, n, head, d, reason, lane, CHAT_LABEL if owner_ok else None,
+                       (lambda: self.chat_approval(repo, n, head)) if owner_ok else None)
         except BaseException as e:
             if self.standing and self.should_withdraw(e):
                 self.withdraw(rc, n, head)
             raise
 
-    def merge(self, repo, n, head, d, reason, lane, required_label=None):
+    def merge(self, repo, n, head, d, reason, lane, required_label=None, still_approved=None):
         if PAUSED.exists():
             raise Stop("skipped", "paused")
         if self.merges_last_hour() >= self.limits["max_merges_per_hour"]:
@@ -2546,6 +2564,9 @@ class Captain:
             raise Stop("skipped", "no longer eligible", lane)
         if required_label and required_label not in names:
             raise Stop("skipped", "chat approval withdrawn", lane)
+        if still_approved is not None and not still_approved():
+            raise Stop("waiting" if self.t3_unreadable else "skipped",
+                       "t3-unreadable" if self.t3_unreadable else "chat approval withdrawn", lane)
         r = self.gh(["pr", "merge", str(n), "--repo", repo, "--rebase", "--match-head-commit", head], write=True)
         if not r.ok:
             # A timeout or a dropped connection can follow a merge that went through; the pull request's own
@@ -3428,8 +3449,8 @@ def cmd_approve_from_chat(args):
     approved = approval_sha(quote, repo, n, need_owner)
     if approved is None:
         die(EXIT_FAIL, f"the owner's message is not a plain approval of {repo}#{n} with a commit",
-            f"It must be exactly 'approve {repo}#{n} <full 40-character head sha>' (or approved, lgtm, ship it, "
-            "merge it; or the word last), plain ASCII"
+            f"It must be exactly 'approve {repo}#{n} <full 40-character head sha>' or '{repo}#{n} <sha> approve' "
+            "(approve, approved, lgtm, ship it or merge it), plain ASCII"
             + (f"; {repo.split('/')[1]} exists under more than one owner, so name it as {repo}#{n}" if need_owner
                else "") + "; show the owner that line to copy")
     if rc["mode"] != "live":
@@ -3462,14 +3483,21 @@ def cmd_approve_from_chat(args):
                 die(EXIT_FAIL, why, "Pass the owner's whole message verbatim, from the T3 thread they sent it in")
             message, sent, quote = hit
             labels = {x.get("name") for x in j.get("labels") or [] if isinstance(x, dict)}
-            same = [r for r in read_jsonl(CHAT_APPROVALS) if r.get("repo") == repo and r.get("pr") == n
+            mine = [r for r in read_jsonl(CHAT_APPROVALS) if r.get("repo") == repo and r.get("pr") == n
                     and r.get("head") == head and r.get("message") == message]
-            if same and CHAT_LABEL in labels:
-                emit({"recorded": False, "already": True, "pr": f"{repo}#{n}", "head": head, "thread": thread,
-                      "message": message, "at": iso(sent), "label": CHAT_LABEL})
-                return 0
-            # Comment, then row, then label: the label is what makes a run act, so it goes on last, and a failure
-            # before it leaves nothing a run would merge on.
+            same = [r for r in mine if "status" not in r]
+            if any(r.get("status") == "labelled" for r in mine):
+                if CHAT_LABEL in labels:
+                    emit({"recorded": False, "already": True, "pr": f"{repo}#{n}", "head": head, "thread": thread,
+                          "message": message, "at": iso(sent), "label": CHAT_LABEL})
+                    return 0
+                # Someone took the label off a finished approval: that withdrew it, and an old message cannot
+                # bring it back.
+                die(EXIT_FAIL, "this approval was withdrawn when its label was removed; nothing is recorded",
+                    "Ask the owner for a new approval message")
+            # Comment, then pending row, then label, then the row that makes it count. A row counts for a run only
+            # once its label step finished, so a failure anywhere before that leaves nothing a run would merge on,
+            # even when a label from an earlier head is still on the pull request. A retry finishes a pending row.
             if not same:
                 cap.comment(repo, n, chat_approval_comment(repo, n, head, thread, message, sent, cap.now, quote))
                 append_jsonl(CHAT_APPROVALS, {"repo": repo, "pr": n, "head": head, "thread": thread,
@@ -3478,6 +3506,8 @@ def cmd_approve_from_chat(args):
             cap.ensure_labels(repo, [CHAT_LABEL])
             if CHAT_LABEL not in labels:
                 cap.edit_labels(repo, n, [CHAT_LABEL], [])
+            append_jsonl(CHAT_APPROVALS, {"repo": repo, "pr": n, "head": head, "message": message,
+                                          "status": "labelled", "at": iso(cap.now)}, durable=True)
         except Stop as s:
             die(EXIT_FAIL, f"not recorded: {s.reason}")
         except Refused as e:

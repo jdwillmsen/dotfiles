@@ -43,6 +43,13 @@ A slot's profile may be signed in to a different account from slot 0, so agents 
 signed-in user before acting there. Otherwise share slot 0. Each Chrome costs roughly
 300-500 MB of memory.
 
+**Guard.** Agents kept bypassing leases with scripts that connect to `127.0.0.1:9222` and
+take a tab from `context.pages`, driving other agents' tabs and the human's login tab. The
+Claude Code hook `~/.claude/hooks/guard-shared-browser.sh` denies, outside an `agent-browser`
+command, a CDP URL on any slot's port (except the `/json/version` health check) and running a
+script that hardcodes one without mentioning `agent_browser` or `agent-browser start`. Other
+CLIs follow the devbox map's rule in `~/AGENTS.md`.
+
 ## Use
 
 ```bash

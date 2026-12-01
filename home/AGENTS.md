@@ -65,6 +65,14 @@ instead, and takes a `gwta` worktree before it touches code. Defined in
 dotfiles `home/dot_config/shell/functions.sh`; never rename it to `claude` —
 shadowing the binary breaks `claude agents --json`.
 
+## Shared browser — `agent-browser` leases only
+
+The noVNC browser (Chrome, CDP `127.0.0.1:9222` + slot) is shared by every
+agent session and the human. Never connect to its CDP port directly or pick a
+tab from `context.pages`: take a lease with `agent-browser start <URL>`, drive
+only that tab via `agent-browser py <lease> script.py`, and release it with
+`agent-browser stop <lease>`. Details: the `agent-browser` skill.
+
 ## Credential-minting commands — human's terminal, not an agent's
 
 Commands that mint, print, or exchange a credential (pairing tokens, auth

@@ -41,7 +41,9 @@ Other sessions share this browser. Every `start` takes a **lease** that owns one
   signed-in username from the page and confirm it is the account the user meant.
 
 Never pick a tab from `context.pages` (`pages[-1]` is someone else's tab or the human's login
-page). Drive only your own tab, through the `agent_browser` helper.
+page). Drive only your own tab, through the `agent_browser` helper. In Claude Code the
+`guard-shared-browser` hook denies a command that reaches the CDP port directly or runs a
+script that hardcodes it without a lease; take a lease instead of working around it.
 
 ## Workflow
 

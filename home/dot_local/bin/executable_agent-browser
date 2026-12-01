@@ -397,7 +397,10 @@ cmd_py() {
     # A script may outlive LEASE_TTL; keep its lease live only while it runs, so
     # an abandoned lease still expires.
     local hb rc
-    (while sleep 60; do [ -f "$LEASES/$id" ] || exit; touch -c "$LEASES/$id" 2>/dev/null || exit; done) &
+    # Its streams go to /dev/null: a sleep holding the script's stdout open kept a
+    # caller that captures the output waiting up to 60 s after the script ended.
+    (while sleep 60; do [ -f "$LEASES/$id" ] || exit; touch -c "$LEASES/$id" 2>/dev/null || exit; done) \
+        </dev/null >/dev/null 2>&1 9>&- &
     hb=$!
     AGENT_BROWSER_LEASE="$id" AGENT_BROWSER_LEASE_FILE="$LEASES/$id" \
         AGENT_BROWSER_CDP="http://127.0.0.1:$CDP_PORT" AGENT_BROWSER_TARGET="$(lease_get "$id" target)" \

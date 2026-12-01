@@ -207,7 +207,10 @@ class Checker:
         try:
             segs = list(segments(line))
         except ValueError:
-            segs = [(None, line.split())]
+            # An unclosed quote: the << tokens cannot be trusted, so every body goes to every command.
+            for _, raw in [(None, line.split())]:
+                self.segment(strip_wrappers(raw), None, list(bodies), depth)
+            return
         prev, prev_own, queue = None, [], list(bodies)
         for sep, raw in segs:
             # Each << takes the next body in order; a <<< here-string is its own body.
@@ -275,15 +278,18 @@ class Checker:
                 url = bad_url(args[i + 1])
                 if url:
                     self.deny(f"inline code reaches the shared browser at {url} directly")
-        for body in bodies + self.piped_text(piped_from):
-            url = bad_url(body)
-            if url:
-                self.deny(f"code fed to {prog} reaches the shared browser at {url} directly")
-        for tok in self.piped_files(piped_from):
-            self.deny(self.file_reason(tok, self.path(tok)))
         # With a module (-m) or a tool runner, only script files count; other file arguments are data.
         data_args = "-m" in args or prog in TOOL_RUNNERS
         positional = [a for a in args if not a.startswith("-")]
+        # Stdin is code only when nothing else is: no -c/-e, no module, no script, or an explicit "-".
+        stdin_code = ("-" in args or not positional) and not data_args and not any(a in INLINE for a in args)
+        if stdin_code:
+            for body in bodies + self.piped_text(piped_from):
+                url = bad_url(body)
+                if url:
+                    self.deny(f"code fed to {prog} reaches the shared browser at {url} directly")
+            for tok in self.piped_files(piped_from):
+                self.deny(self.file_reason(tok, self.path(tok)))
         # A plain interpreter runs its first argument whatever the name; other runners (uv run, pytest) are judged by
         # script extensions and shebangs, so a data file they read is never taken for code.
         first = positional[:1] if INTERPRETER.match(prog) and not data_args else []

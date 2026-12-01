@@ -162,6 +162,11 @@ EOF"
 allows "heredoc to a file" "cat > test.sh <<'EOF'
 curl -s http://127.0.0.1:9222/json/list
 EOF"
+allows "echo piped as data" "echo '{\"u\":\"ws://127.0.0.1:9222/devtools/page/A\"}' | python3 -m json.tool"
+allows "cat piped to a script as data" "cat list.json | python3 plain.py"
+denies "unclosed quote keeps heredoc checks" "python3 - <<'X' \"
+connect_over_cdp('$cdp')
+X"
 allows "markdownlint on a doc" "npx markdownlint-cli2 doc.md"
 allows "pre-commit on a doc" "uv run pre-commit run --files doc.md"
 allows "json.tool on saved output" "python3 -m json.tool list.json"

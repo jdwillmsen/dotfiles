@@ -48,6 +48,12 @@ fixture lease.sh '#!/usr/bin/env bash
 out="$(agent-browser start about:blank)"
 curl -s http://127.0.0.1:9222/json/version'
 
+fixture badcurl.sh "curl -s $cdp/json/list"
+mkdir -p "$W/bin"
+cp "$W/rawx" "$W/bin/badexe"
+fixture list.json "[{\"webSocketDebuggerUrl\": \"ws://127.0.0.1:9222/devtools/page/A\"}]"
+fixture doc.md "Agents ran curl $cdp/json/list"
+
 run() {  # command: sets OUT to the hook stdout; any non-zero exit fails the test
     local json rc=0
     json="$(python3 -I -c 'import json,sys; print(json.dumps({"session_id":"s","hook_event_name":"PreToolUse",
@@ -111,6 +117,26 @@ denies "direct executable" "./rawx"
 denies "script without extension" "python3 rawnoext"
 denies "pytest" "pytest test_x.py"
 denies "piped into python" "cat raw.py | python3 -"
+denies "bash runs a script" "bash badcurl.sh"
+denies "sh runs a script" "sh badcurl.sh"
+denies "executable in a subdir" "bin/badexe"
+denies "executable by absolute path" "$W/bin/badexe"
+denies "bash -lc" "bash -lc 'python3 raw.py'"
+denies "sh -ec" "sh -ec 'curl $cdp/json'"
+denies "env -i flag" "env -i python3 raw.py"
+denies "sudo -i flag" "sudo -i python3 raw.py"
+denies "echo piped into python" "echo 'connect_over_cdp(\"$cdp\")' | python3"
+denies "echo piped into bash" "echo 'curl $cdp/json/list' | bash"
+denies "heredoc written then run" "cat > made.py <<'X' && python3 made.py
+connect_over_cdp('$cdp')
+X"
+denies "cat heredoc piped into python" "cat <<'X' | python3 -
+connect_over_cdp('$cdp')
+X"
+denies "nc host and port" 'nc localhost 9222'
+denies "ruby -e" "ruby -e 'Net::HTTP.get(URI(\"$cdp/json\"))'"
+denies "deno eval" "deno eval 'fetch(\"$cdp/json\")'"
+denies "here-string into python" "python3 <<< 'connect_over_cdp(\"$cdp\")'"
 
 # Lease-aware use, other browsers, and text that only mentions the URL.
 allows "health check" "curl -s -m3 $cdp/json/version"
@@ -136,6 +162,15 @@ EOF"
 allows "heredoc to a file" "cat > test.sh <<'EOF'
 curl -s http://127.0.0.1:9222/json/list
 EOF"
+allows "markdownlint on a doc" "npx markdownlint-cli2 doc.md"
+allows "pre-commit on a doc" "uv run pre-commit run --files doc.md"
+allows "json.tool on saved output" "python3 -m json.tool list.json"
+allows "commit heredoc then tests" "git commit -F - <<'X' && uv run pytest
+Agents ran curl $cdp/json
+X"
+allows "heredoc to file then a script" "cat > notes.sh <<'X'; bash plain.py
+curl $cdp/json/list
+X"
 allows "jira comment" 'jira comment "see http://127.0.0.1:9222/json"'
 allows "unrelated command" 'git status'
 allows "different port" 'curl -s http://127.0.0.1:8080/json'

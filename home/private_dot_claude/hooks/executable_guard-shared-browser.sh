@@ -10,7 +10,8 @@
 #   - inline code (`python -c`, `node -e`, a heredoc or pipe into a runner) holding such a URL;
 #   - running a script (through a runner or directly) that holds such a URL and does not use agent_browser or take
 #     its own lease with `agent-browser start`.
-# Text that merely mentions the URL (commit messages, PR bodies, grep, sed, echo, heredocs written to files) passes.
+# Text that merely mentions the URL (commit messages, PR bodies, grep, sed, echo, a heredoc read by a command that is
+# not a runner or shell) passes. A heredoc body is judged by the command that owns its `<<`, not the others on its line.
 #
 # It reads command text and the script files the command runs, so a URL built at runtime is missed; it stops
 # cooperating agents that forgot the lease, not a determined process. Any fault exits 0 with no output, so a broken
@@ -36,7 +37,7 @@ if ((${#input} <= 65536)); then
     done
     case "$cmd" in
         *922[2-9]* | *python* | *node* | *uv* | *deno* | *bun* | *tsx* | *pytest* | *npx* | *pnpm* | *pipx* | \
-            *.py* | *.js* | *.ts* | *.mjs* | *.cjs* | *./* | *sh\ -c*) ;;
+            *.py* | *.js* | *.ts* | *.mjs* | *.cjs* | *.sh* | */* | *sh\ *) ;;
         *) exit 0 ;;
     esac
 fi
@@ -61,16 +62,24 @@ LEASE_USE = re.compile(r"^\s*(?:from\s+agent_browser\s+import|import\s+agent_bro
                        r"|require\(\s*[\"\x27][^\"\x27]*agent_browser", re.MULTILINE)
 SHELL_LEASE = re.compile(r"^[^#\n]*\bagent-browser\s+start\b", re.MULTILINE)
 NET = {"curl", "wget", "websocat", "wscat", "http", "https", "xh", "nc", "ncat", "httpie", "grpcurl"}
-RUNNER = re.compile(r"^(?:python[0-9.]*|py|pypy[0-9.]*|uv|uvx|pipx|pytest|node|nodejs|deno|bun|npx|pnpm|tsx|ts-node)$")
+RUNNER = re.compile(r"^(?:python[0-9.]*|py|pypy[0-9.]*|uv|uvx|pipx|pytest|node|nodejs|deno|bun|npx|pnpm|tsx|ts-node"
+                    r"|ruby|perl)$")
 SHELLS = {"bash", "sh", "zsh", "dash"}
-INLINE = {"-c", "-e", "--eval", "-p", "--print"}
+INLINE = {"-c", "-e", "-E", "--eval", "-p", "--print", "eval"}
 WRAPPERS = {"rtk", "command", "exec", "time", "env", "nohup", "nice", "ionice", "stdbuf", "setsid", "xvfb-run",
             "sudo", "timeout", "chronic", "caffeinate"}
-WRAPPER_VALUE_OPTS = {"-n", "-c", "-u", "-g", "-s", "-k", "--signal", "--kill-after", "-o", "-e", "-i"}
+# Options that take a separate value, per wrapper; every other option is a flag (env -i, sudo -i).
+WRAPPER_VALUE_OPTS = {"timeout": {"-s", "-k", "--signal", "--kill-after"}, "nice": {"-n", "--adjustment"},
+                      "ionice": {"-c", "-n", "-p", "--class", "--classdata"}, "stdbuf": {"-i", "-o", "-e"},
+                      "sudo": {"-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t", "-D", "--user", "--group"},
+                      "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}, "xvfb-run": {"-n", "-s", "-f"}}
+TOOL_RUNNERS = {"npx", "pnpm", "uvx", "pipx"}
+INTERPRETER = re.compile(r"^(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl)$")
+LOOPBACK = re.compile(r"^" + HOST + r"$", re.IGNORECASE)
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "|&"}
 MAX_READ = 2 * 1024 * 1024
 MAX_TOKENIZE = 64 * 1024
-HEREDOC = re.compile(r"<<(-?)\s*([\"\x27]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*([\"\x27]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 
 
 def bad_url(text, allow_health=True):
@@ -133,7 +142,7 @@ def strip_wrappers(seg):
         while seg and seg[0].startswith("-"):
             opt = seg[0]
             seg = seg[1:]
-            if opt in WRAPPER_VALUE_OPTS and seg:
+            if opt in WRAPPER_VALUE_OPTS.get(head, ()) and seg:
                 seg = seg[1:]
         if head == "timeout" and seg and re.match(r"^\d+(\.\d+)?[smhd]?$", seg[0]):
             seg = seg[1:]
@@ -152,8 +161,10 @@ def read_file(path):
 
 def file_reason(tok, path):
     text = read_file(path)
-    if text is None:
-        return None
+    return None if text is None else text_reason(tok, path, text)
+
+
+def text_reason(tok, path, text):
     url = bad_url(text, allow_health=False)
     if not url:
         return None
@@ -165,7 +176,8 @@ def file_reason(tok, path):
 
 class Checker:
     def __init__(self, home, cwd):
-        self.home, self.cwd, self.reasons = home, cwd, []
+        # written: files a heredoc in this same command writes, so running them later in the command is judged too.
+        self.home, self.cwd, self.reasons, self.written = home, cwd, [], {}
 
     def deny(self, why):
         if why and why not in self.reasons:
@@ -173,6 +185,17 @@ class Checker:
 
     def path(self, tok):
         return os.path.normpath(os.path.join(self.cwd, expand(tok, self.home, self.cwd)))
+
+    def file_reason(self, tok, path):
+        if path in self.written:
+            return text_reason(tok, path, self.written[path])
+        return file_reason(tok, path)
+
+    def is_file(self, path):
+        return path in self.written or os.path.isfile(path)
+
+    def head(self, path):
+        return self.written[path] if path in self.written else (read_file(path) or "")
 
     def command(self, command, depth=0):
         for line, bodies in split_heredocs(command):
@@ -185,11 +208,22 @@ class Checker:
             segs = list(segments(line))
         except ValueError:
             segs = [(None, line.split())]
-        prev = None
+        prev, prev_own, queue = None, [], list(bodies)
         for sep, raw in segs:
-            seg = strip_wrappers(raw)
-            self.segment(seg, prev if sep in ("|", "|&") else None, bodies, depth)
-            prev = seg
+            # Each << takes the next body in order; a <<< here-string is its own body.
+            own = []
+            for i, tok in enumerate(raw):
+                if tok == "<<" and queue:
+                    own.append(queue.pop(0))
+                elif tok == "<<<" and i + 1 < len(raw):
+                    own.append(raw[i + 1])
+            seg = strip_wrappers([t for i, t in enumerate(raw) if t not in ("<<", "<<<")
+                                  and not (i and raw[i - 1] in ("<<", "<<<"))])
+            piped = sep in ("|", "|&")
+            # cat <<X | python3: the body cat prints is the code the runner reads.
+            fed = own + (prev_own if piped and prev and os.path.basename(prev[0]) == "cat" else [])
+            self.segment(seg, prev if piped else None, fed, depth)
+            prev, prev_own = seg, own
 
     def segment(self, seg, piped_from, bodies, depth):
         if not seg:
@@ -201,29 +235,39 @@ class Checker:
         if prog == "cd":
             self.cwd = self.path(args[0]) if args else self.home
             return
+        if prog in ("cat", "tee") and bodies:
+            targets = [args[i + 1] for i, a in enumerate(args[:-1]) if a in (">", ">>")]
+            targets += [a for a in args if prog == "tee" and not a.startswith("-") and a not in (">", ">>")]
+            for tok in targets:
+                self.written[self.path(tok)] = bodies[0]
+            return
         if prog in NET:
             url = next((u for u in (bad_url(a) for a in args) if u), None)
+            if not url and prog in ("nc", "ncat"):
+                hosts = [a for a in args if LOOPBACK.match(a)]
+                ports = [a for a in args if re.match(r"^(?:" + PORTS + r")$", a)]
+                url = f"{hosts[0]} {ports[0]}" if hosts and ports else None
             if url:
                 self.deny(f"the command reaches the shared browser at {url} directly")
             return
         if prog in SHELLS:
-            if "-c" in args and depth < 3:
-                i = args.index("-c")
-                if i + 1 < len(args):
-                    self.command(args[i + 1], depth + 1)
+            if depth >= 3:
                 return
-            for body in bodies:
-                if depth < 3:
-                    self.command(body, depth + 1)
-            scripts = [a for a in args if not a.startswith("-")][:1]
-            for tok in scripts:
-                self.deny(file_reason(tok, self.path(tok)))
+            flag = next((i for i, a in enumerate(args) if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a)), None)
+            if flag is not None:
+                if flag + 1 < len(args):
+                    self.command(args[flag + 1], depth + 1)
+                return
+            for text in bodies + self.piped_text(piped_from):
+                self.command(text, depth + 1)
+            for tok in self.piped_files(piped_from) + [a for a in args if not a.startswith("-")][:1]:
+                self.deny(self.file_reason(tok, self.path(tok)))
             return
         if RUNNER.match(prog):
             self.runner(prog, args, piped_from, bodies)
             return
         if "/" in seg[0]:
-            self.deny(file_reason(seg[0], self.path(seg[0])))
+            self.deny(self.file_reason(seg[0], self.path(seg[0])))
 
     def runner(self, prog, args, piped_from, bodies):
         for i, a in enumerate(args):
@@ -231,18 +275,36 @@ class Checker:
                 url = bad_url(args[i + 1])
                 if url:
                     self.deny(f"inline code reaches the shared browser at {url} directly")
-        for body in bodies:
+        for body in bodies + self.piped_text(piped_from):
             url = bad_url(body)
             if url:
                 self.deny(f"code fed to {prog} reaches the shared browser at {url} directly")
-        files = [a for a in args if not a.startswith("-") and os.path.isfile(self.path(a))]
-        scripts = [a for a in files if a.endswith(SCRIPT_EXT)] or files[:1]
-        for tok in scripts:
-            self.deny(file_reason(tok, self.path(tok)))
+        for tok in self.piped_files(piped_from):
+            self.deny(self.file_reason(tok, self.path(tok)))
+        # With a module (-m) or a tool runner, only script files count; other file arguments are data.
+        data_args = "-m" in args or prog in TOOL_RUNNERS
+        positional = [a for a in args if not a.startswith("-")]
+        # A plain interpreter runs its first argument whatever the name; other runners (uv run, pytest) are judged by
+        # script extensions and shebangs, so a data file they read is never taken for code.
+        first = positional[:1] if INTERPRETER.match(prog) and not data_args else []
+        for tok in positional:
+            path = self.path(tok)
+            shebang = not data_args and self.is_file(path) and not os.path.splitext(tok)[1] and \
+                self.head(path).startswith("#!")
+            if tok in first or tok.endswith(SCRIPT_EXT) or shebang:
+                self.deny(self.file_reason(tok, path))
+
+    @staticmethod
+    def piped_text(piped_from):
+        if piped_from and os.path.basename(piped_from[0]) in ("echo", "printf"):
+            return [" ".join(piped_from[1:])]
+        return []
+
+    @staticmethod
+    def piped_files(piped_from):
         if piped_from and os.path.basename(piped_from[0]) == "cat":
-            for tok in piped_from[1:]:
-                if not tok.startswith("-"):
-                    self.deny(file_reason(tok, self.path(tok)))
+            return [t for t in piped_from[1:] if not t.startswith("-")]
+        return []
 
 
 def main():

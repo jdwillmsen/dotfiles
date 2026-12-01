@@ -259,6 +259,39 @@ _record_target("T3")
 assert not os.path.exists(sys.argv[1]), "a removed lease file must not be recreated"
 PY
 
+# py returns as soon as its script does, even when the caller captures its output.
+# shellcheck disable=SC2016  # expanded by the stub, not here
+printf '#!/usr/bin/env bash\necho "py-ran $AGENT_BROWSER_LEASE"\n' >"$bin/uv"
+chmod +x "$bin/uv"
+out="$(run start)"
+lp="$(lease "$out")"
+t0=$(date +%s)
+out="$(timeout 20 bash -c "$(declare -f run); $(declare -p tmp bin cli); run py $lp x.py")" ||
+    fail "py must finish while its output is captured" "$out"
+[ $(($(date +%s) - t0)) -le 5 ] || fail "py held captured output open after the script ended"
+grep -q "py-ran $lp" <<<"$out" || fail "py must run the script with its lease" "$out"
+run stop "$lp" >/dev/null
+
+# A lost pid file must not start a second viewer, and stop must end every copy.
+out="$(run start)"
+l1="$(lease "$out")"
+web1="$(cat "$tmp/run/web.pid")"
+rm -f "$tmp/run/web.pid" "$tmp/run/vnc.pid" "$tmp/run/xvfb.pid"
+# A stray copy, as a lost pid file used to leave behind.
+(exec -a "$bin/websockify --web /usr/share/novnc 100.64.0.7:16080 localhost:15900" sleep 300) &
+stray=$!
+out="$(run start)"
+l2="$(lease "$out")"
+grep -q '^xvfb,up\|  xvfb,up' <<<"$(run)" || fail "status must find xvfb without its pid file" "$(run)"
+n="$(pgrep -f '100.64.0.7:16080 localhost:15900' | wc -l)"
+[ "$n" = 2 ] || fail "start must not launch another viewer while one runs (have $n)"
+run stop "$l1" >/dev/null
+out="$(run stop "$l2")"
+grep -q 'stopped: 4' <<<"$out" || fail "last lease must stop the slot" "$out"
+sleep 0.2
+kill -0 "$web1" 2>/dev/null && fail "stop must end the adopted viewer"
+kill -0 "$stray" 2>/dev/null && fail "stop must end a duplicate viewer"
+
 # No tailnet means no viewer at all: never fall back to another interface.
 printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/tailscale"
 out="$(run start)" && fail "start without a tailnet address must fail" "$out"

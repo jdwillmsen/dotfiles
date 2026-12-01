@@ -73,16 +73,18 @@ use_slot() {
 # A component is found by its command line, not only its pid file: a pid file
 # that went stale or missing left the old process running, and each later start
 # launched another viewer beside it. The pattern pins the slot's display and
-# ports, and chrome's profile, so another slot's processes never match.
+# ports, and chrome's profile, so another slot's processes never match. Each is
+# anchored on the program name at the start of the command line: an agent's
+# `bash -c "..."` that only mentions these arguments must never match.
 comp_pattern() {
     local profile_re
     case "$1" in
-        xvfb) printf '(^|/)Xvfb :%s( |$)' "$DISPLAY_NUM" ;;
-        vnc) printf '(^|/)x11vnc -display :%s .*-rfbport %s( |$)' "$DISPLAY_NUM" "$VNC_PORT" ;;
-        web) printf '(^|/)websockify .*:%s localhost:%s( |$)' "$WEB_PORT" "$VNC_PORT" ;;
+        xvfb) printf '^([^ ]*/)?Xvfb :%s( |$)' "$DISPLAY_NUM" ;;
+        vnc) printf '^([^ ]*/)?x11vnc -display :%s .*-rfbport %s( |$)' "$DISPLAY_NUM" "$VNC_PORT" ;;
+        web) printf '^([^ ]*/)?(python[0-9.]* +([^ ]*/)?)?websockify .*:%s localhost:%s( |$)' "$WEB_PORT" "$VNC_PORT" ;;
         chrome)
             profile_re="$(printf '%s' "$PROFILE" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
-            printf -- '--user-data-dir=%s --remote-debugging-address=127\\.0\\.0\\.1 --remote-debugging-port=%s( |$)' \
+            printf -- '^([^ ]*/)?(google-)?chrome --user-data-dir=%s --remote-debugging-address=127\\.0\\.0\\.1 --remote-debugging-port=%s( |$)' \
                 "$profile_re" "$CDP_PORT" ;;
     esac
 }
@@ -179,7 +181,11 @@ tailnet_ip() {
 
 launch() {  # launch NAME CMD... ; detached, pid recorded
     # 9>&-: a daemon that inherits the lock fd would hold the lock forever.
-    "${@:2}" >"$RUN/$1.log" 2>&1 9>&- &
+    # setsid: in the caller's process group, a timeout or job kill aimed at the
+    # command that first started the browser took it down for every agent. A
+    # background job is never a group leader, so setsid execs in place and $!
+    # stays the daemon's pid.
+    setsid "${@:2}" >"$RUN/$1.log" 2>&1 9>&- &
     echo $! >"$RUN/$1.pid"
 }
 
@@ -198,7 +204,7 @@ auto_slot() {  # first isolated slot no live lease holds, preferring one whose p
 
 bring_up() {
     local ip
-    for bin in Xvfb google-chrome x11vnc websockify curl flock pgrep; do
+    for bin in Xvfb google-chrome x11vnc websockify curl flock pgrep setsid; do
         command -v "$bin" >/dev/null 2>&1 || err missing_dependency "$bin not found" "see docs/agent-browser.md for the packages"
     done
     ip="$(tailnet_ip)" || true
@@ -228,10 +234,29 @@ shut_down() {
     for c in web vnc chrome xvfb; do
         # Every match, not just the recorded pid: duplicates from a lost pid file go too.
         pids="$(comp_pids "$c")"
-        # shellcheck disable=SC2086  # one pid per word
-        if [ -n "$pids" ] && kill $pids 2>/dev/null; then n=$((n + 1)); fi
+        if [ -n "$pids" ]; then
+            # shellcheck disable=SC2086  # one pid per word; one may already be gone
+            kill $pids 2>/dev/null || true
+            n=$((n + 1))
+        fi
         rm -f "$RUN/$c.pid"
     done
+    # Wait for them to go: `stop --force && start` must not find a dying chrome
+    # and skip launching a new one.
+    local i left
+    for ((i = 0; i < 50; i++)); do
+        left=""
+        for c in web vnc chrome xvfb; do left+="$(comp_pids "$c")"; done
+        [ -n "$left" ] || break
+        sleep 0.2
+    done
+    if [ -n "$left" ]; then
+        for c in web vnc chrome xvfb; do
+            pids="$(comp_pids "$c")"
+            # shellcheck disable=SC2086  # one pid per word
+            [ -z "$pids" ] || kill -KILL $pids 2>/dev/null || true
+        done
+    fi
     rm -f "$RUN/bind"
     local id
     for id in $(live_leases "$SLOT"); do rm -f "$LEASES/$id"; done
@@ -402,12 +427,17 @@ cmd_py() {
     (while sleep 60; do [ -f "$LEASES/$id" ] || exit; touch -c "$LEASES/$id" 2>/dev/null || exit; done) \
         </dev/null >/dev/null 2>&1 9>&- &
     hb=$!
+    # A background subshell ignores SIGINT here, so after Ctrl-C only this trap
+    # stops it refreshing an abandoned lease forever.
+    PY_HEARTBEAT="$hb"
+    trap '[ -z "${PY_HEARTBEAT:-}" ] || kill "$PY_HEARTBEAT" 2>/dev/null' EXIT
     AGENT_BROWSER_LEASE="$id" AGENT_BROWSER_LEASE_FILE="$LEASES/$id" \
         AGENT_BROWSER_CDP="http://127.0.0.1:$CDP_PORT" AGENT_BROWSER_TARGET="$(lease_get "$id" target)" \
         PYTHONPATH="$LIB_DIR${PYTHONPATH:+:$PYTHONPATH}" \
         uv run -q --with playwright python "$@"
     rc=$?
     kill "$hb" 2>/dev/null
+    PY_HEARTBEAT=""
     return "$rc"
 }
 

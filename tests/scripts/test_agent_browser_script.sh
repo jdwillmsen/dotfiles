@@ -259,12 +259,17 @@ l2="$(lease "$out")"
 grep -q '^xvfb,up\|  xvfb,up' <<<"$(run)" || fail "status must find xvfb without its pid file" "$(run)"
 n="$(pgrep -f '100.64.0.7:16080 localhost:15900' | wc -l)"
 [ "$n" = 2 ] || fail "start must not launch another viewer while one runs (have $n)"
+# A shell that only mentions the daemons' arguments, like an agent's bash -c, is not one of them.
+bash -c "sleep 60; : $bin/Xvfb :470 --user-data-dir=$tmp/profile" &
+decoy=$!
 run stop "$l1" >/dev/null
 out="$(run stop "$l2")"
 grep -q 'stopped: 4' <<<"$out" || fail "last lease must stop the slot" "$out"
 sleep 0.2
 kill -0 "$web1" 2>/dev/null && fail "stop must end the adopted viewer"
 kill -0 "$stray" 2>/dev/null && fail "stop must end a duplicate viewer"
+kill -0 "$decoy" 2>/dev/null || fail "stop must not kill a shell that only mentions the daemons"
+kill "$decoy" 2>/dev/null || true
 
 # No tailnet means no viewer at all: never fall back to another interface.
 printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/tailscale"

@@ -440,8 +440,18 @@ with sync_playwright() as p:
 PY
 }
 
+wipe_leftovers() {  # wipe_leftovers PATH -> entries still under PATH; a leftover non-directory counts as one
+    if [ -d "$1" ]; then
+        find "$1" -mindepth 1 2>/dev/null | wc -l | tr -d ' '
+    elif [ -e "$1" ] || [ -L "$1" ]; then
+        echo 1
+    else
+        echo 0
+    fi
+}
+
 cmd_wipe() {
-    local yes=0 slot="0"
+    local yes=0 slot="0" left
     while [ $# -gt 0 ]; do
         if slot_flag "$@"; then slot="$SLOT_VALUE"; shift "$SLOT_SHIFT"; continue; fi
         case "$1" in
@@ -453,7 +463,15 @@ cmd_wipe() {
     use_slot "$slot"
     [ "$yes" -eq 1 ] || err confirmation_required "wipe deletes every saved login in $PROFILE" "agent-browser wipe --yes --slot $SLOT"
     alive chrome && err running "stop the browser first" "agent-browser stop --force --slot $SLOT"
-    rm -rf "$PROFILE"
+    # Report success only on what actually survives the removal: a chrome that
+    # outlived its pid file recreates files, and a permission error keeps them.
+    rm -rf "$PROFILE" 2>/dev/null
+    left="$(wipe_leftovers "$PROFILE")"
+    [ "$left" -eq 0 ] || {
+        printf 'error: wipe_incomplete\npath: %s\nleftover: %s\nmessage: profile not fully removed; a running browser or a permission error recreates or keeps entries\nhelp[1]:\n  agent-browser stop --force --slot %s && agent-browser wipe --yes --slot %s\n' \
+            "$PROFILE" "$left" "$SLOT" "$SLOT" >&2
+        exit 1
+    }
     printf 'wiped: %s\n' "$PROFILE"
 }
 

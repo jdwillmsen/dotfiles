@@ -134,6 +134,32 @@ run stop --force --slot 2 >/dev/null
 out="$(run wipe --yes)"
 [ ! -e "$tmp/profile" ] || fail "wipe --yes should delete the profile" "$out"
 
+# A clean wipe removes the profile and everything under it.
+mkdir -p "$tmp/profile/Default/Cache"
+echo login >"$tmp/profile/Default/Cookies"
+echo cache >"$tmp/profile/Default/Cache/data"
+out="$(run wipe --yes)"
+grep -q "wiped: $tmp/profile" <<<"$out" || fail "a clean wipe must report the removed profile" "$out"
+[ ! -e "$tmp/profile" ] || fail "a clean wipe must remove the whole profile tree" "$out"
+
+# Entries that survive the removal are a failure, never a reported success:
+# a chrome outliving its pid file, or a permission error, would keep logins.
+# Root ignores the mode, so the case cannot be produced when running as root.
+if [ "$(id -u)" -ne 0 ]; then
+    mkdir -p "$tmp/profile"
+    echo login >"$tmp/profile/Cookies"
+    chmod 555 "$tmp/profile"
+    out="$(run wipe --yes 2>/dev/null)" && fail "wipe must fail when entries survive it" "$out"
+    [ -z "$out" ] || fail "an incomplete wipe must not print success on stdout" "$out"
+    errout="$(run wipe --yes 2>&1 >/dev/null)" && fail "wipe must fail when entries survive it" "$errout"
+    grep -q 'error: wipe_incomplete' <<<"$errout" || fail "an incomplete wipe should be a structured error" "$errout"
+    grep -q "^path: $tmp/profile\$" <<<"$errout" || fail "an incomplete wipe must name the profile path" "$errout"
+    grep -q '^leftover: 1$' <<<"$errout" || fail "an incomplete wipe must count the leftover entries" "$errout"
+    [ -e "$tmp/profile/Cookies" ] || fail "the leftover test needs a file that survived"
+    chmod 755 "$tmp/profile"
+    rm -rf "$tmp/profile"
+fi
+
 out="$(run bogus)" && fail "unknown command must fail" "$out"
 grep -q 'unknown_command' <<<"$out" || fail "unknown command should be a structured error" "$out"
 

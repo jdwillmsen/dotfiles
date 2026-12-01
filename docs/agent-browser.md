@@ -55,6 +55,10 @@ agent-browser start --slot auto <URL>          # an isolated browser, own viewer
 agent-browser wipe --yes [--slot N]            # forget every login in a slot
 ```
 
+`wipe` succeeds only when the profile is gone; if entries survive (a chrome
+still writing, or a permission error) it prints `error: wipe_incomplete` with
+the path and leftover count, and exits non-zero.
+
 Scripts run through `py` get `AGENT_BROWSER_CDP`, `AGENT_BROWSER_TARGET`,
 `AGENT_BROWSER_LEASE` and `AGENT_BROWSER_LEASE_FILE` in their environment;
 `from agent_browser import page` turns them into the lease's Playwright page.

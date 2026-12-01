@@ -21,35 +21,38 @@ W="$tmp/work"
 mkdir -p "$W/sub"
 cdp="http://127.0.0.1:9222"
 
-cat >"$W/raw.py" <<EOF
-from playwright.sync_api import sync_playwright
+fixture() {  # name body
+    printf '%s\n' "$2" >"$W/$1"
+}
+fixture raw.py "from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
-    b = p.chromium.connect_over_cdp("$cdp")
-    pg = b.contexts[0].pages[-1]
-EOF
-cat >"$W/sub/slot2.js" <<'EOF'
-const b = await chromium.connectOverCDP("ws://localhost:9224/devtools/browser/x");
-EOF
-cat >"$W/leased.py" <<'EOF'
-from agent_browser import page
+    b = p.chromium.connect_over_cdp(\"$cdp\")
+    pg = b.contexts[0].pages[-1]"
+fixture sub/slot2.js 'const b = await chromium.connectOverCDP("ws://localhost:9224/devtools/browser/x");'
+fixture leased.py 'from agent_browser import page
 with sync_playwright() as p:
-    pg = page(p)
-EOF
-cat >"$W/own-lease.py" <<EOF
-out = subprocess.run(["agent-browser", "start", url], capture_output=True, text=True).stdout
-fallback = "$cdp"
-EOF
-cat >"$W/rig.py" <<'EOF'
-b = p.chromium.connect_over_cdp("http://127.0.0.1:19333")
-EOF
-cat >"$W/plain.py" <<'EOF'
-print("hello")
-EOF
+    pg = page(p)'
+fixture own-lease.py "out = subprocess.run([\"agent-browser\", \"start\", url], capture_output=True, text=True).stdout
+fallback = \"$cdp\""
+fixture rig.py 'b = p.chromium.connect_over_cdp("http://127.0.0.1:19333")'
+fixture plain.py 'print("hello")'
+fixture comment.py "# TODO: switch to agent_browser later; see agent-browser start
+b = p.chromium.connect_over_cdp(\"$cdp\")"
+fixture health.py "b = p.chromium.connect_over_cdp(\"$cdp/json/version\")"
+fixture rawx "#!/usr/bin/env python3
+b = p.chromium.connect_over_cdp(\"$cdp\")"
+chmod +x "$W/rawx"
+cp "$W/raw.py" "$W/rawnoext"
+fixture test_x.py "def test_x(): connect_over_cdp(\"$cdp\")"
+fixture lease.sh '#!/usr/bin/env bash
+out="$(agent-browser start about:blank)"
+curl -s http://127.0.0.1:9222/json/version'
 
 run() {  # command: sets OUT to the hook stdout; any non-zero exit fails the test
     local json rc=0
     json="$(python3 -I -c 'import json,sys; print(json.dumps({"session_id":"s","hook_event_name":"PreToolUse",
-        "tool_name":"Bash","cwd":sys.argv[2],"tool_input":{"command":sys.argv[1]}}))' "$1" "$W")"
+        "tool_name":"Bash","cwd":sys.argv[2],"transcript_path":"/home/x/.claude/projects/p/s.jsonl",
+        "tool_input":{"command":sys.argv[1]}}))' "$1" "$W")"
     OUT="$(printf '%s' "$json" | HOME="$tmp" "$hook")" || rc=$?
     [ "$rc" = 0 ] || fail "hook must always exit 0, got $rc for: $1" "$OUT"
 }
@@ -70,38 +73,78 @@ allows() {  # description command
     [ -z "$OUT" ] || fail "$1 should be allowed: $2" "$OUT"
 }
 
-# Raw CDP in the command text.
+# Network tools pointed at a CDP port.
 denies "curl to a CDP endpoint" "curl -s $cdp/json/new?https://example.com"
 denies "curl closing a tab" "curl -s $cdp/json/close/ABC"
 denies "listing tabs" "curl -s $cdp/json/list"
 denies "localhost spelling" 'curl -s http://localhost:9222/json'
 denies "isolated slot port" 'curl -s http://127.0.0.1:9223/json/list'
+denies "scheme-less curl" 'curl 127.0.0.1:9222/json/list'
+denies "upper-case host" 'curl http://LOCALHOST:9222/json/list'
+denies "short loopback" 'curl http://127.1:9222/json/list'
+denies "other loopback" 'curl http://127.0.0.2:9222/json/list'
+denies "wrapped in timeout" "timeout 30 curl -s $cdp/json/list"
+denies "websocket URL" 'websocat ws://127.0.0.1:9222/devtools/page/ABC'
+denies "leased command then raw curl" "agent-browser start x; curl -s $cdp/json/list"
+
+# Inline code fed to a runner.
 denies "inline python" "python3 -c 'from playwright.sync_api import sync_playwright; sync_playwright().start().chromium.connect_over_cdp(\"$cdp\")'"
 denies "heredoc python" "uv run --with playwright python - <<'EOF'
 b = p.chromium.connect_over_cdp('$cdp')
 EOF"
-denies "websocket URL" 'websocat ws://127.0.0.1:9222/devtools/page/ABC'
+denies "node -e" "node -e 'chromium.connectOverCDP(\"$cdp\")'"
 
-# Running a script that hardcodes the port and holds no lease.
+# Running a script that holds the URL and no lease, however it is launched.
 denies "raw script" "python3 raw.py"
 denies "raw script via uv" "uv run -q --with playwright python $W/raw.py"
 denies "raw script after cd" "cd sub && node slot2.js"
 denies "raw script via home" "python3 ~/work/raw.py"
 denies "raw script after a leased one" "agent-browser py L1 leased.py && python3 raw.py"
+denies "comment is not a lease" "python3 comment.py"
+denies "health URL in a script" "python3 health.py"
+denies "timeout wrapper" "timeout 30 python3 raw.py"
+denies "nice wrapper" "nice -n 5 python3 raw.py"
+denies "sudo wrapper" "sudo python3 raw.py"
+denies "bash -c" 'bash -c "python3 raw.py"'
+denies "PWD path" 'python3 $PWD/raw.py'
+denies "direct executable" "./rawx"
+denies "script without extension" "python3 rawnoext"
+denies "pytest" "pytest test_x.py"
+denies "piped into python" "cat raw.py | python3 -"
 
-# Lease-aware use and everything that is not driving the browser.
+# Lease-aware use, other browsers, and text that only mentions the URL.
 allows "health check" "curl -s -m3 $cdp/json/version"
 allows "agent-browser start" 'agent-browser start https://studio.youtube.com'
 allows "agent-browser py with a raw script" "agent-browser py L1 raw.py"
 allows "agent-browser py" "agent-browser py L1 $W/leased.py"
 allows "leased helper script" "python3 leased.py"
 allows "tool taking its own lease" "python3 own-lease.py --lease L1"
+allows "shell script taking a lease" "bash lease.sh"
 allows "rig browser on another port" "python3 rig.py"
 allows "plain script" "python3 plain.py"
 allows "missing script" "python3 nope.py"
 allows "grepping for the port" 'grep -rn 9222 ~/.local/share/agent-browser'
+allows "grep for a URL" 'grep -rn "http://127.0.0.1:9222/json/list" ~/.local/share/agent-browser'
 allows "reading a raw script" "cat raw.py"
+allows "sed on docs" "sed -i 's#http://127.0.0.1:9222/json#X#' docs/agent-browser.md"
+allows "echo to notes" 'echo "ws://127.0.0.1:9222/devtools/browser" >> notes.txt'
+allows "commit message" 'git commit -m "fix: stop using http://127.0.0.1:9222/json/list directly"'
+allows "PR body" 'gh pr create --body "Agents curled http://127.0.0.1:9222/json/new"'
+allows "PR body heredoc" "gh pr edit 210 --body-file - <<'EOF'
+Agents ran curl http://localhost:9222/json/list
+EOF"
+allows "heredoc to a file" "cat > test.sh <<'EOF'
+curl -s http://127.0.0.1:9222/json/list
+EOF"
+allows "jira comment" 'jira comment "see http://127.0.0.1:9222/json"'
 allows "unrelated command" 'git status'
 allows "different port" 'curl -s http://127.0.0.1:8080/json'
+
+# A huge single-line command must not stall the hook.
+start=$(date +%s)
+OUT="$(python3 -I -c 'import json; print(json.dumps({"tool_name":"Bash","cwd":"/tmp",
+    "tool_input":{"command":"curl " + "a" * 1500000}}))' | HOME="$tmp" "$hook")"
+[ -z "$OUT" ] || fail "a huge command should pass" "$OUT"
+[ $(($(date +%s) - start)) -le 3 ] || fail "hook took too long on a 1.5 MB command"
 
 echo "guard-shared-browser: ok"

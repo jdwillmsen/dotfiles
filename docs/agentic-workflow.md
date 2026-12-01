@@ -46,13 +46,13 @@ manual step on a new machine.
 
 Wired in the `ENFORCED` block of `private_dot_claude/modify_settings.json.json.tmpl`,
 so an on-disk hooks list cannot drop them; scripts in `private_dot_claude/hooks/`.
-Advisory hooks print context for the agent and exit 0 on any fault.
+Advisory hooks print context for the agent; the guards deny the call. Every hook exits 0 on any fault.
 
 | Hook | Event and matcher | Does |
 |---|---|---|
 | `guard-delivery-state.sh` | PreToolUse, writing and reading tools | Blocks edits to merge-captain state and delivery policy ([merge-captain.md](merge-captain.md)) |
 | `verify-jira-transition.sh` | PostToolUse, `transitionJiraIssue` | Tells the agent to re-read the status with `getJiraIssue` and retry once, since a transition can report success unchanged |
-| `guard-shared-browser.sh` | PreToolUse, `Bash` | Denies a command that reaches the agent-browser CDP port directly or runs a script hardcoding it without a lease; points to `agent-browser start`/`py`/`stop` (docs/agent-browser.md) |
+| `guard-shared-browser.sh` | PreToolUse, `Bash` | Denies a command that connects to the agent-browser CDP port without a lease (a network tool, inline code, or a script it runs); text that only mentions the URL passes. Points to `agent-browser start`/`py`/`stop` ([agent-browser.md](agent-browser.md)) |
 | `warn-stray-clone.sh` | PreToolUse, `Bash` | Warns when `git clone`/`gh repo clone` lands anywhere under `~/projects` but a top-level `<owner>/<repo>` named after the repo, or `git worktree add` targets `~/projects`; points to `~/worktrees/<owner>/<repo>/<branch>` |
 | `suggest-dispatch-lane.sh` | PreToolUse, `^(Agent\|Task\|mcp__t3-code__delegate_task)$` | Runs `agent-pace assign --no-log` with the class (agent type, T3 role or brief; default `impl`), risk and ticket inferred from the call, seeded with the tool-use id, and adds the lane it returns (with no stated tier, only as valid for R1 until the tier is stated); the `task-dispatch` skill still covers briefing, verifying and `agent-eval record` |
 

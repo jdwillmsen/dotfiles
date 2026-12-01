@@ -70,7 +70,34 @@ use_slot() {
     fi
 }
 
-alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+# A component is found by its command line, not only its pid file: a pid file
+# that went stale or missing left the old process running, and each later start
+# launched another viewer beside it. The pattern pins the slot's display and
+# ports, and chrome's profile, so another slot's processes never match.
+comp_pattern() {
+    local profile_re
+    case "$1" in
+        xvfb) printf '(^|/)Xvfb :%s( |$)' "$DISPLAY_NUM" ;;
+        vnc) printf '(^|/)x11vnc -display :%s .*-rfbport %s( |$)' "$DISPLAY_NUM" "$VNC_PORT" ;;
+        web) printf '(^|/)websockify .*:%s localhost:%s( |$)' "$WEB_PORT" "$VNC_PORT" ;;
+        chrome)
+            profile_re="$(printf '%s' "$PROFILE" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+            printf -- '--user-data-dir=%s --remote-debugging-address=127\\.0\\.0\\.1 --remote-debugging-port=%s( |$)' \
+                "$profile_re" "$CDP_PORT" ;;
+    esac
+}
+
+comp_pids() { pgrep -u "$(id -u)" -f -- "$(comp_pattern "$1")" 2>/dev/null || true; }
+
+alive() {  # alive NAME: true if running; adopts a running process whose pid file was lost
+    local pid
+    pid="$(cat "$RUN/$1.pid" 2>/dev/null || true)"
+    if [ -n "$pid" ] && comp_pids "$1" | grep -qx "$pid"; then return 0; fi
+    pid="$(comp_pids "$1" | head -n1)"
+    if [ -z "$pid" ]; then rm -f "$RUN/$1.pid" 2>/dev/null; return 1; fi
+    if [ -d "$RUN" ]; then echo "$pid" >"$RUN/$1.pid"; fi
+    return 0
+}
 
 up_count() {
     local c n=0
@@ -171,7 +198,7 @@ auto_slot() {  # first isolated slot no live lease holds, preferring one whose p
 
 bring_up() {
     local ip
-    for bin in Xvfb google-chrome x11vnc websockify curl flock; do
+    for bin in Xvfb google-chrome x11vnc websockify curl flock pgrep; do
         command -v "$bin" >/dev/null 2>&1 || err missing_dependency "$bin not found" "see docs/agent-browser.md for the packages"
     done
     ip="$(tailnet_ip)" || true
@@ -197,9 +224,12 @@ bring_up() {
 }
 
 shut_down() {
-    local c n=0
+    local c n=0 pids
     for c in web vnc chrome xvfb; do
-        if alive "$c"; then kill "$(cat "$RUN/$c.pid")" 2>/dev/null && n=$((n + 1)); fi
+        # Every match, not just the recorded pid: duplicates from a lost pid file go too.
+        pids="$(comp_pids "$c")"
+        # shellcheck disable=SC2086  # one pid per word
+        if [ -n "$pids" ] && kill $pids 2>/dev/null; then n=$((n + 1)); fi
         rm -f "$RUN/$c.pid"
     done
     rm -f "$RUN/bind"

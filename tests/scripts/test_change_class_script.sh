@@ -1191,6 +1191,12 @@ lab_file_diff R3 charts/crew-lab/templates/crew-deployment.yaml '{{- if eq .id "
 lab_file_diff R2 charts/crew-lab/templates/crew-deployment.yaml '{{- if eq .id "crew-230" }}'
 lab_file_diff R2 charts/crew-lab/templates/crew-deployment.yaml '{{- if eq .id "crew-2" }}'
 lab_file_diff R2 charts/crew-lab/templates/crew-deployment.yaml '{{- /* crew-23 is handled in its own values file */ -}}'
+lab_file_diff R3 charts/crew-lab/templates/crew-deployment.yaml 'image: {{ if eq .id "crew23" }}x{{ end }}'
+# Helm runs template actions inside a YAML comment, so a `#` line holding `{{`
+# is scanned while a plain comment is not.
+lab_file_diff R3 charts/crew-lab/templates/crew-deployment.yaml '# {{- if eq .id "crew-23" }}'
+lab_file_diff R3 charts/crew-lab/templates/crew-deployment.yaml '# {{- if .fwb }}'
+lab_file_diff R2 charts/crew-lab/templates/crew-deployment.yaml '# crew-23 is handled in its own values file'
 # A chart's own docs are scanned too: only repo-level docs and tests are skipped.
 lab_file_diff R3 charts/crew-lab/README.md "crew-23 plays on fwb-seed."
 lab_file_diff R3 charts/crew-lab/docs/units.md "crew-23 plays on fwb-seed."

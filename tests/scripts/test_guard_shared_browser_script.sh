@@ -59,7 +59,7 @@ run() {  # command: sets OUT to the hook stdout; any non-zero exit fails the tes
     json="$(python3 -I -c 'import json,sys; print(json.dumps({"session_id":"s","hook_event_name":"PreToolUse",
         "tool_name":"Bash","cwd":sys.argv[2],"transcript_path":"/home/x/.claude/projects/p/s.jsonl",
         "tool_input":{"command":sys.argv[1]}}))' "$1" "$W")"
-    OUT="$(printf '%s' "$json" | HOME="$tmp" "$hook")" || rc=$?
+    OUT="$(printf '%s' "$json" | env -u AGENT_BROWSER_CDP_PORT -u AGENT_BROWSER_MAX_SLOTS HOME="$tmp" "$hook")" || rc=$?
     [ "$rc" = 0 ] || fail "hook must always exit 0, got $rc for: $1" "$OUT"
 }
 denies() {  # description command
@@ -164,6 +164,12 @@ curl -s http://127.0.0.1:9222/json/list
 EOF"
 allows "echo piped as data" "echo '{\"u\":\"ws://127.0.0.1:9222/devtools/page/A\"}' | python3 -m json.tool"
 allows "cat piped to a script as data" "cat list.json | python3 plain.py"
+denies "after a subshell" "(echo ready); python3 raw.py"
+denies "rtk proxy" "rtk proxy python3 raw.py"
+denies "pytest module" "python3 -m pytest test_x.py"
+allows "py_compile reads, not runs" "python3 -m py_compile raw.py"
+denies "comment line then a raw script" "# inspect browser
+python3 raw.py"
 denies "heredoc into uv run python" "uv run --with playwright python <<'X'
 connect_over_cdp('$cdp')
 X"

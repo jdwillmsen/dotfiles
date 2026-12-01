@@ -13,7 +13,8 @@ fail() {
 shellcheck -s bash "$cli"
 
 tmp="$(mktemp -d)"
-# Stubs exec sleep, so they are found by their recorded pids, not by path.
+# Stubs exec sleep under their own name and arguments, so agent-browser finds
+# them by command line as it does the real daemons.
 cleanup() {
     local f
     for f in "$tmp"/run/*.pid "$tmp"/run/slot*/*.pid; do
@@ -30,7 +31,7 @@ for b in Xvfb google-chrome x11vnc websockify; do
     cat >"$bin/$b" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >"$tmp/$b.args"
-exec sleep 300
+exec -a "\$0 \$*" sleep 300
 EOF
     chmod +x "$bin/$b"
 done
@@ -57,6 +58,8 @@ chmod +x "$bin/curl"
 run() {
     env -i HOME="$tmp/home" PATH="$bin:/usr/bin:/bin" \
         AGENT_BROWSER_RUN="$tmp/run" AGENT_BROWSER_PROFILE="$tmp/profile" \
+        AGENT_BROWSER_DISPLAY=470 AGENT_BROWSER_CDP_PORT=19222 AGENT_BROWSER_VNC_PORT=15900 \
+        AGENT_BROWSER_WEB_PORT=16080 \
         bash "$cli" "$@"
 }
 lease() { sed -n 's/^lease: //p' <<<"$1"; }
@@ -69,7 +72,7 @@ a="$(lease "$out")"
 [ -n "$a" ] || fail "start must print a lease" "$out"
 grep -q 'slot: 0' <<<"$out" || fail "plain start must use the shared slot 0" "$out"
 grep -q 'target: T1' <<<"$out" || fail "start must open its own tab" "$out"
-grep -q 'viewer: http://100.64.0.7:6080/vnc.html' <<<"$out" || fail "viewer must use the tailnet address" "$out"
+grep -q 'viewer: http://100.64.0.7:16080/vnc.html' <<<"$out" || fail "viewer must use the tailnet address" "$out"
 grep -q '/json/new.*=https://example.com' "$tmp/curl.log" || fail "start URL must open in the lease's tab" "$(cat "$tmp/curl.log")"
 
 chrome_args="$(cat "$tmp/google-chrome.args")"
@@ -77,7 +80,7 @@ grep -q -- '--remote-debugging-address=127.0.0.1' <<<"$chrome_args" || fail "CDP
 grep -q -- "--user-data-dir=$tmp/profile" <<<"$chrome_args" || fail "chrome must use the persistent profile" "$chrome_args"
 grep -q -- '--disable-background-timer-throttling' <<<"$chrome_args" || fail "background tabs must not be throttled" "$chrome_args"
 grep -q -- '-localhost' "$tmp/x11vnc.args" || fail "VNC must bind to localhost"
-grep -q '100.64.0.7:6080' "$tmp/websockify.args" || fail "viewer must bind to the tailnet address only"
+grep -q '100.64.0.7:16080' "$tmp/websockify.args" || fail "viewer must bind to the tailnet address only"
 [ "$(stat -c %a "$tmp/profile")" = 700 ] || fail "profile must be private"
 while read -r p; do
     [ ! -e "/proc/$p/fd/9" ] || fail "daemons must not inherit the lock fd; it would never be released"
@@ -118,8 +121,8 @@ run start >/dev/null
 out="$(run start --slot auto)"
 c="$(lease "$out")"
 grep -q 'slot: 1' <<<"$out" || fail "auto must pick isolated slot 1, never shared slot 0" "$out"
-grep -q 'cdp: http://127.0.0.1:9223' <<<"$out" || fail "slot 1 must shift the CDP port" "$out"
-grep -q 'viewer: http://100.64.0.7:6081' <<<"$out" || fail "slot 1 must get its own viewer" "$out"
+grep -q 'cdp: http://127.0.0.1:19223' <<<"$out" || fail "slot 1 must shift the CDP port" "$out"
+grep -q 'viewer: http://100.64.0.7:16081' <<<"$out" || fail "slot 1 must get its own viewer" "$out"
 grep -q -- "--user-data-dir=$tmp/profile-slot1" "$tmp/google-chrome.args" || fail "slot 1 must use its own profile"
 out="$(run start --slot auto)"
 grep -q 'slot: 2' <<<"$out" || fail "auto must skip a slot another lease holds" "$out"
@@ -193,7 +196,7 @@ run stop --force >/dev/null 2>&1 || true
 # canonical slot identity: leading zeros are the same slot
 out="$(run start --slot 00)"
 grep -q 'slot: 0' <<<"$out" || fail "--slot 00 must count as slot 0" "$out"
-grep -q 'cdp: http://127.0.0.1:9222' <<<"$out" || fail "--slot 00 must keep slot 0 ports" "$out"
+grep -q 'cdp: http://127.0.0.1:19222' <<<"$out" || fail "--slot 00 must keep slot 0 ports" "$out"
 grep -q -- "--user-data-dir=$tmp/profile" "$tmp/google-chrome.args" || fail "--slot 00 must use the slot-0 profile" "$out"
 if [ -e "$tmp/profile-slot00" ]; then fail "--slot 00 must not create a slot00 profile"; fi
 case "$(lease "$out")" in s0-*) ;; *) fail "--slot 00 lease id must be s0-*" "$out" ;; esac

@@ -132,6 +132,15 @@ out="$(printf '' | bash "$here/home/private_dot_claude/modify_settings.json.json
 out="$(printf '%s' "$out" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
 echo "$out" | "$PY" -c "$clone_check; print(\"PASS\")"
 
+# The shared-browser guard is its own enforced Bash entry, kept once across re-runs.
+# shellcheck disable=SC2016  # the python source carries a literal $HOME, which the settings file keeps unexpanded
+browser_check='import json,sys; d=json.load(sys.stdin); pre=d["hooks"]["PreToolUse"]; \
+ entries=[e for e in pre if any(h["command"].endswith("guard-shared-browser.sh") for h in e["hooks"])]; \
+ assert entries==[{"matcher":"Bash","hooks":[{"type":"command","command":"$HOME/.claude/hooks/guard-shared-browser.sh"}]}], entries'
+out="$(printf '' | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
+out="$(printf '%s' "$out" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
+echo "$out" | "$PY" -c "$browser_check; print(\"PASS\")"
+
 # The dispatch-lane hook is enforced on every delegating tool, once across re-runs.
 # shellcheck disable=SC2016  # the python source carries a literal $HOME, which the settings file keeps unexpanded
 lane_check='import json,sys; d=json.load(sys.stdin); pre=d["hooks"]["PreToolUse"]; \

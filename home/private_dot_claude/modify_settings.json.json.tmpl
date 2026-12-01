@@ -89,6 +89,8 @@ DEFAULTS='{
 # re-read it is only worth having if no on-disk hooks list can drop it. The
 # stray-clone warning on Bash is a separate entry rather than a second command in
 # the rtk entry, which is defaulted and so replaced by whatever is on disk. The
+# shared-browser guard is its own enforced Bash entry for the same reason: agents
+# that skipped agent-browser leases kept driving each other's tabs. The
 # dispatch-lane hook on delegating tools is enforced because the Dispatch rule it
 # applies went unused when it depended on each session remembering it.
 #
@@ -140,6 +142,12 @@ ENFORCED='{
         "matcher": "Bash",
         "hooks": [
           { "type": "command", "command": "$HOME/.claude/hooks/warn-stray-clone.sh" }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "$HOME/.claude/hooks/guard-shared-browser.sh" }
         ]
       },
       {

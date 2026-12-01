@@ -208,8 +208,8 @@ class Checker:
             segs = list(segments(line))
         except ValueError:
             # An unclosed quote: the << tokens cannot be trusted, so every body goes to every command.
-            for _, raw in [(None, line.split())]:
-                self.segment(strip_wrappers(raw), None, list(bodies), depth)
+            raw = [t for t in line.split() if not t.startswith("<<")]
+            self.segment(strip_wrappers(raw), None, list(bodies), depth)
             return
         prev, prev_own, queue = None, [], list(bodies)
         for sep, raw in segs:
@@ -281,8 +281,10 @@ class Checker:
         # With a module (-m) or a tool runner, only script files count; other file arguments are data.
         data_args = "-m" in args or prog in TOOL_RUNNERS
         positional = [a for a in args if not a.startswith("-")]
-        # Stdin is code only when nothing else is: no -c/-e, no module, no script, or an explicit "-".
-        stdin_code = ("-" in args or not positional) and not data_args and not any(a in INLINE for a in args)
+        # Stdin is code unless something else is: -c/-e, a module, or an argument that names a script. Other words
+        # (uv run, --with values, the interpreter name, -X values) are not scripts.
+        script_arg = any(t.endswith(SCRIPT_EXT) or self.is_file(self.path(t)) for t in positional if t != "-")
+        stdin_code = ("-" in args or not script_arg) and not data_args and not any(a in INLINE for a in args)
         if stdin_code:
             for body in bodies + self.piped_text(piped_from):
                 url = bad_url(body)

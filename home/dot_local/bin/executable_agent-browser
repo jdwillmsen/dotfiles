@@ -427,8 +427,8 @@ cmd_py() {
     (while sleep 60; do [ -f "$LEASES/$id" ] || exit; touch -c "$LEASES/$id" 2>/dev/null || exit; done) \
         </dev/null >/dev/null 2>&1 9>&- &
     hb=$!
-    # A background subshell ignores SIGINT here, so after Ctrl-C only this trap
-    # stops it refreshing an abandoned lease forever.
+    # A signal to this wrapper alone (SIGTERM, SIGHUP) skips the kill below; the
+    # trap still stops the heartbeat refreshing an abandoned lease.
     PY_HEARTBEAT="$hb"
     trap '[ -z "${PY_HEARTBEAT:-}" ] || kill "$PY_HEARTBEAT" 2>/dev/null' EXIT
     AGENT_BROWSER_LEASE="$id" AGENT_BROWSER_LEASE_FILE="$LEASES/$id" \

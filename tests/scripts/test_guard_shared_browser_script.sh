@@ -164,6 +164,19 @@ curl -s http://127.0.0.1:9222/json/list
 EOF"
 allows "echo piped as data" "echo '{\"u\":\"ws://127.0.0.1:9222/devtools/page/A\"}' | python3 -m json.tool"
 allows "cat piped to a script as data" "cat list.json | python3 plain.py"
+denies "heredoc into uv run python" "uv run --with playwright python <<'X'
+connect_over_cdp('$cdp')
+X"
+denies "cat heredoc into uv run python" "cat <<'X' | uv run python
+connect_over_cdp('$cdp')
+X"
+denies "echo into uv run python3" "echo 'connect_over_cdp(\"$cdp\")' | uv run python3"
+denies "python -X with a heredoc" "python3 -X dev <<'X'
+connect_over_cdp('$cdp')
+X"
+denies "unclosed quote without a dash" "python3 <<'X' \"
+connect_over_cdp('$cdp')
+X"
 denies "unclosed quote keeps heredoc checks" "python3 - <<'X' \"
 connect_over_cdp('$cdp')
 X"

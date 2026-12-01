@@ -74,6 +74,7 @@ WRAPPER_VALUE_OPTS = {"timeout": {"-s", "-k", "--signal", "--kill-after"}, "nice
                       "sudo": {"-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t", "-D", "--user", "--group"},
                       "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}, "xvfb-run": {"-n", "-s", "-f"}}
 TOOL_RUNNERS = {"npx", "pnpm", "uvx", "pipx"}
+MODULES_RUNNING_FILES = {"pytest", "runpy", "unittest", "pdb", "cProfile", "profile", "trace", "doctest"}
 INTERPRETER = re.compile(r"^(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|bun|tsx|ts-node|ruby|perl)$")
 LOOPBACK = re.compile(r"^" + HOST + r"$", re.IGNORECASE)
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "|&"}
@@ -121,7 +122,8 @@ def segments(line):
     lexer.whitespace_split = True
     seg, sep = [], None
     for tok in lexer:
-        if tok in SEPARATORS:
+        # shlex groups adjacent punctuation, so "); " arrives as one token.
+        if tok in SEPARATORS or (tok and set(tok) <= set("();&|")):
             yield sep, seg
             seg, sep = [], tok
         else:
@@ -139,6 +141,8 @@ def strip_wrappers(seg):
         if head not in WRAPPERS:
             break
         seg = seg[1:]
+        if head == "rtk" and seg[:1] == ["proxy"]:
+            seg = seg[1:]
         while seg and seg[0].startswith("-"):
             opt = seg[0]
             seg = seg[1:]
@@ -279,7 +283,10 @@ class Checker:
                 if url:
                     self.deny(f"inline code reaches the shared browser at {url} directly")
         # With a module (-m) or a tool runner, only script files count; other file arguments are data.
-        data_args = "-m" in args or prog in TOOL_RUNNERS
+        module = args[args.index("-m") + 1] if "-m" in args and args.index("-m") + 1 < len(args) else None
+        if module and module.split(".")[0] not in MODULES_RUNNING_FILES:
+            return  # py_compile, json.tool and the like read their file arguments, they do not run them
+        data_args = bool(module) or prog in TOOL_RUNNERS
         positional = [a for a in args if not a.startswith("-")]
         # Stdin is code unless something else is: -c/-e, a module, or an argument that names a script. Other words
         # (uv run, --with values, the interpreter name, -X values) are not scripts.

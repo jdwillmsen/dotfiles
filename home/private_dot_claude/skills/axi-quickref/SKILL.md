@@ -17,7 +17,7 @@ Benchmarked ahead of both raw CLI and MCP on success, cost, duration, and turns.
 ## The 10 principles
 
 ### Efficiency
-1. **Token-efficient output** — [TOON](https://toonformat.dev/) on stdout (~40% fewer tokens than JSON). Convert at the output boundary; keep internal logic on JSON.
+1. **Token-efficient output** — [TOON](https://toonformat.dev/) on stdout: fewer tokens than JSON for flat, tabular lists (the format's own figure is about 40%; an independent study measured up to 18%, with an accuracy cost on nested data, so keep deeply nested output as JSON). Convert at the output boundary; keep internal logic on JSON.
 2. **Minimal default schemas** — 3–4 fields per list item; more via `--fields`.
 3. **Content truncation** — cap large text, append size hint: `(truncated, N chars total — use --full)`.
 

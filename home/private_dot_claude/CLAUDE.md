@@ -44,5 +44,3 @@ specific to Claude Code.
   reviewing one (`axi-quickref` for a fast check).
 - Memory: in a t3-scratch or no-project session, write it under the stream's
   grouping-folder project dir, never the scratch dir.
-
-@RTK.md

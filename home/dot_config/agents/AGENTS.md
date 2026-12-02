@@ -199,7 +199,7 @@ unsure, classify up. Put the result on the PR and ticket as labels
   human the exact command for a separate terminal.
 - Dotfiles are chezmoi-managed: edit `~/.local/share/chezmoi`, never the
   deployed file.
-- Before trusting a clean-looking result from `rtk`, `gh`, `kubectl` or
+- Before trusting a clean-looking result from `gh`, `kubectl` or
   Windows `curl`, read `~/.local/share/chezmoi/docs/agent-tooling-traps.md`.
 - On Windows, Git Bash is primary: bash commands and `/c/Users/...` paths.
 - Any CLI an agent runs via shell follows AXI (agent-facing ergonomics:

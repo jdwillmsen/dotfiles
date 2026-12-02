@@ -5,9 +5,8 @@ set -euo pipefail
 # Fields: command|brew|winget|scoop|apt|cargo — empty field means that manager is skipped.
 # An apt id may be written pkg>binary when the Debian package installs the tool
 # under a different binary name than upstream (fd ships as fdfind).
-# rg leads the table: rtk shells out to it for every search and prints a
-# fallback warning per call when it is absent, so it is a hard dependency of the
-# rtk install rather than another convenience CLI.
+# rg leads the table: agents and the shell helpers search with it, so it is the
+# one row a machine cannot do without.
 # bwrap is Linux-only by nature — it is the kernel-namespace sandbox Codex puts
 # its own tool calls inside. Without it Codex falls back to a bundled copy and
 # says so on every invocation.

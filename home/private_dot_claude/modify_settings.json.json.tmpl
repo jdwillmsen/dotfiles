@@ -60,6 +60,11 @@ DEFAULTS='{
 # locally stays denied. Plugin skills ignore skillOverrides under any key
 # spelling, so a single plugin skill is hidden by the skill-trim mod instead.
 #
+# The stream plugins (dotablaze, gameops) are off here and switched back on by
+# the project settings of the one grouping folder that uses them
+# (home/projects/<owner>/dot_claude/settings.json): a project setting overrides
+# this one, and every other session stops carrying their skill descriptions.
+#
 # deniedMcpServers, not disabledMcpServers: the latter is the per-project
 # /mcp toggle state Claude Code keeps in ~/.claude.json and is not read from
 # settings files. A deny here stops only Claude Code loading the connector;
@@ -105,7 +110,10 @@ ENFORCED='{
     "ralph-loop@claude-plugins-official": false,
     "remember@claude-plugins-official": false,
     "caveman@caveman": false,
-    "typescript-lsp@claude-plugins-official": false
+    "typescript-lsp@claude-plugins-official": false,
+    "mattpocock-skills@mattpocock": false,
+    "dotablaze@private": false,
+    "gameops@private": false
   },
   "skillOverrides": {
     "lavish": "off"

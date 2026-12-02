@@ -37,7 +37,6 @@ manual step on a new machine.
 | **lavish** | Interactive HTML planning artifacts instead of a wall-of-text plan. | Skill via `agentSkills`; the CLI itself runs through `npx -y lavish-axi`, so nothing is installed |
 | **gnhf** | Long-running unattended loop with hard token/iteration caps. Built for overnight runs. | CLI via `agentClis`, pinned to a version declared there |
 | **whisper-local** | Local voice input. The highest-leverage single change — dictation is roughly 3× typing throughput. | `run_onchange_after_50-install-whisper-local.sh.tmpl` |
-| **mattpocock/skills** | General engineering skills (tdd, diagnosing-bugs, code-review, …). | `claudePlugins` marketplace install; loads namespaced as `mattpocock-skills:*` |
 | **caveman** | Token-efficient output mode, off by default; `/caveman` turns it on for a session. | `claudePlugins` marketplace install; default mode `off` in `dot_config/caveman/config.json` (and the `AppData/Roaming` copy on Windows) |
 | **design-brief** | Product brief (`PRODUCT.md`) and design brief with tokens (`DESIGN.md`) before UI work, a mode per surface (persuade / operate / read / experience), a short banned AI-slop list, and before/after screenshots from a real browser on the PR. Ideas adapted from impeccable and T3 Code's verify rule; no scripts or hooks. | Hand-written and vendored in `private_dot_claude/skills/design-brief/` |
 
@@ -102,31 +101,42 @@ Usage figures are from a 30-day transcript review.
 - **remember** — duplicates the built-in auto-memory. Its `~/.remember` data
   stays on disk.
 - **gopls-lsp**, **typescript-lsp** — 0 LSP calls.
+- **mattpocock-skills** — one invocation in the 30 days to 2026-12-02 for 11
+  always-listed skills.
 - **claude-code-setup**, **commit-commands**, **frontend-design** — 0 skill
   invocations.
 
 `skillOverrides` cannot trim inside a plugin: Claude Code ignores it for plugin
-skills under any key spelling (`tdd`, `mattpocock-skills:tdd`, …). The
-**skill-trim** mod (`~/.claude/mods/skill-trim`, loaded in every session by
-`CLAUDE_CODE_PLUGIN_DIRS` in the settings template) does it instead: a
-`prompt.attachment` hook drops 26 skills from the skill listing: unused
-atlassian, mattpocock-skills and superpowers skills, and the anthropic-skills
-that need the desktop app or were never invoked. They still run
-when invoked by name. A `classic.SessionStart` hook swaps superpowers' 3.4 KB
-`<EXTREMELY_IMPORTANT>` bootstrap for a 551 B version with the same routing
-(check for a matching skill first, process skills before implementation ones,
-CLAUDE.md wins); a controlled run on superpowers' issue tracker found the calm
-wording fired the right skill as often as the original. Together that is about
-16 KB less context per session.
+skills under any key spelling. The **skill-trim** mod (`~/.claude/mods/skill-trim`,
+loaded in every session by `CLAUDE_CODE_PLUGIN_DIRS` in the settings template)
+does it instead: a `prompt.attachment` hook drops 19 skills from the skill
+listing: unused atlassian and superpowers skills, and the anthropic-skills that
+need the desktop app or were never invoked. They still run when invoked by
+name. A `classic.SessionStart` hook drops superpowers' "check the skill list
+before every task" bootstrap altogether: the Skill tool already says so, and in
+30 days the bootstrap bought 16 superpowers invocations across 182 sessions.
 
 Edit `home/private_dot_claude/mods/skill-trim/hooks/register.js` in the
 chezmoi source, never the deployed copy, then run `chezmoi apply -v` before
-`claude plugin test` in `~/.claude/mods/skill-trim`. The bootstrap is replaced
-only when it hashes to the pinned superpowers 6.4.1 fingerprint
-(`KNOWN_BOOTSTRAP_SHA256`). After a superpowers update that changes it, the
-verbose upstream text comes back and the mod logs one line per session; review
-the new text, then refresh the hash (`tests/template/test_skill_trim_mod.sh`
-prints the live value when it differs).
+`claude plugin test` in `~/.claude/mods/skill-trim`. The bootstrap is matched by
+the sentence in `SUPERPOWERS_MARKER`; `tests/template/test_skill_trim_mod.sh`
+prints a note when an installed superpowers no longer contains it.
+
+### Scoped to one project
+
+Skills, plugins and MCP servers that serve one stream load only there, because
+each one's descriptions and tool names otherwise ride in every session and
+subagent on the box.
+
+- **dotablaze** and **gameops** plugins — off in the user settings, switched on
+  by `~/projects/dotablaze-tech/.claude/settings.json` and
+  `~/projects/jdwillmsen/.claude/settings.json` (chezmoi source
+  `home/projects/<owner>/dot_claude/settings.json`). A session started
+  elsewhere, such as a `cj` session in a worktree, does not have them.
+- **Higgsfield** (installed by hand, not by this repo) — its MCP server is a
+  local-scope server for `~/projects/dotablaze-tech` and its skills live in
+  that folder's `.claude/skills/`. Installed at user scope it added 9 skill
+  descriptions and about 250 tool names to every session.
 
 **caveman** stays enabled so `/caveman` and the cavecrew agents work, but its
 default mode is `off`. Measured net cost was about −$9 to −$13/month: Opus

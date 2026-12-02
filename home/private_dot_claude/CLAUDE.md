@@ -11,7 +11,6 @@ specific to Claude Code.
 - Human attention belongs at the **start** (planning, requirements, design) and
   **end** (verification, quality bar) of a task; agents own the middle.
   Parallelize independent work across agents/worktrees.
-- Bugs: reproduce first with `mattpocock-skills:diagnosing-bugs`.
 - **Subagent models — Opus only where it changes the outcome.** Leave `model`
   unset (Sonnet, via `CLAUDE_CODE_SUBAGENT_MODEL`) for implementation,
   research, reports, data gathering and routine PR review. Pass

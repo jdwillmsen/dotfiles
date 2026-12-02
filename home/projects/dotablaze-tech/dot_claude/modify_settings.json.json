@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Switches on, for sessions started in this grouping folder only, the stream
+# plugin the user settings turn off. A modify script rather than a whole file
+# so permissions or anything else written here by hand survive an apply.
+PLUGIN='dotablaze@private'
+EXISTING="$(cat)"
+PY=python3
+"$PY" -c "" >/dev/null 2>&1 || PY=python
+"$PY" -c '
+import json, sys
+raw = sys.argv[1].strip()
+settings = json.loads(raw) if raw else {}
+plugins = settings.get("enabledPlugins")
+if not isinstance(plugins, dict):
+    plugins = settings["enabledPlugins"] = {}
+plugins[sys.argv[2]] = True
+json.dump(settings, sys.stdout, indent=2)
+sys.stdout.write("\n")
+' "$EXISTING" "$PLUGIN"

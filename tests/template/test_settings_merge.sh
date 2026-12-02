@@ -149,3 +149,23 @@ echo "$out" | "$PY" -c "$guard_check; \
 assert any(h[\"command\"].endswith(\"guard-shared-browser.sh\") for e in pre for h in e[\"hooks\"]), \"browser guard lost\"; \
 cmds=[h[\"command\"] for e in pre for h in e[\"hooks\"]]; \
 assert not [c for c in cmds if c.endswith((\"warn-stray-clone.sh\", \"suggest-dispatch-lane.sh\"))], cmds; print(\"PASS\")"
+
+# A malformed on-disk hooks value passes through instead of failing the apply.
+existing='{"hooks":{"Stop":null,"PreToolUse":["oops",{"matcher":"Bash","hooks":[{"type":"command","command":"rtk hook claude"}]}]}}'
+out="$(printf '%s' "$existing" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
+echo "$out" | "$PY" -c 'import json,sys; h=json.load(sys.stdin)["hooks"]; \
+ assert h["Stop"] is None, "malformed event changed"; assert "oops" in h["PreToolUse"], "malformed entry dropped"; \
+ assert not any(isinstance(e,dict) and any(x.get("command")=="rtk hook claude" for x in e["hooks"]) for e in h["PreToolUse"]), "rtk hook kept"; print("PASS")'
+
+# The per-stream project settings switch their plugin on, keep whatever else the file holds, and settle on a re-run.
+for pair in dotablaze-tech:dotablaze@private jdwillmsen:gameops@private; do
+    script="$here/home/projects/${pair%%:*}/dot_claude/modify_settings.json.json"
+    out="$(printf '' | bash "$script")"
+    out2="$(printf '%s' '{"permissions":{"allow":["Bash(ls:*)"]},"enabledPlugins":{"other@x":false}}' | bash "$script")"
+    out3="$(printf '%s' "$out2" | bash "$script")"
+    [ "$out2" = "$out3" ] || { echo "FAIL: project settings not idempotent"; exit 1; }
+    printf '%s' "$out" | PLUGIN="${pair##*:}" "$PY" -c 'import json,os,sys; a=json.load(sys.stdin); \
+ assert a=={"enabledPlugins":{os.environ["PLUGIN"]:True}}, a'
+    printf '%s' "$out2" | PLUGIN="${pair##*:}" "$PY" -c 'import json,os,sys; b=json.load(sys.stdin); p=os.environ["PLUGIN"]; \
+ assert b["enabledPlugins"]=={"other@x":False,p:True} and b["permissions"]["allow"]==["Bash(ls:*)"], b; print("PASS")'
+done

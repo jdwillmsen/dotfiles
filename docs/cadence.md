@@ -10,15 +10,16 @@ Other streams can copy this by changing the project key and the cycle label.
   weeks from 1970-01-05; 2026-12-07 is a cycle start). A Monday is a
   **boundary** when `(days since 1970-01-05) % 14 == 0`, otherwise it is a
   **mid-cycle** Monday. Cycle 1 runs 2026-12-07 to 2026-12-20.
-- Work in a cycle carries the label `cycle-YYYY-MM<a|b>` (first or second
-  cycle starting in that month). One Task per cycle, `Cycle <label>`, sits
-  under the org epic and holds the goal, scope, owner decisions and the review
+- Work in a cycle carries the label `cycle-YYYY-MM<a|b|c>` (first, second or
+  third cycle starting in that month; a month can hold three). One Task per
+  cycle, `Cycle <label>`, sits under the org epic and holds the goal, scope, owner decisions and the review
   comment. Saved filter: `project = JDWLABS AND labels = <label>`.
 - Jira has no sprints or versions on this project, so the label is the whole
   mechanism; nothing needs a board setting.
-- After Cycle 1, work effectively starts on the Wednesday of a boundary week:
-  Monday drafts, Wednesday labels. Cycle 1 was drafted and labelled in advance,
-  so the 2026-12-07 run starts it with a nudge instead of drafting.
+- After Cycle 1, work starts on the Wednesday of a boundary week: Monday
+  drafts, Wednesday labels and starts the first tickets. Cycle 1 was drafted and
+  labelled in advance, so the 2026-12-07 run starts it with a nudge instead of
+  drafting.
 
 ## What goes in
 
@@ -43,7 +44,7 @@ Two scheduled T3 tasks do the work.
 | When | Task |
 |---|---|
 | Monday 09:30 | Boundary Monday: close the cycle, draft the next. Mid-cycle Monday: the nudge. |
-| Wednesday 09:30 | Boundary week only: start the drafted cycle if the owner has not answered. |
+| Wednesday 09:30 | Boundary week only: read the owner's reply, label the cycle and start its first tickets. |
 
 **Boundary Monday** — one message to the owner, nothing else:
 
@@ -59,16 +60,21 @@ rules for Done: only a ticket whose PR this session merged, rolled out and
 checked live goes to Done; everything else that looks finished is an owner
 decision.
 
-**Wednesday** — if the owner has not replied, the draft stands. Label the
-drafted tickets, drop any R3 item from the start list, and post that the cycle
-started as drafted.
+**Wednesday** — the only run that reads the owner's reply to the boundary
+message, so a reply sent any time before it is picked up here. "go" or silence
+means the draft stands; edits replace the drafted scope. Label the tickets, drop
+any R3 item from the start list, comment on the Cycle ticket that it started
+(as drafted or with the owner's edits), then start up to three unstarted R0–R2
+tickets with the same rules as the nudge.
 
 **Mid-cycle nudge**, capped at three tickets started and no more than one run
 per Monday:
 
 - Classify cycle tickets with `change-class`, then start up to three unstarted
   R0–R2 tickets through `task-dispatch`.
-- Merge cycle PRs whose gate is met, run the rollout and verify it live.
+- Merge cycle PRs whose gate is met, run the rollout and verify it live. Move
+  to Done only a ticket whose PR this run merged and verified live; everything
+  else that looks finished waits for the owner's decision.
 - Never start or merge R3. If an R3 PR is ready, put its approval line in the
   next owner message.
 - Comment on any ticket that stalls and file follow-ups under the "Agent

@@ -27,3 +27,8 @@
 # The session-summary Stop hook was never wired into settings.json, and the
 # statusline already shows the session's cost and duration.
 .claude/hooks/session-summary.sh
+
+# rtk was removed: its hook rewrote shell commands to compress their output,
+# which saved under 1% of usage and hid failures. This is the note that told
+# agents how to work around it.
+.claude/RTK.md

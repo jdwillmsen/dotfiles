@@ -225,8 +225,7 @@ These run as part of `chezmoi apply` and need no root:
 | `run_once_47-install-go.sh` | Go toolchain |
 | `run_once_49-install-dev-tools.sh.tmpl` | docker, node/pnpm, rust, helm, gh, kubectl, talosctl, sops, age, Java — opt-in only |
 
-A `gaming` machine runs only `42` from this table (plus `40` rtk and `44` the
-Nerd Font): `43`, `45`, `46`, `47` and `49` are ignored for that role in
+A `gaming` machine runs only `42` from this table (plus `44` the Nerd Font): `43`, `45`, `46`, `47` and `49` are ignored for that role in
 `home/.chezmoiignore`, by script *target* name (`47-install-go.sh`), which is
 what chezmoi matches ignore patterns against. Without `47` there is no Go, so
 the statusline build is ignored too and Claude Code keeps its default
@@ -246,11 +245,9 @@ carries a `pkg>binary` override and the script symlinks the expected name into
 `~/.local/bin`; without that, every apply would see the tool as missing and
 reinstall it.
 
-ripgrep sits in that table rather than in a script of its own because it is a
-hard dependency of rtk, which shells out to it on every search. As its own
-script it knew only brew/winget/scoop/cargo, so an apt-only machine got
-`ripgrep requires brew, winget, scoop, or cargo` and rtk then warned on every
-call. The cargo branch installs `--locked`: without it cargo re-resolves every
+ripgrep sits in that table rather than in a script of its own because as its
+own script it knew only brew/winget/scoop/cargo, so an apt-only machine got
+`ripgrep requires brew, winget, scoop, or cargo`. The cargo branch installs `--locked`: without it cargo re-resolves every
 transitive dependency to its newest semver-compatible release, so a crate the
 tool never pinned can break a build that succeeds from the tool's own lockfile.
 That is exactly how eza failed to compile `palette` on a toolchain where

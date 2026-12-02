@@ -98,8 +98,7 @@ while IFS= read -r pkg; do
     apt_allowed "$pkg" ||
         fail "cloud CLI script installs unreviewed apt package '$pkg'"
 done < <(grep -oE 'sudo -n apt-get install[^|]*' "$cloud" | awk '{print $NF}')
-# rtk shells out to rg on every search, so ripgrep is a hard dependency of the
-# rtk install rather than an optional CLI — it must stay in the table.
+# Agents and the shell helpers search with rg, so its row must stay in the table.
 grep -qE '^rg\|' <<<"$rows" || fail "ripgrep row missing from the tool table"
 # An unlocked `cargo install` re-resolves transitive dependencies to their
 # newest semver-compatible releases, which is how eza's build broke on palette

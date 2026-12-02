@@ -50,16 +50,6 @@ DEFAULTS='{
     "MAX_MCP_OUTPUT_TOKENS": "50000",
     "BASH_DEFAULT_TIMEOUT_MS": "180000",
     "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"
-  },
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          { "type": "command", "command": "rtk hook claude" }
-        ]
-      }
-    ]
   }
 }'
 # ENFORCED keys are the opposite of DEFAULTS: for every sub-key listed here
@@ -78,7 +68,7 @@ DEFAULTS='{
 # The PreToolUse entry that guards the merge-captain's approval state is enforced,
 # not defaulted: a defaulted hooks list is replaced wholesale by whatever is on
 # disk, and a guard that one local hook can switch off guards nothing. Lists are
-# unioned, so the rtk hook and any hook added by hand stay. $HOME is left for
+# unioned, so any hook added by hand stays. $HOME is left for
 # the hook's shell to expand, so the entry is the same on every machine. Reading
 # tools are a second entry beside the first rather than a wider matcher: a
 # machine that already has the first entry on disk would otherwise keep it and
@@ -87,8 +77,7 @@ DEFAULTS='{
 # The PostToolUse entry after a Jira transition is enforced for the same reason: the
 # tool can report success with the status unchanged, and the hook's reminder to
 # re-read it is only worth having if no on-disk hooks list can drop it. The
-# stray-clone warning on Bash is a separate entry rather than a second command in
-# the rtk entry, which is defaulted and so replaced by whatever is on disk. The
+# stray-clone warning on Bash is its own enforced entry. The
 # shared-browser guard is its own enforced Bash entry for the same reason: agents
 # that skipped agent-browser leases kept driving each other's tabs. The
 # dispatch-lane hook on delegating tools is enforced because the Dispatch rule it
@@ -174,6 +163,13 @@ ENFORCED='{
 # skillOverrides, so the entries are dead weight. The Gmail deny was once
 # enforced, and the list union would otherwise keep it after leaving ENFORCED.
 # Only entries listed here go; anything else the user added stays.
+#
+# REMOVED_HOOK_COMMANDS drops a hook by its command from every event, since a
+# hook entry is nested too deep for the REMOVED sections to reach. rtk rewrote
+# shell commands to compress their output: measured against what Claude Code
+# would have shown anyway it saved under 1% of usage, and its summaries hid
+# failures (docs/agentic-workflow.md).
+REMOVED_HOOK_COMMANDS='["rtk hook claude"]'
 REMOVED='{
   "deniedMcpServers": [{ "serverName": "claude.ai Gmail" }],
   "skillOverrides": [
@@ -217,6 +213,24 @@ for section, entries in removed.items():
     elif isinstance(current, dict):
         for k in entries:
             current.pop(k, None)
+dropped = set(json.loads(sys.argv[7]))
+hooks = merged.get("hooks")
+if isinstance(hooks, dict):
+    for event in list(hooks):
+        if not isinstance(hooks[event], list):
+            continue
+        kept = []
+        for entry in hooks[event]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+                kept.append(entry)
+                continue
+            left = [h for h in entry["hooks"] if not (isinstance(h, dict) and h.get("command") in dropped)]
+            if left:
+                kept.append({**entry, "hooks": left})
+        if kept:
+            hooks[event] = kept
+        else:
+            del hooks[event]
 if sys.argv[6] == "1":
     for k in ("statusLine", "subagentStatusLine"):
         v = merged.get(k)
@@ -224,4 +238,4 @@ if sys.argv[6] == "1":
             del merged[k]
 json.dump(merged, sys.stdout, indent=2)
 sys.stdout.write("\n")
-' "$DEFAULTS" "$EXISTING" "$ENFORCED" "$REMOVED" "$SKILL_TRIM_DIR" "$STRIP_CLAUDE_STATUS"
+' "$DEFAULTS" "$EXISTING" "$ENFORCED" "$REMOVED" "$SKILL_TRIM_DIR" "$STRIP_CLAUDE_STATUS" "$REMOVED_HOOK_COMMANDS"

@@ -95,7 +95,7 @@ dotfiles/
 │   ├── dot_config/           # ~/.config/shell, ~/.config/git (encrypted work identity), ...
 │   ├── private_dot_claude/   # ~/.claude — settings (merged), CLAUDE.md, commands, hooks
 │   ├── private_dot_codex/    # ~/.codex — AGENTS.md, config.toml, skills
-│   └── run_*                # side-effect scripts (TPM, Go build, MCP, plugins, rtk)
+│   └── run_*                # side-effect scripts (TPM, Go build, MCP, plugins)
 ├── scripts/              # compiled tools (claude-status Go source) + root provisioning
 ├── tests/                # template unit tests, script unit tests, smoke test
 └── docs/                 # secrets, provisioning, tmux, persistence, agentic workflow, design docs

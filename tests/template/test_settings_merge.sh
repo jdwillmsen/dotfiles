@@ -79,7 +79,7 @@ echo "$out" | "$PY" -c 'import json,sys; s=json.load(sys.stdin)["skillOverrides"
  assert s["lavish"]=="off", "enforced skillOverride lost"; print("PASS")'
 
 # The delivery-state guard is enforced, once for the writing tools and once for the reading ones: present on a fresh
-# install, kept next to the rtk hook, added next to hooks written by hand, never duplicated, and not switched off by an
+# install, added next to hooks written by hand, never duplicated, and not switched off by an
 # on-disk PreToolUse list that omits it.
 # shellcheck disable=SC2016  # the python source carries a literal $HOME, which the settings file keeps unexpanded
 guard_check='import json,sys; d=json.load(sys.stdin); pre=d["hooks"]["PreToolUse"]; \
@@ -90,8 +90,17 @@ guard_check='import json,sys; d=json.load(sys.stdin); pre=d["hooks"]["PreToolUse
  assert len(guards)==2, "guard hook count %d" % len(guards); \
  assert all(g["command"]==want and g["type"]=="command" for g in guards), guards'
 out="$(printf '' | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
+echo "$out" | "$PY" -c "$guard_check; print(\"PASS\")"
+
+# The retired rtk hook is dropped from an on-disk list, alone in its entry or beside a hook written by hand, and the
+# hand-written hook stays.
+existing='{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"rtk hook claude"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"rtk hook claude"},{"type":"command","command":"my-bash-hook"}]}]}}'
+out="$(printf '%s' "$existing" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
 echo "$out" | "$PY" -c "$guard_check; \
-assert any(h[\"command\"]==\"rtk hook claude\" for e in pre for h in e[\"hooks\"]), \"rtk hook lost\"; print(\"PASS\")"
+cmds=[h[\"command\"] for e in pre for h in e[\"hooks\"]]; \
+assert \"rtk hook claude\" not in cmds, \"rtk hook kept\"; \
+assert cmds.count(\"my-bash-hook\")==1, \"user hook beside rtk lost\"; \
+assert all(e[\"hooks\"] for e in pre), \"empty hook entry left\"; print(\"PASS\")"
 existing='{"hooks":{"PreToolUse":[{"matcher":"Task","hooks":[{"type":"command","command":"my-hook"}]}],"Stop":[{"hooks":[{"type":"command","command":"my-stop"}]}]}}'
 out="$(printf '%s' "$existing" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
 out="$(printf '%s' "$out" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
@@ -122,12 +131,11 @@ out="$(printf '%s' "$out" | bash "$here/home/private_dot_claude/modify_settings.
 echo "$out" | "$PY" -c "$jira_check; \
 assert any(h[\"command\"]==\"my-post\" for e in post for h in e[\"hooks\"]), \"user PostToolUse hook lost\"; print(\"PASS\")"
 
-# The stray-clone warning is its own enforced Bash entry: present beside the rtk entry, kept once across re-runs.
+# The stray-clone warning is its own enforced Bash entry, kept once across re-runs.
 # shellcheck disable=SC2016  # the python source carries a literal $HOME, which the settings file keeps unexpanded
 clone_check='import json,sys; d=json.load(sys.stdin); pre=d["hooks"]["PreToolUse"]; \
  entries=[e for e in pre if any(h["command"].endswith("warn-stray-clone.sh") for h in e["hooks"])]; \
- assert entries==[{"matcher":"Bash","hooks":[{"type":"command","command":"$HOME/.claude/hooks/warn-stray-clone.sh"}]}], entries; \
- assert any(h["command"]=="rtk hook claude" for e in pre for h in e["hooks"]), "rtk hook lost"'
+ assert entries==[{"matcher":"Bash","hooks":[{"type":"command","command":"$HOME/.claude/hooks/warn-stray-clone.sh"}]}], entries'
 out="$(printf '' | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
 out="$(printf '%s' "$out" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
 echo "$out" | "$PY" -c "$clone_check; print(\"PASS\")"

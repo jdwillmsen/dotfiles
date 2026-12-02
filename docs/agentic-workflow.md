@@ -39,7 +39,6 @@ manual step on a new machine.
 | **whisper-local** | Local voice input. The highest-leverage single change — dictation is roughly 3× typing throughput. | `run_onchange_after_50-install-whisper-local.sh.tmpl` |
 | **mattpocock/skills** | General engineering skills (tdd, diagnosing-bugs, code-review, …). | `claudePlugins` marketplace install; loads namespaced as `mattpocock-skills:*` |
 | **caveman** | Token-efficient output mode, off by default; `/caveman` turns it on for a session. | `claudePlugins` marketplace install; default mode `off` in `dot_config/caveman/config.json` (and the `AppData/Roaming` copy on Windows) |
-| **RTK** | Hook-rewritten command proxy that compresses shell output 60–90%. `rtk gain [--history]` shows savings, `rtk discover` finds missed commands, `rtk proxy <cmd>` bypasses filtering. If `rtk gain` fails, `which rtk` may be reachingforthejack/rtk (Rust Type Kit), a name collision. | `run_once_40-install-rtk.sh`; `rtk hook claude` PreToolUse hook in `modify_settings.json.json.tmpl`; agent-facing summary in `private_dot_claude/RTK.md` |
 | **design-brief** | Product brief (`PRODUCT.md`) and design brief with tokens (`DESIGN.md`) before UI work, a mode per surface (persuade / operate / read / experience), a short banned AI-slop list, and before/after screenshots from a real browser on the PR. Ideas adapted from impeccable and T3 Code's verify rule; no scripts or hooks. | Hand-written and vendored in `private_dot_claude/skills/design-brief/` |
 
 ### Claude Code hooks
@@ -70,6 +69,19 @@ Advisory hooks print context for the agent; the guards deny the call. Every hook
   adds SessionStart, Stop and per-Edit hooks that run it, ships ~1.7 MB of
   bundled assets, and has no measured win here. Its brief, mode and craft-floor
   ideas live on in `design-brief` instead.
+
+### Removed after measuring
+
+- **RTK** (hook-rewritten command proxy that compressed shell output) —
+  `rtk gain` claimed 39% saved, but its baseline is the raw output, not what
+  Claude Code shows after its own 30,000-character cap. Measured against that
+  cap over 30 days (2026-11) it saved about 0.85M tokens, under 1% of usage,
+  and 66% of rewritten commands saved nothing. Agents bypassed it with
+  `rtk proxy` 444 times, 164 of them re-runs of a command just run, and its
+  summaries hid failures three times (a build reported as success on exit 1, a
+  truncated `helm template`, a stale `gh pr view`). Two independent benchmarks
+  in 2026 found the same: no meaningful saving. `run_once_41-uninstall-rtk.sh`
+  removes the binary; `~/.local/share/rtk/history.db` keeps the history.
 
 ### Installed but disabled
 

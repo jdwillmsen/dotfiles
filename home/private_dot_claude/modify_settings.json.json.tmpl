@@ -77,11 +77,8 @@ DEFAULTS='{
 # The PostToolUse entry after a Jira transition is enforced for the same reason: the
 # tool can report success with the status unchanged, and the hook's reminder to
 # re-read it is only worth having if no on-disk hooks list can drop it. The
-# stray-clone warning on Bash is its own enforced entry. The
 # shared-browser guard is its own enforced Bash entry for the same reason: agents
-# that skipped agent-browser leases kept driving each other's tabs. The
-# dispatch-lane hook on delegating tools is enforced because the Dispatch rule it
-# applies went unused when it depended on each session remembering it.
+# that skipped agent-browser leases kept driving each other's tabs.
 #
 # CLAUDE_CODE_PLUGIN_DIRS loads the skill-trim mod in every session, including
 # ones started by apps that take no --plugin-dir flag. It is enforced because
@@ -130,19 +127,7 @@ ENFORCED='{
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "$HOME/.claude/hooks/warn-stray-clone.sh" }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
           { "type": "command", "command": "$HOME/.claude/hooks/guard-shared-browser.sh" }
-        ]
-      },
-      {
-        "matcher": "^(Agent|Task|mcp__t3-code__delegate_task)$",
-        "hooks": [
-          { "type": "command", "command": "$HOME/.claude/hooks/suggest-dispatch-lane.sh" }
         ]
       }
     ],
@@ -168,8 +153,16 @@ ENFORCED='{
 # hook entry is nested too deep for the REMOVED sections to reach. rtk rewrote
 # shell commands to compress their output: measured against what Claude Code
 # would have shown anyway it saved under 1% of usage, and its summaries hid
-# failures (docs/agentic-workflow.md).
-REMOVED_HOOK_COMMANDS='["rtk hook claude"]'
+# failures (docs/agentic-workflow.md). The stray-clone warning and the
+# dispatch-lane suggestion only advised: the first fired 19 times in a month,
+# and the second went unheeded on about nine delegations in ten. A hook is for
+# a rule with no exceptions; a preference costs context on every call it fires.
+# shellcheck disable=SC2016  # the settings file keeps a literal $HOME
+REMOVED_HOOK_COMMANDS='[
+  "rtk hook claude",
+  "$HOME/.claude/hooks/warn-stray-clone.sh",
+  "$HOME/.claude/hooks/suggest-dispatch-lane.sh"
+]'
 REMOVED='{
   "deniedMcpServers": [{ "serverName": "claude.ai Gmail" }],
   "skillOverrides": [

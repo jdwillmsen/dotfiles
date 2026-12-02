@@ -52,8 +52,6 @@ Advisory hooks print context for the agent; the guards deny the call. Every hook
 | `guard-delivery-state.sh` | PreToolUse, writing and reading tools | Blocks edits to merge-captain state and delivery policy ([merge-captain.md](merge-captain.md)) |
 | `verify-jira-transition.sh` | PostToolUse, `transitionJiraIssue` | Tells the agent to re-read the status with `getJiraIssue` and retry once, since a transition can report success unchanged |
 | `guard-shared-browser.sh` | PreToolUse, `Bash` | Denies a command that connects to the agent-browser CDP port without a lease (a network tool, inline code, or a script it runs); text that only mentions the URL passes. Points to `agent-browser start`/`py`/`stop` ([agent-browser.md](agent-browser.md)) |
-| `warn-stray-clone.sh` | PreToolUse, `Bash` | Warns when `git clone`/`gh repo clone` lands anywhere under `~/projects` but a top-level `<owner>/<repo>` named after the repo, or `git worktree add` targets `~/projects`; points to `~/worktrees/<owner>/<repo>/<branch>` |
-| `suggest-dispatch-lane.sh` | PreToolUse, `^(Agent\|Task\|mcp__t3-code__delegate_task)$` | Runs `agent-pace assign --no-log` with the class (agent type, T3 role or brief; default `impl`), risk and ticket inferred from the call, seeded with the tool-use id, and adds the lane it returns (with no stated tier, only as valid for R1 until the tier is stated); the `task-dispatch` skill still covers briefing, verifying and `agent-eval record` |
 
 ### Deliberately skipped
 
@@ -82,6 +80,12 @@ Advisory hooks print context for the agent; the guards deny the call. Every hook
   truncated `helm template`, a stale `gh pr view`). Two independent benchmarks
   in 2026 found the same: no meaningful saving. `run_once_41-uninstall-rtk.sh`
   removes the binary; `~/.local/share/rtk/history.db` keeps the history.
+
+- **`warn-stray-clone.sh`, `suggest-dispatch-lane.sh`** (advisory PreToolUse
+  hooks) — the first fired 19 times in 30 days. The second printed a lane on
+  every delegation, guessed the class from keywords in the brief, and was
+  followed on roughly one delegation in ten. `agent-pace assign` and the
+  `task-dispatch` skill remain for a session that wants a lane.
 
 ### Installed but disabled
 

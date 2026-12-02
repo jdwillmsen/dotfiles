@@ -32,7 +32,7 @@ manual step on a new machine.
 
 | Tool | Role | Enforced by |
 |---|---|---|
-| **AXI** (`axi`, `axi-quickref` skills) | Design standard for any CLI an agent drives. 10 principles; TOON output is ~40% cheaper than JSON. | `axi` via `agentSkills`; `axi-quickref` is hand-written and vendored in `private_dot_claude/skills/` |
+| **AXI** (`axi`, `axi-quickref` skills) | Design standard for any CLI an agent drives. 10 principles; TOON output for flat lists. | `axi` via `agentSkills`; `axi-quickref` is hand-written and vendored in `private_dot_claude/skills/` |
 | **no-mistakes** | Validation pipeline: branch → commit → isolated worktree → infer intent → rebase → adversarial review → e2e test with evidence → docs → lint → push → PR → babysit until merged. | CLI via `agentClis`, pinned to a version declared there; its `/no-mistakes` skill is installed by `no-mistakes init`, not by the skills CLI |
 | **lavish** | Interactive HTML planning artifacts instead of a wall-of-text plan. | Skill via `agentSkills`; the CLI itself runs through `npx -y lavish-axi`, so nothing is installed |
 | **gnhf** | Long-running unattended loop with hard token/iteration caps. Built for overnight runs. | CLI via `agentClis`, pinned to a version declared there |
@@ -174,10 +174,20 @@ load only when relevant (progressive disclosure); reference tables belong in
 `docs/`. Grow *project* memory by correcting the agent and having it record the
 correction, not by writing speculative rules up front.
 
-Instruction files stack: `~/.claude/CLAUDE.md` (+ `RTK.md`, and the shared
+Instruction files stack: `~/.claude/CLAUDE.md` (and the shared
 `~/.config/agents/AGENTS.md` it imports) and `~/AGENTS.md` load for every
 Claude session under `$HOME`, then the repo's own `AGENTS.md`.
 Cross-repo rules belong in the global file only; repo files state repo facts.
+
+The always-loaded three are held to about 220 lines together (Anthropic's
+guidance is under 200 per file, and an import costs the same context as
+inline text). What only matters while shipping — the PR gate and body, bot
+authorship, merge and rollout steps, ticket handoffs, lane choice — sits in
+`~/.config/agents/delivery.md`, which the shared rules tell every agent to
+read at that point. It is a plain file rather than a skill so Codex, OpenCode
+and Grok reach it the same way. A rule goes in the always-loaded files only if
+it applies to nearly every task; a rule with no exceptions goes in a hook or a
+GitHub ruleset instead, and emphasis is not used to make a rule stick.
 
 Rules every agent shares live once, in `home/dot_config/agents/AGENTS.md`.
 Claude imports it (`@~/.config/agents/AGENTS.md`); the agents with no import

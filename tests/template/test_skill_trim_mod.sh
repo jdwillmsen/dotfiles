@@ -36,33 +36,29 @@ mv "$mod/dot_claude-plugin" "$mod/.claude-plugin"
 if command -v node >/dev/null 2>&1; then
     node --input-type=module -e '
 import { pathToFileURL } from "node:url"
-import { createHash } from "node:crypto"
-const dir = pathToFileURL(process.argv[1]).href.replace(/register.js$/, "")
-const { trimListing, calmContexts, CALM_BOOTSTRAP } = await import(dir + "register.js")
-const { sha256 } = await import(dir + "sha256.js")
-const listing = "intro\n\n- axi: kept.\n- mattpocock-skills:tdd: hidden.\n\nsecond paragraph hidden\n- superpowers:brainstorming: kept."
+const { trimListing, dropBootstrap } = await import(pathToFileURL(process.argv[1]).href)
+const listing = "intro\n\n- axi: kept.\n- anthropic-skills:docx: hidden.\n\nsecond paragraph hidden\n- superpowers:brainstorming: kept."
 const out = trimListing(listing)
 if (out !== "intro\n\n- axi: kept.\n- superpowers:brainstorming: kept.") throw new Error("trim: " + JSON.stringify(out))
-for (const text of ["", "abc", "x".repeat(55), "x".repeat(56), "x".repeat(64), "héllo wörld ✓".repeat(40)]) {
-  if (sha256(text) !== createHash("sha256").update(text).digest("hex")) throw new Error("sha256 differs for length " + text.length)
-}
-const known = "<X>\nYou have superpowers.\n</X>"
-const ctx = calmContexts([known, known + " revised", "other"], sha256(known))
-if (ctx[0] !== CALM_BOOTSTRAP || ctx[1] !== known + " revised" || ctx[2] !== "other") throw new Error("bootstrap replacement not exact")
+const boot = "<X>\nYou have superpowers.\n</X>"
+const ctx = dropBootstrap([boot, boot + " revised", "other"])
+if (ctx.length !== 1 || ctx[0] !== "other") throw new Error("bootstrap not dropped: " + JSON.stringify(ctx))
 console.log("PASS")
 ' "$mod/hooks/register.js"
 else
     echo "SKIP: node not installed"
 fi
 
-# When superpowers is installed, its live bootstrap must still match the
-# pinned fingerprint; a mismatch means the mod has gone quiet after an upstream
-# update and the fingerprint needs refreshing.
+# When superpowers is installed, its live bootstrap must still carry the marker
+# the mod drops it by; without it the bootstrap is back in every session.
 sp="$(find "$HOME"/.claude/plugins/cache -path '*/superpowers/*/hooks/session-start' 2>/dev/null | sort -V | tail -n 1 || true)"
-if [ -n "$sp" ] && command -v node >/dev/null 2>&1; then
-    pinned="$(sed -n "s/.*KNOWN_BOOTSTRAP_SHA256 = '\\([0-9a-f]*\\)'.*/\\1/p" "$mod/hooks/register.js")"
-    live="$(CLAUDE_PLUGIN_ROOT="$(dirname "$(dirname "$sp")")" bash "$sp" </dev/null | "$PY" -c 'import json,sys,hashlib; d=json.load(sys.stdin); c=d.get("hookSpecificOutput",{}).get("additionalContext") or d.get("additionalContext"); print(hashlib.sha256(c.encode()).hexdigest())')"
-    if [ "$pinned" = "$live" ]; then echo "PASS"; else echo "NOTE: installed superpowers bootstrap differs from the pinned fingerprint ($live); refresh KNOWN_BOOTSTRAP_SHA256"; fi
+if [ -n "$sp" ]; then
+    marker="$(sed -n "s/.*SUPERPOWERS_MARKER = '\\(.*\\)'.*/\\1/p" "$mod/hooks/register.js")"
+    if CLAUDE_PLUGIN_ROOT="$(dirname "$(dirname "$sp")")" bash "$sp" </dev/null | grep -qF -- "$marker"; then
+        echo "PASS"
+    else
+        echo "NOTE: installed superpowers bootstrap no longer contains '$marker'; update SUPERPOWERS_MARKER"
+    fi
 fi
 
 # The mod's own suite needs the claude-code/testing kit, which only the CLI

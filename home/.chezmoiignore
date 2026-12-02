@@ -82,3 +82,10 @@ AppData/**
 # running agent-audit from the source tree would land in ~/.local/bin.
 .local/bin/__pycache__
 .local/bin/__pycache__/**
+{{/* The per-stream project settings assume the devbox layout
+     (~/projects/<owner>); anywhere else they would only create empty
+     folders. */}}
+{{ if or .isEphemeral (ne .chezmoi.os "linux") (eq .machineRole "gaming") }}
+projects
+projects/**
+{{ end }}

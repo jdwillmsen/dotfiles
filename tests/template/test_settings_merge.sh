@@ -131,15 +131,6 @@ out="$(printf '%s' "$out" | bash "$here/home/private_dot_claude/modify_settings.
 echo "$out" | "$PY" -c "$jira_check; \
 assert any(h[\"command\"]==\"my-post\" for e in post for h in e[\"hooks\"]), \"user PostToolUse hook lost\"; print(\"PASS\")"
 
-# The stray-clone warning is its own enforced Bash entry, kept once across re-runs.
-# shellcheck disable=SC2016  # the python source carries a literal $HOME, which the settings file keeps unexpanded
-clone_check='import json,sys; d=json.load(sys.stdin); pre=d["hooks"]["PreToolUse"]; \
- entries=[e for e in pre if any(h["command"].endswith("warn-stray-clone.sh") for h in e["hooks"])]; \
- assert entries==[{"matcher":"Bash","hooks":[{"type":"command","command":"$HOME/.claude/hooks/warn-stray-clone.sh"}]}], entries'
-out="$(printf '' | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
-out="$(printf '%s' "$out" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
-echo "$out" | "$PY" -c "$clone_check; print(\"PASS\")"
-
 # The shared-browser guard is its own enforced Bash entry, kept once across re-runs.
 # shellcheck disable=SC2016  # the python source carries a literal $HOME, which the settings file keeps unexpanded
 browser_check='import json,sys; d=json.load(sys.stdin); pre=d["hooks"]["PreToolUse"]; \
@@ -149,11 +140,12 @@ out="$(printf '' | bash "$here/home/private_dot_claude/modify_settings.json.json
 out="$(printf '%s' "$out" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
 echo "$out" | "$PY" -c "$browser_check; print(\"PASS\")"
 
-# The dispatch-lane hook is enforced on every delegating tool, once across re-runs.
-# shellcheck disable=SC2016  # the python source carries a literal $HOME, which the settings file keeps unexpanded
-lane_check='import json,sys; d=json.load(sys.stdin); pre=d["hooks"]["PreToolUse"]; \
- entries=[e for e in pre if any(h["command"].endswith("suggest-dispatch-lane.sh") for h in e["hooks"])]; \
- assert entries==[{"matcher":"^(Agent|Task|mcp__t3-code__delegate_task)$","hooks":[{"type":"command","command":"$HOME/.claude/hooks/suggest-dispatch-lane.sh"}]}], entries'
-out="$(printf '' | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
-out="$(printf '%s' "$out" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
-echo "$out" | "$PY" -c "$lane_check; print(\"PASS\")"
+# The retired advisory hooks are dropped from an on-disk list that still carries them from an earlier apply, and the
+# guards beside them stay.
+# shellcheck disable=SC2016  # the settings file keeps a literal $HOME
+existing='{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"$HOME/.claude/hooks/warn-stray-clone.sh"}]},{"matcher":"^(Agent|Task|mcp__t3-code__delegate_task)$","hooks":[{"type":"command","command":"$HOME/.claude/hooks/suggest-dispatch-lane.sh"}]}]}}'
+out="$(printf '%s' "$existing" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
+echo "$out" | "$PY" -c "$guard_check; \
+assert any(h[\"command\"].endswith(\"guard-shared-browser.sh\") for e in pre for h in e[\"hooks\"]), \"browser guard lost\"; \
+cmds=[h[\"command\"] for e in pre for h in e[\"hooks\"]]; \
+assert not [c for c in cmds if c.endswith((\"warn-stray-clone.sh\", \"suggest-dispatch-lane.sh\"))], cmds; print(\"PASS\")"

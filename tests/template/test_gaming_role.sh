@@ -70,7 +70,7 @@ for t in .bashrc .zshrc .config/shell/aliases.sh .config/shell/exports.sh \
     .claude/settings.json .claude/CLAUDE.md \
     30-install-claude-mcp.sh 31-install-claude-plugins.sh \
     32-install-claude-skills-dir.sh 33-install-agent-skills.sh \
-    41-uninstall-rtk.sh 42-install-cli-tools.sh 44-install-nerd-font.sh; do
+    42-install-cli-tools.sh 44-install-nerd-font.sh; do
     grep -qxF -- "$t" <<<"$g_files" || fail "$t must stay managed for gaming"
 done
 

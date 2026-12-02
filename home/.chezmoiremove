@@ -32,8 +32,3 @@
 # which saved under 1% of usage and hid failures. This is the note that told
 # agents how to work around it.
 .claude/RTK.md
-
-# Advisory hooks that only printed a suggestion; the settings merge drops
-# their entries (REMOVED_HOOK_COMMANDS in modify_settings.json.json.tmpl).
-.claude/hooks/warn-stray-clone.sh
-.claude/hooks/suggest-dispatch-lane.sh

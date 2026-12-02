@@ -77,14 +77,18 @@ Advisory hooks print context for the agent; the guards deny the call. Every hook
   `rtk proxy` 444 times, 164 of them re-runs of a command just run, and its
   summaries hid failures three times (a build reported as success on exit 1, a
   truncated `helm template`, a stale `gh pr view`). Two independent benchmarks
-  in 2026 found the same: no meaningful saving. `run_once_41-uninstall-rtk.sh`
-  removes the binary; `~/.local/share/rtk/history.db` keeps the history.
+  in 2026 found the same: no meaningful saving. The binary is left installed,
+  because a session started before the change still calls `rtk hook claude`
+  until it ends; `cargo uninstall rtk` removes it any time after that, and
+  `~/.local/share/rtk/history.db` keeps the history.
 
 - **`warn-stray-clone.sh`, `suggest-dispatch-lane.sh`** (advisory PreToolUse
   hooks) — the first fired 19 times in 30 days. The second printed a lane on
   every delegation, guessed the class from keywords in the brief, and was
   followed on roughly one delegation in ten. `agent-pace assign` and the
-  `task-dispatch` skill remain for a session that wants a lane.
+  `task-dispatch` skill remain for a session that wants a lane. The two
+  scripts stay in `~/.claude/hooks/`, unmanaged, for the same reason the rtk
+  binary stays: sessions that loaded the old hook list still call them.
 
 ### Installed but disabled
 

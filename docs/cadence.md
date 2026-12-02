@@ -16,6 +16,9 @@ Other streams can copy this by changing the project key and the cycle label.
   comment. Saved filter: `project = JDWLABS AND labels = <label>`.
 - Jira has no sprints or versions on this project, so the label is the whole
   mechanism; nothing needs a board setting.
+- After Cycle 1, work effectively starts on the Wednesday of a boundary week:
+  Monday drafts, Wednesday labels. Cycle 1 was drafted and labelled in advance,
+  so the 2026-12-07 run starts it with a nudge instead of drafting.
 
 ## What goes in
 

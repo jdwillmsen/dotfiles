@@ -27,8 +27,14 @@ export const HIDDEN_SKILLS = [
 // superpowers opens every session with a bootstrap telling Claude to check
 // the skill list before each task. The Skill tool already says that, and in
 // 30 days the bootstrap bought 16 superpowers invocations across 182 sessions,
-// so it is dropped whatever its wording; the skills stay listed and callable.
+// so it is dropped whatever the rest of it says; the skills stay listed and
+// callable. The marker counts only as the first words of an entry, after the
+// tag the bootstrap wraps itself in, so another plugin's context that merely
+// quotes the phrase is kept.
 export const SUPERPOWERS_MARKER = 'You have superpowers.'
+const OPENS_WITH_MARKER = new RegExp(
+  '^\\s*(?:<[^>\\n]+>\\s*)?' + SUPERPOWERS_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+)
 
 // A description can span several lines and paragraphs, so a hidden entry is
 // skipped until the next "- name:" bullet rather than the next blank line.
@@ -45,7 +51,7 @@ export function trimListing(text, hidden = HIDDEN_SKILLS) {
 }
 
 export function dropBootstrap(contexts) {
-  return contexts.filter((c) => !c.includes(SUPERPOWERS_MARKER))
+  return contexts.filter((c) => !OPENS_WITH_MARKER.test(c))
 }
 
 export function register(on) {

@@ -40,6 +40,9 @@ Several agent sessions use the browser at once. Before leases, every agent drove
   `~/.cache/agent-browser-slotN`. Logins are per slot: profiles are never copied, since that
   would mean an agent handling cookies.
 
+A viewer shows its whole slot, so an agent asking the human to sign in or click something
+takes a slot of its own; the skill covers the case where the login must be in slot 0.
+
 Use a slot when a task needs a clean session or cookie state no other agent can change (a
 navigation or sign-out in slot 0 reaches every tab there). A slot does not isolate the
 account's data on the server: two agents editing one LinkedIn profile conflict in any slot.

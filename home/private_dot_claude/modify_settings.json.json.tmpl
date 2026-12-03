@@ -60,10 +60,12 @@ DEFAULTS='{
 # locally stays denied. Plugin skills ignore skillOverrides under any key
 # spelling, so a single plugin skill is hidden by the skill-trim mod instead.
 #
-# The stream plugins (dotablaze, gameops) are off here and switched back on by
-# the project settings of the one grouping folder that uses them
-# (home/projects/<owner>/dot_claude/settings.json): a project setting overrides
-# this one, and every other session stops carrying their skill descriptions.
+# The stream plugins (dotablaze, gameops) are deliberately not listed: they
+# stay on here, and each grouping folder's project settings
+# (home/projects/<owner>/dot_claude/modify_settings.json.json) switch off the
+# plugins of the other streams. Turning them off here would leave a session
+# started in a repo or a worktree, which reads no grouping-folder settings,
+# without them.
 #
 # deniedMcpServers, not disabledMcpServers: the latter is the per-project
 # /mcp toggle state Claude Code keeps in ~/.claude.json and is not read from
@@ -111,9 +113,7 @@ ENFORCED='{
     "remember@claude-plugins-official": false,
     "caveman@caveman": false,
     "typescript-lsp@claude-plugins-official": false,
-    "mattpocock-skills@mattpocock": false,
-    "dotablaze@private": false,
-    "gameops@private": false
+    "mattpocock-skills@mattpocock": false
   },
   "skillOverrides": {
     "lavish": "off"

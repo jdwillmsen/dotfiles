@@ -165,7 +165,7 @@ paths = ["**/migrations/**", "**/*migration*", "**/*.sql", "**/schema.prisma", "
 id = "agent-rules"
 tag = "agent-rules"
 tier = "R3"
-paths = ["**/AGENTS.md", "**/agents/delivery.md", "**/CLAUDE.md", "**/SKILL.md", "home/private_dot_claude/modify_settings*", "**/.claude/settings*.json", "**/change-risk.toml", "**/lanes.toml", "**/executable_change-class", "**/executable_agent-pace", "**/executable_agent-eval", "**/agent-gate*", "**/AGENTS.md.tmpl", "**/agents.md.tmpl", "home/private_dot_claude/hooks/**", "home/private_dot_claude/mods/**", "home/private_dot_codex/modify_*", "home/dot_config/opencode/opencode.json", "**/executable_merge-captain", "**/merge-captain.toml"]
+paths = ["**/AGENTS.md", "**/agents/delivery.md", "**/CLAUDE.md", "**/SKILL.md", "home/private_dot_claude/modify_settings*", "home/projects/**", "**/.claude/settings*.json", "**/change-risk.toml", "**/lanes.toml", "**/executable_change-class", "**/executable_agent-pace", "**/executable_agent-eval", "**/agent-gate*", "**/AGENTS.md.tmpl", "**/agents.md.tmpl", "home/private_dot_claude/hooks/**", "home/private_dot_claude/mods/**", "home/private_dot_codex/modify_*", "home/dot_config/opencode/opencode.json", "**/executable_merge-captain", "**/merge-captain.toml"]
 
 [[rule]]
 id = "game-world"

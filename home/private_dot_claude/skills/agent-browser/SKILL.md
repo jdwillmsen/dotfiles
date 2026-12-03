@@ -86,7 +86,7 @@ agent-browser                           # status: every slot, its lease count an
 
 1. `agent-browser start <URL>` and save the printed `lease:` at once; status shows only lease
    counts, so a lost id cannot be recovered and its tab stays open until it expires. If `check`
-   says `logged_in: no`, follow "Handing the browser to the human" and wait for "logged in".
+   says `logged_in: no`, follow "Handing the browser to the human"; if you ask them to sign in, wait for "logged in".
 2. Write the script in the session scratchpad and run it with `agent-browser py <lease>
    script.py`:
 

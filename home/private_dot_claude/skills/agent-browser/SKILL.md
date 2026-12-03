@@ -17,7 +17,8 @@ reuse the session. Several agents can use it at once, each in its own leased tab
 
 - **Never handle credentials.** Do not type, read, fill, screenshot-to-read or store passwords,
   2FA codes, recovery codes or cookies. Do not read the profile's cookie or login databases.
-  If a page asks for a login, stop and hand the human the viewer link.
+  If a page asks for a login, stop and follow
+  "Handing the browser to the human".
 - **Show before you change.** Outward-facing edits (profiles, posts, messages, settings) need
   the user's approval of the exact content first, then a read-back of the saved result.
 - **Never send messages or apply to jobs** without explicit approval of that specific action.
@@ -45,6 +46,29 @@ page). Drive only your own tab, through the `agent_browser` helper. In Claude Co
 `guard-shared-browser` hook denies a command that reaches the CDP port directly or runs a
 script that hardcodes it without a lease; take a lease instead of working around it.
 
+## Handing the browser to the human
+
+A viewer shows a whole slot, and whichever tab was brought forward last is on top. On a shared
+slot another agent can change that after you send the link, and the human lands in the wrong
+place.
+
+- **Give them a viewer only you are using.** Before asking for a sign-in or any other manual
+  step, `agent-browser start --slot auto <URL>`, then `show` it. Check `agent-browser` lists
+  one lease on that slot.
+- A slot may already hold another account for that site. `check` it (or read the page) first;
+  if it does, leave it signed in and use another slot.
+- The sign-in is saved in that slot's profile only. Do the rest of the task with that lease,
+  stop any slot-0 lease you no longer need, and record which slot holds the login (memory or
+  the handoff) so later tasks start with `--slot N`.
+- **Exception: the login has to be in slot 0** (the account lives there, or a skill says to
+  stay on slot 0). Keep your slot-0 lease, run `agent-browser show <lease>` immediately before
+  sending the link, say that the screen is shared, and name the page they should see.
+- Send the link only after your tab shows the page they need, checked by URL or screenshot.
+  Use the `viewer:` URL that `start` or `show` just printed, never one from memory, a handoff
+  or an earlier message: the port differs per slot.
+- A lease left waiting for 2 hours expires and its tab can be closed. On `unknown_lease`,
+  start again and send the new link.
+
 ## Workflow
 
 ```bash
@@ -58,8 +82,7 @@ agent-browser                           # status: every slot, its lease count an
 
 1. `agent-browser start <URL>` and save the printed `lease:` at once; status shows only lease
    counts, so a lost id cannot be recovered and its tab stays open until it expires. If `check`
-   says `logged_in: no`, run `agent-browser show <lease>`, send the user the viewer link and
-   wait for "logged in".
+   says `logged_in: no`, follow "Handing the browser to the human" and wait for "logged in".
 2. Write the script in the session scratchpad and run it with `agent-browser py <lease>
    script.py`:
 

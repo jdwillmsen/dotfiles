@@ -54,15 +54,19 @@ place.
 
 - **Give them a viewer only you are using.** Before asking for a sign-in or any other manual
   step, `agent-browser start --slot auto <URL>`, then `show` it. Check `agent-browser` lists
-  one lease on that slot.
-- A slot may already hold another account for that site. `check` it (or read the page) first;
-  if it does, leave it signed in and use another slot.
+  one lease on that slot. If your task already holds the only lease on an isolated slot, use
+  that one.
+- Before asking for a sign-in there, `check` it (or read the page). Already signed in to the
+  right account: carry on without asking. Signed in to another account: leave it and use
+  another slot.
 - The sign-in is saved in that slot's profile only. Do the rest of the task with that lease,
   stop any slot-0 lease you no longer need, and record which slot holds the login (memory or
   the handoff) so later tasks start with `--slot N`.
-- **Exception: the login has to be in slot 0** (the account lives there, or a skill says to
-  stay on slot 0). Keep your slot-0 lease, run `agent-browser show <lease>` immediately before
-  sending the link, say that the screen is shared, and name the page they should see.
+- **Exception: stay on the shared screen** when the step is tied to the page you already have
+  (a CAPTCHA, a half-filled form), the login has to be in slot 0 (the account lives there, or
+  a skill says so), or `--slot auto` reports `no_free_slot`. Keep your lease, run
+  `agent-browser show <lease>` immediately before sending the link, say that the screen is
+  shared, and name the page they should see.
 - Send the link only after your tab shows the page they need, checked by URL or screenshot.
   Use the `viewer:` URL that `start` or `show` just printed, never one from memory, a handoff
   or an earlier message: the port differs per slot.

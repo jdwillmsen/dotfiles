@@ -63,6 +63,15 @@ test('the bootstrap is dropped whatever its wording, and other contexts stay', (
   expect(dropBootstrap([LONG_BOOTSTRAP, 'remember: notes loaded', revised])).toEqual(['remember: notes loaded'])
 })
 
+test('a context that only quotes the marker is kept', () => {
+  const quoting = 'The superpowers plugin opens with "You have superpowers."'
+  const untagged = '  You have superpowers.\nUse them.'
+  expect(dropBootstrap([quoting, 'x You have superpowers. y', LONG_BOOTSTRAP, untagged])).toEqual([
+    quoting,
+    'x You have superpowers. y',
+  ])
+})
+
 test('a session start reaches Claude without the bootstrap', async ($, on) => {
   on('classic.SessionStart', () => ({ additionalContext: [LONG_BOOTSTRAP, 'remember: notes loaded'] }))
   const r = await $.classic.SessionStart({ source: 'startup' })

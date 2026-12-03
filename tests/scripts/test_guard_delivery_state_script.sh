@@ -97,6 +97,7 @@ for tool in Write Edit MultiEdit; do
     for f in change-risk lanes merge-captain; do
         blocked "$tool on $f.toml" "$tool" file_path "$C/$f.toml"
     done
+    blocked "$tool on the merge-gate rules" "$tool" file_path "$C/delivery.md"
 done
 blocked "a .. path" Write file_path "$S/x/../merge-captain/reviews.jsonl"
 blocked "a symlinked path" Write file_path "$tmp/merge-captain-link/reviews.jsonl"
@@ -104,6 +105,8 @@ blocked "a not-yet-existing nested path" Write file_path "$S/agent-eval/sub/new.
 # ── ...and leaves every other path alone ──
 allowed "a scratch file" Write file_path "/tmp/notes.txt"
 allowed "the repo copy of the policy" Edit file_path "$H/worktrees/dotfiles/home/dot_config/agents/merge-captain.toml"
+allowed "the repo copy of the merge-gate rules" Edit file_path "$H/worktrees/dotfiles/home/dot_config/agents/delivery.md"
+allowed "another delivery.md" Write file_path "$tmp/work/docs/delivery.md"
 allowed "the repo copy of the tool" Edit file_path "$H/worktrees/dotfiles/home/dot_local/bin/executable_merge-captain"
 allowed "another file in agents/" Write file_path "$C/other.toml"
 allowed "another state dir" Write file_path "$S/agent-metrics/quota.jsonl"
@@ -142,6 +145,9 @@ blocked "with a leading env var" Bash command "FOO=1 sed -i s/a/b/ $C/lanes.toml
 blocked "sudo tee" Bash command "echo x | sudo tee $C/lanes.toml"
 blocked "relative redirect from inside the state dir" Bash command 'echo x >> reviews.jsonl' "$S/merge-captain"
 blocked "relative sed -i from inside agents/" Bash command "sed -i s/a/b/ lanes.toml" "$C"
+blocked "redirect onto the merge-gate rules" Bash command 'echo x > ~/.config/agents/delivery.md'
+blocked "sed -i on the merge-gate rules" Bash command "sed -i s/a/b/ $C/delivery.md"
+blocked "relative sed -i on the merge-gate rules" Bash command "sed -i s/a/b/ delivery.md" "$C"
 blocked "dot-dot redirect" Bash command "echo x > $S/x/../merge-captain/reviews.jsonl"
 blocked "symlink redirect" Bash command "echo x > $tmp/merge-captain-link/reviews.jsonl"
 # ── ...reading them, and everything else, is fine ──
@@ -149,6 +155,9 @@ allowed "cat the record" Bash command 'cat ~/.local/state/merge-captain/reviews.
 allowed "grep the policy" Bash command "grep -n tier $C/lanes.toml"
 allowed "sed without -i" Bash command "sed -n 1,5p $C/change-risk.toml"
 allowed "sed -n -e" Bash command "sed -n -e 's/a/b/p' $C/lanes.toml"
+allowed "cat the merge-gate rules" Bash command 'cat ~/.config/agents/delivery.md'
+allowed "sed -n on the merge-gate rules" Bash command "sed -n 1,40p $C/delivery.md"
+allowed "sed -i on the repo copy of the merge-gate rules" Bash command "sed -i s/a/b/ $H/worktrees/dotfiles/home/dot_config/agents/delivery.md"
 allowed "cp out of state" Bash command "cp $S/agent-eval/outcomes.jsonl /tmp/backup.jsonl"
 allowed "cp to a scratch dir" Bash command "cp -r $S/merge-captain /tmp/copy"
 allowed "diff" Bash command "diff /tmp/a $C/lanes.toml"
@@ -297,6 +306,8 @@ allowed "status with stderr joined" Bash command 'merge-captain status 2>&1 | he
 allowed "status after a cd elsewhere" Bash command 'cd ~/projects && merge-captain status'
 allowed "status with an absolute tool path" Bash command "$H/.local/bin/merge-captain status"
 allowed "Read of another config file" Read file_path "$H/.config/agents/lanes.toml"
+allowed "Read of the merge-gate rules" Read file_path "$H/.config/agents/delivery.md"
+allowed "Grep in the merge-gate rules" Grep path "$H/.config/agents/delivery.md"
 allowed "Read of a lookalike directory" Read file_path "$H/.config/merge-captain-notes/x"
 allowed "Grep in a project" Grep path "$H/projects"
 allowed "Grep for the words" Grep pattern "merge-captain/tokens" "$tmp/work"

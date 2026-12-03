@@ -609,7 +609,7 @@ A `waiting` for `quota` or `review-unavailable` costs nothing; `blocked` with
 - `~/.claude/hooks/guard-delivery-state.sh` (a PreToolUse hook on `Write|Edit|MultiEdit|Bash`
   and, as a second entry, `Read|Grep|Glob`, both enforced in `settings.json`) refuses
   Claude Code tool calls that write the captain's state, the agent-eval ledgers or the
-  deployed `change-risk.toml`, `lanes.toml` and `merge-captain.toml`: Write/Edit on
+  deployed `change-risk.toml`, `lanes.toml`, `merge-captain.toml` and `delivery.md`: Write/Edit on
   those paths, and shell redirects, `tee`, `sed -i`, `cp`, `mv`, `rm` and similar
   aimed at them. It also refuses Read, Write, Edit, Grep and Glob on the token
   directory (`~/.config/merge-captain`, `MERGE_CAPTAIN_TOKENS`, and `XDG_CONFIG_HOME`

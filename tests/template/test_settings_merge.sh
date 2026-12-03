@@ -157,15 +157,29 @@ echo "$out" | "$PY" -c 'import json,sys; h=json.load(sys.stdin)["hooks"]; \
  assert h["Stop"] is None, "malformed event changed"; assert "oops" in h["PreToolUse"], "malformed entry dropped"; \
  assert not any(isinstance(e,dict) and any(x.get("command")=="rtk hook claude" for x in e["hooks"]) for e in h["PreToolUse"]), "rtk hook kept"; print("PASS")'
 
-# The per-stream project settings switch their plugin on, keep whatever else the file holds, and settle on a re-run.
-for pair in dotablaze-tech:dotablaze@private jdwillmsen:gameops@private; do
+# The per-stream project settings switch other streams' plugins off, keep whatever else the file holds, and settle on a
+# re-run. The user settings must not switch a stream plugin off: a session started in a repo or worktree reads no
+# grouping-folder settings and would lose the plugin.
+for pair in "dotablaze-tech:gameops@private" "jdwillmsen:dotablaze@private" "jdwlabs:dotablaze@private gameops@private"; do
     script="$here/home/projects/${pair%%:*}/dot_claude/modify_settings.json.json"
     out="$(printf '' | bash "$script")"
-    out2="$(printf '%s' '{"permissions":{"allow":["Bash(ls:*)"]},"enabledPlugins":{"other@x":false}}' | bash "$script")"
+    out2="$(printf '%s' '{"permissions":{"allow":["Bash(ls:*)"]},"enabledPlugins":{"other@x":true}}' | bash "$script")"
     out3="$(printf '%s' "$out2" | bash "$script")"
     [ "$out2" = "$out3" ] || { echo "FAIL: project settings not idempotent"; exit 1; }
-    printf '%s' "$out" | PLUGIN="${pair##*:}" "$PY" -c 'import json,os,sys; a=json.load(sys.stdin); \
- assert a=={"enabledPlugins":{os.environ["PLUGIN"]:True}}, a'
-    printf '%s' "$out2" | PLUGIN="${pair##*:}" "$PY" -c 'import json,os,sys; b=json.load(sys.stdin); p=os.environ["PLUGIN"]; \
- assert b["enabledPlugins"]=={"other@x":False,p:True} and b["permissions"]["allow"]==["Bash(ls:*)"], b; print("PASS")'
+    printf '%s' "$out" | OFF="${pair##*:}" "$PY" -c 'import json,os,sys; a=json.load(sys.stdin); \
+ assert a=={"enabledPlugins":{p:False for p in os.environ["OFF"].split()}}, a'
+    printf '%s' "$out2" | OFF="${pair##*:}" "$PY" -c 'import json,os,sys; b=json.load(sys.stdin); \
+ want={"other@x":True, **{p:False for p in os.environ["OFF"].split()}}; \
+ assert b["enabledPlugins"]==want and b["permissions"]["allow"]==["Bash(ls:*)"], b; print("PASS")'
 done
+# A hand edit that broke a project settings file is passed through untouched rather than failing the apply.
+for owner in dotablaze-tech jdwillmsen jdwlabs; do
+    for broken in '{"permissions": ' '["not", "an", "object"]'; do
+        out="$(printf '%s' "$broken" | bash "$here/home/projects/$owner/dot_claude/modify_settings.json.json" 2>/dev/null)" \
+            || { echo "FAIL: malformed project settings failed the script"; exit 1; }
+        [ "$out" = "$broken" ] || { echo "FAIL: malformed project settings were rewritten"; exit 1; }
+    done
+done
+echo PASS
+printf '' | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl" | "$PY" -c 'import json,sys; p=json.load(sys.stdin)["enabledPlugins"]; \
+ assert "dotablaze@private" not in p and "gameops@private" not in p, p; print("PASS")'

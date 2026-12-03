@@ -128,19 +128,26 @@ prints a note when an installed superpowers no longer contains it.
 
 ### Scoped to one project
 
-Skills, plugins and MCP servers that serve one stream load only there, because
-each one's descriptions and tool names otherwise ride in every session and
-subagent on the box.
+Skills, plugins and MCP servers that serve one stream are kept out of the
+other streams' sessions where that can be done safely, because each one's
+descriptions and tool names otherwise ride in every session and subagent.
 
-- **dotablaze** and **gameops** plugins — off in the user settings, switched on
-  by `~/projects/dotablaze-tech/.claude/settings.json` and
-  `~/projects/jdwillmsen/.claude/settings.json` (chezmoi source
-  `home/projects/<owner>/dot_claude/settings.json`). A session started
-  elsewhere, such as a `cj` session in a worktree, does not have them.
-- **Higgsfield** (installed by hand, not by this repo) — its MCP server is a
-  local-scope server for `~/projects/dotablaze-tech` and its skills live in
-  that folder's `.claude/skills/`. Installed at user scope it added 9 skill
-  descriptions and about 250 tool names to every session.
+- **dotablaze** and **gameops** plugins — on in the user settings, switched
+  off per grouping folder by `~/projects/<owner>/.claude/settings.json`
+  (chezmoi source `home/projects/<owner>/dot_claude/modify_settings.json.json`):
+  `jdwlabs` drops both, `jdwillmsen` drops dotablaze, `dotablaze-tech` drops
+  gameops. Claude Code reads project settings from the directory a session
+  starts in, never from a parent, so only sessions started in a grouping
+  folder (every T3 Code thread) are trimmed; one started inside a repo or a
+  worktree keeps both plugins. The opposite arrangement, off for the user
+  and on per folder, was tried first and left repo and worktree sessions
+  without the plugin they needed.
+- **Higgsfield** (installed by hand, not by this repo) — its skills live in
+  `~/projects/dotablaze-tech/.claude/skills/`, so only sessions started in
+  that folder list them. Installed at user scope they added 9 skill
+  descriptions to every session. Its MCP server is the claude.ai connector,
+  which still loads everywhere (about 250 deferred tool names) until it is
+  switched off per folder with `/mcp`.
 
 **caveman** stays enabled so `/caveman` and the cavecrew agents work, but its
 default mode is `off`. Measured net cost was about −$9 to −$13/month: Opus

@@ -96,6 +96,7 @@ other-family lane is left for an R1 review it asks once more with
 `[[repo]]` has `mode` (`live`, `dry-run`, `off`), `max_tier` (`R0`..`R2`) and
 optionally `allow_no_checks`, `require_token` and `approver` (booleans, default `false`). A repo
 not listed is ignored. A malformed file stops the run with an error, never a default.
+`[fleet]` is described under "Running on more than one machine".
 
 `require_token = true` holds a repository until its owner has a token file: with
 none, the repository is never touched (no `gh` call, not even a listing) and gets
@@ -161,7 +162,8 @@ under more than one configured owner, only `owner/repo#N` (or the URL) counts.
 It refuses, writing nothing, when the message is not a plain approval with a sha, the
 sha is not the current head's, no such owner-typed message exists, it was retracted,
 it looks like it holds a credential, the repository is not `live`, the captain is
-paused or a run holds its lock, or the PR is not open. Otherwise, under the run lock,
+paused or a run holds its lock, this host does not hold the fleet lease, or the PR is
+not open. Otherwise, under the run lock,
 it posts one comment (marker `merge-captain:chat-approval`, the thread, the message
 id, its time and the owner's full message as T3 holds it), appends a row to
 `chat-approvals.jsonl` in the state directory, adds the `approved/owner-chat` label and
@@ -290,6 +292,69 @@ merge-captain resume
 
 While it exists a run makes no GitHub call at all, and a run already in flight
 re-checks it before every write and before starting a review. `status` shows it.
+It is per host: with more than one machine, see below.
+
+## Running on more than one machine
+
+Design: `docs/superpowers/specs/2026-12-04-merge-captain-leader-lease-design.md`.
+With a `[fleet]` table, one host at a time is the leader and the others stand by.
+Without the table nothing here applies.
+
+```toml
+[fleet]
+lease_repo = "jdwillmsen/dotfiles"   # default
+primary = "devbox"                   # short host name, lower case
+ttl_minutes = 45                     # default; at least 30
+```
+
+The lease is the branch `merge-captain/lease` in `lease_repo`. Its head commit's
+first message line is `{"holder", "expires", "pinned"}`, followed by `[skip ci]`. A
+host changes it by committing on top of what it read and updating the branch without
+force, so of two hosts writing at once one loses and stands by. Do not delete it, open
+a pull request from it or protect it with a rule the token cannot pass. The token used for `lease_repo`'s
+owner needs Contents write there.
+
+At the start of a live run:
+
+- The primary takes or renews the lease, unless another host holds a pinned lease
+  that has not expired. An unpinned lease held by a standby it takes back at once.
+- A standby renews a lease it already holds, and takes one only when it is expired
+  or absent.
+- A lease that cannot be read or parsed means nothing is done; the run logs why and
+  exits 1.
+
+So when the leader stops running, a standby takes over once the lease expires: 45
+to 60 minutes with the shipped values. A host that does not lead writes nothing to
+any pull request and logs one `standby` row naming the holder; it runs no review
+and merges nothing. The leader re-reads the lease before every write, merge,
+approval and reviewer call, renewing it once a third has run out, and stops writing
+for the rest of the run if the lease is gone, lapsed or someone else's. `--dry-run`
+and `explain` never write the lease (`explain` also does not say who leads). Hosts
+compare the expiry with their own clock, so keep them synchronised.
+
+```
+merge-captain fleet            # holder, expires, pinned, this host, primary, role
+merge-captain fleet takeover   # take the lease and pin it to this host, whoever holds it
+merge-captain fleet release    # unpin, so the primary rules apply again
+```
+
+`status` shows the same fields under `fleet`. A pin lasts while the pinned host
+keeps renewing it; once it expires the primary may take the lease. `release` on a
+standby that holds the lease also ends it at once; on the primary it only removes
+the pin; run elsewhere it unpins the holder's lease and leaves holder and expiry.
+
+**Approvals do not move between hosts.** Each host checks its own T3 store, and
+reviews, ledgers, hourly caps and rollout rows are local too. After a takeover,
+give every pending R3 approval again in a thread on the new leader; until then the
+PR waits as `needs-human`. The old `approved/owner-chat` label is left on when this
+host has no record for that head and the PR carries the recording comment for it.
+It does not count here, and the host that recorded it can use it again if it leads
+again. `approve-from-chat` on a host that does not hold the lease refuses and
+writes nothing. A rollout still being watched is watched only while the host that
+merged it leads.
+
+**Pause is per host.** A paused leader stops renewing, so a standby takes over when
+the lease expires. For a freeze, run `merge-captain pause` on every host.
 
 ## Giving the captain its own tokens
 
@@ -580,7 +645,8 @@ journalctl --user -u merge-captain -n 50
 ```
 
 Actions: `merged`, `would-merge` (dry-run), `waiting` (try again next run),
-`blocked` (needs the author or owner), `needs-human`, `skipped`, `error`.
+`blocked` (needs the author or owner), `needs-human`, `skipped`, `error`, and
+`standby` (another host holds the fleet lease, or it cannot be trusted).
 A `waiting` for `quota` or `review-unavailable` costs nothing; `blocked` with
 `merge refused:` carries GitHub's own reason, for example a required approval.
 
@@ -636,7 +702,8 @@ A `waiting` for `quota` or `review-unavailable` costs nothing; `blocked` with
   process running as the same user (a script, another tool, a variable or command
   substitution that hides the path), and nothing in these files can: a separate unix
   account for the captain, its state and its tokens is the real fix (JDW-209). Pause
-  and resume go through `merge-captain pause|resume`, which the hook allows.
+  and resume go through `merge-captain pause|resume`, which the hook allows, as it
+  does `merge-captain fleet takeover|release`.
 - If the repository's ruleset requires an approving review and the repository has no
   `approver = true`, the merge is refused and shows as `blocked`; the captain never
   approves as the owner or as its own `gh` identity (see "The approver App").

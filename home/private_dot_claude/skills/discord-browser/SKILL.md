@@ -29,7 +29,7 @@ credential-free API for a person's own account, so send and read through the web
   automod can remove a post after it is accepted. If it vanished, tell the user; do not re-post,
   split it or strip captions to get past a server's moderation without their go-ahead.
 - Never handle tokens or cookies. If Discord shows a login, run `agent-browser show <lease>`
-  and hand the user the viewer link; if they cannot type there, follow "Signing in" in the
+  and hand the user the viewer link as that skill describes; if they cannot type there, follow "Signing in" in the
   `agent-browser` skill.
 
 ## Workflow

@@ -1183,6 +1183,20 @@ for path in test-x.yaml tests/x.yaml x.test.yaml test_x.yaml x.md docs/x.yaml; d
 done
 lab_file_diff R2 tools/tests/test-crew-units.sh "other = {\"crew-23\": \"fwb-afk-bot-2\"}"
 grep -q fwb-reference "$out" && fail "a repo test file tripped fwb-reference" "$(cat "$out")"
+# crew-23 plays on fwb-seed, so a template that singles it out by id is R3,
+# while other unit ids and a comment naming it stay R2.
+lab_file_diff R3 charts/crew-lab/templates/crew-deployment.yaml '{{- if eq .id "crew-23" }}'
+grep -q 'fwb-reference,R3' "$out" || fail "crew-23 by id gave no fwb-reference reason" "$(cat "$out")"
+lab_file_diff R3 charts/crew-lab/templates/crew-deployment.yaml '{{- if eq .id "CREW_23" }}'
+lab_file_diff R2 charts/crew-lab/templates/crew-deployment.yaml '{{- if eq .id "crew-230" }}'
+lab_file_diff R2 charts/crew-lab/templates/crew-deployment.yaml '{{- if eq .id "crew-2" }}'
+lab_file_diff R2 charts/crew-lab/templates/crew-deployment.yaml '{{- /* crew-23 is handled in its own values file */ -}}'
+lab_file_diff R3 charts/crew-lab/templates/crew-deployment.yaml 'image: {{ if eq .id "crew23" }}x{{ end }}'
+# Helm runs template actions inside a YAML comment, so a `#` line holding `{{`
+# is scanned while a plain comment is not.
+lab_file_diff R3 charts/crew-lab/templates/crew-deployment.yaml '# {{- if eq .id "crew-23" }}'
+lab_file_diff R3 charts/crew-lab/templates/crew-deployment.yaml '# {{- if .fwb }}'
+lab_file_diff R2 charts/crew-lab/templates/crew-deployment.yaml '# crew-23 is handled in its own values file'
 # A chart's own docs are scanned too: only repo-level docs and tests are skipped.
 lab_file_diff R3 charts/crew-lab/README.md "crew-23 plays on fwb-seed."
 lab_file_diff R3 charts/crew-lab/docs/units.md "crew-23 plays on fwb-seed."

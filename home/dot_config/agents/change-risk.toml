@@ -241,8 +241,12 @@ exclude = ["**/*.md", "docs/**", "tests/**", "**/test_*.sh"]
 # because the lab charts explain themselves against FWB throughout: `#` and
 # `//` lines, a block comment that runs to the end of its line, and a `*/`
 # with only `}}` after it. A line opening with `*` is scanned, since `* )` and
-# `*fwb*)` are shell case arms. A template that singles out a unit by id
-# (`eq .id "crew-23"`) names no FWB text and is not caught. Test and doc
+# `*fwb*)` are shell case arms. A `#` line holding `{{` is scanned, since
+# Helm runs template actions inside a YAML comment. crew-23, the unit that plays on fwb-seed,
+# counts as an FWB name, so a template that singles it out by id
+# (`eq .id "crew-23"`) is caught; a future fwb-seed unit must be added here
+# as well as to values-fwb-seed-unit.yaml. A template that picks the unit out
+# by some other field it alone has is not caught. Test and doc
 # excludes stay outside charts/*/templates, which renders every file it holds
 # into prd.
 [[rule]]
@@ -250,7 +254,8 @@ id = "fwb-reference"
 tag = "players"
 tier = "R3"
 repos = ["jdwillmsen/jdw-deployments", "jdwillmsen/gameops"]
-content = ['(?i)^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![a-z])fwb']
+content = ['(?i)^(?!\s*(#(?!.*\{\{)|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![a-z])fwb',
+           '(?i)^(?!\s*(#(?!.*\{\{)|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![a-z0-9])crew[-_]?23(?![0-9])']
 exclude = ["*.md", "docs/**", "tests/**", "tools/tests/**", "tools/**/test_*", "tools/**/test-*",
            "packs/**/*.md",
            "minecraft/**/*.md", "minecraft/**/docs/**", "minecraft/**/tests/**", "minecraft/**/*_test.go",
@@ -270,8 +275,8 @@ id = "fwb-port"
 tag = "players"
 tier = "R3"
 repos = ["jdwillmsen/jdw-deployments"]
-content = ['^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![0-9_])(3_?1_?3_?0_?[01]|3_?1_?3_?[12]_?[0-9]|3_?1_?1_?3_?[24]|3_?1_?1_?[67]_?[0-9]|1_?9_?1_?3_?[25])(?![0-9_])',
-           '(?i)^(?!\s*(#|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![0-9a-z_])0x(_?0)*_?(7_?a_?4_?[45ef]|7_?a_?5_?[0-9a-f]|7_?a_?6_?[01]|4_?a_?b_?[cf]|7_?9_?9_?[ce]|7_?9_?b_?[89a-f]|7_?9_?c_?[0-9ab])(?![0-9a-f_])']
+content = ['^(?!\s*(#(?!.*\{\{)|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![0-9_])(3_?1_?3_?0_?[01]|3_?1_?3_?[12]_?[0-9]|3_?1_?1_?3_?[24]|3_?1_?1_?[67]_?[0-9]|1_?9_?1_?3_?[25])(?![0-9_])',
+           '(?i)^(?!\s*(#(?!.*\{\{)|//|\*/\s*(-?\}\})?\s*$|(\{\{-?\s*)?/\*(?:(?!\*/).)*(\*/\s*(-?\}\})?\s*)?$)).*(?<![0-9a-z_])0x(_?0)*_?(7_?a_?4_?[45ef]|7_?a_?5_?[0-9a-f]|7_?a_?6_?[01]|4_?a_?b_?[cf]|7_?9_?9_?[ce]|7_?9_?b_?[89a-f]|7_?9_?c_?[0-9ab])(?![0-9a-f_])']
 exclude = ["*.md", "docs/**", "tests/**", "tools/tests/**", "tools/**/test_*", "tools/**/test-*",
            "packs/**/*.md",
            "minecraft/**/*.md", "minecraft/**/docs/**", "minecraft/**/tests/**", "minecraft/**/*_test.go",

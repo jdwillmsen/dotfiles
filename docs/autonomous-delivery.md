@@ -48,9 +48,10 @@ lower nothing.
 repo-level docs and tests. `fwb-port` covers FWB's ports (31132, 31134,
 31160-31179, 19132) and fwb-seed's (31300, 31301, 31310-31329, 19135) in
 decimal or hex, with or without `_` or leading zeros. It stays out of gameops
-because 19132 is also Bedrock's default, which crew code uses locally. Neither
-catches ports written any other way or a template that singles out a unit by
-id (`eq .id "crew-23"`).
+because 19132 is also Bedrock's default, which crew code uses locally. Ports
+written any other way are not caught. `fwb-reference` also matches `crew-23`,
+the unit that plays on fwb-seed, so a template that singles it out by id
+(`eq .id "crew-23"`) is R3; a new fwb-seed unit needs adding there too.
 
 | Exception | Tops out at | Scope | Stays R3 |
 |---|---|---|---|

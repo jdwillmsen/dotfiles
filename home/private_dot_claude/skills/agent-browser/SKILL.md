@@ -122,7 +122,7 @@ If the user can type in the viewer, follow "Handing the browser to the human". O
 
 ```python
 import os, sys
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 from playwright.sync_api import sync_playwright
 from agent_browser import page
 
@@ -144,23 +144,23 @@ TARGET = """e => {
   return new URL(to || location.href, document.baseURI).href;
 }"""
 
-# A GET submit would put the value in the address. Cancelling at window level runs after the
-# site's own handlers, so forms that submit by script are unaffected.
-NO_GET = """() => window.addEventListener('submit', e => {
-  // The browser's own reading, where a missing, empty or unknown value means GET. Taken from the
-  // prototype because an input named "method" shadows the form's property.
-  const own = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'method').get;
-  const by = e.submitter;
-  const method = by && by.hasAttribute('formmethod') ? by.formMethod : own.call(e.target);
-  if (method === 'get' && !e.defaultPrevented) {
-    e.preventDefault();
-    document.documentElement.dataset.getBlocked = '1';
-  }
-})"""
-
 def on_host(address):
     url = urlsplit(address)
     return (url.scheme, url.hostname) == ("https", host)
+
+blocked = []
+# A page's text encoding decides how a form writes non-ASCII characters into an address.
+written = {secret.encode(e, "xmlcharrefreplace") for e in ("utf-8", "cp1252")}
+
+def guard(route):
+    # Checked at the request, so it holds however the page submits: Enter, form.submit() or a fetch.
+    url = route.request.url.encode()
+    readings = (unquote_to_bytes(url), unquote_to_bytes(url.replace(b"+", b" ")))
+    if any(value in reading for value in written for reading in readings):
+        blocked.append(True)
+        route.abort()
+    else:
+        route.fallback()
 
 with sync_playwright() as p:
     pg = page(p)
@@ -176,21 +176,23 @@ with sync_playwright() as p:
         target = element.evaluate(TARGET)
         if target is not None and not on_host(target):
             sys.exit(f"error: form does not submit to https://{host}; nothing filled")
-        element.owner_frame().evaluate(NO_GET)
+        pg.route("**/*", guard)
         element.fill(secret, timeout=10000)
         element.press("Enter")
-        pg.wait_for_timeout(500)
-        if pg.locator("html[data-get-blocked]").count():
-            sys.exit("error: form would put the value in the address; not sent")
+        pg.wait_for_timeout(3000)
+        if blocked:
+            sys.exit("error: a request carried the value in its address; blocked")
     except Exception as e:
         # Playwright errors quote the filled value, so only the type is safe to print.
         sys.exit(f"error: sign-in failed ({type(e).__name__})")
 print("submitted")
 ```
 
-These checks cannot stop the site's own scripts from sending a typed value elsewhere. A form
-that posts to another host needs the human. Take no snapshot or screenshot until the page has left the form, then confirm with `check`. A
-code split into one box per digit, a captcha, a passkey or a push approval needs the human.
+These checks catch the value in a request address for a few seconds after submitting; they
+cannot stop the site's own scripts from sending it elsewhere in other ways. A form that posts to
+another host needs the human. Take no snapshot or screenshot until the page has left the form,
+then confirm with `check`. A code split into one box per digit, a captcha, a passkey or a push
+approval needs the human.
 
 ## Known site quirks
 

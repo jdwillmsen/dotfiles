@@ -117,7 +117,8 @@ Use the viewer if the user can type there. Otherwise:
    only for what the current step needs: the password, or the one-time code.
 3. Type the username or email yourself (it is not a secret) and submit that step if the password
    comes on a later one.
-4. Run `agent-browser py <lease> signin.py <host> password|code <file>`:
+4. Run the script below, deleting the file here too, since it never starts if the lease expired:
+   `agent-browser py <lease> signin.py <host> password|code "$file"; rc=$?; rm -f "$file"; (exit "$rc")`
 
 ```python
 import os, sys
@@ -132,6 +133,16 @@ try:
 finally:
     os.unlink(path)
 selector = {"password": "input[type=password]", "code": "input[autocomplete=one-time-code]"}[kind]
+
+# Where Enter would send the form: the default button's formaction wins over the form's action.
+TARGET = """e => {
+  const f = e.form;
+  if (!f) return null;
+  const button = [...f.getRootNode().querySelectorAll('button, input')]
+      .find(b => b.form === f && (b.type === 'submit' || b.type === 'image'));
+  const to = (button && button.getAttribute('formaction')) || f.getAttribute('action');
+  return new URL(to || location.href, document.baseURI).href;
+}"""
 
 def on_host(address):
     url = urlsplit(address)
@@ -148,6 +159,9 @@ with sync_playwright() as p:
         element = field.element_handle()
         if not (on_host(pg.url) and on_host(element.owner_frame().url)):
             sys.exit(f"error: field is not on https://{host}; nothing filled")
+        target = element.evaluate(TARGET)
+        if target is not None and not on_host(target):
+            sys.exit(f"error: form does not submit to https://{host}; nothing filled")
         element.fill(secret, timeout=10000)
         element.press("Enter")
     except Exception as e:
@@ -156,7 +170,8 @@ with sync_playwright() as p:
 print("submitted")
 ```
 
-Take no snapshot or screenshot until the page has left the form, then confirm with `check`. A
+These checks cannot stop the site's own scripts from sending a typed value elsewhere. A form
+that posts to another host needs the human. Take no snapshot or screenshot until the page has left the form, then confirm with `check`. A
 code split into one box per digit, a captcha, a passkey or a push approval needs the human.
 
 ## Known site quirks

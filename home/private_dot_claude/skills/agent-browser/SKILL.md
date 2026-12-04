@@ -144,6 +144,17 @@ TARGET = """e => {
   return new URL(to || location.href, document.baseURI).href;
 }"""
 
+# A GET submit would put the value in the address. Cancelling at window level runs after the
+# site's own handlers, so forms that submit by script are unaffected.
+NO_GET = """() => window.addEventListener('submit', e => {
+  const by = e.submitter && e.submitter.getAttribute('formmethod');
+  const method = (by || e.target.getAttribute('method') || 'get').toLowerCase();
+  if (method === 'get' && !e.defaultPrevented) {
+    e.preventDefault();
+    document.documentElement.dataset.getBlocked = '1';
+  }
+})"""
+
 def on_host(address):
     url = urlsplit(address)
     return (url.scheme, url.hostname) == ("https", host)
@@ -162,8 +173,12 @@ with sync_playwright() as p:
         target = element.evaluate(TARGET)
         if target is not None and not on_host(target):
             sys.exit(f"error: form does not submit to https://{host}; nothing filled")
+        element.owner_frame().evaluate(NO_GET)
         element.fill(secret, timeout=10000)
         element.press("Enter")
+        pg.wait_for_timeout(500)
+        if pg.locator("html[data-get-blocked]").count():
+            sys.exit("error: form would put the value in the address; not sent")
     except Exception as e:
         # Playwright errors quote the filled value, so only the type is safe to print.
         sys.exit(f"error: sign-in failed ({type(e).__name__})")

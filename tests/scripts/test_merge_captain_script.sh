@@ -45,7 +45,7 @@ import hashlib, json, os, sys, time
 S = os.environ["STUB_DIR"]
 SELF = "captain-bot"
 args = sys.argv[1:]
-stdin = sys.stdin.read() if "--body-file" in args else ""
+stdin = sys.stdin.read() if "--body-file" in args or "--input" in args else ""
 BEARER = "Authorization: Bearer "
 # A JWT on the command line is logged as its hash, like a token in the environment.
 shown = [BEARER + hashlib.sha256(a[len(BEARER):].encode()).hexdigest() if a.startswith(BEARER) else a for a in args]
@@ -98,6 +98,61 @@ def app_reviews(n):
 if rd("gh_down") is not None:
     fail("gh: dial tcp: lookup api.github.com: no such host")
 head2 = args[:2]
+
+
+# The lease branch: commits are kept by sha, and a branch moves only as a fast-forward without force. A ref outside
+# refs/heads gets no such check from GitHub, so the stub answers for the branch paths alone.
+def lease_commit(message, tree, parents):
+    commits = jload("lease_commits.json", {})
+    sha = f"{0xfeed000 + len(commits):040x}"
+    commits[sha] = {"message": message, "tree": tree, "parents": parents}
+    with open(f"{S}/lease_commits.json", "w") as f:
+        json.dump(commits, f)
+    return sha
+
+
+def move_lease(sha):
+    with open(f"{S}/lease_ref", "w") as f:
+        f.write(sha)
+
+
+leased = args[:1] == ["api"] and any(a.startswith("repos/acme/lease/") or "merge-captain/lease" in a or
+                                     a.endswith(("/git/commits", "/git/refs", "/commits/HEAD")) for a in args)
+if leased:
+    method = args[2] if args[1] == "-X" else "GET"
+    path = args[3] if args[1] == "-X" else args[1]
+    body = json.loads(stdin) if stdin else {}
+    if rd("lease_down") is not None:
+        fail("gh: Server Error (HTTP 500)")
+    if method == "GET" and path.endswith("/git/ref/heads/merge-captain/lease"):
+        if rd("lease_ref") is None:
+            fail("gh: Not Found (HTTP 404)")
+        say({"object": {"sha": rd("lease_ref")}})
+    if method == "GET" and path.endswith("/commits/HEAD"):
+        say({"commit": {"tree": {"sha": "7" * 40}}})
+    if method == "GET" and "/git/commits/" in path:
+        c = jload("lease_commits.json", {})[path.rsplit("/", 1)[1]]
+        say({"message": c["message"], "tree": {"sha": c["tree"]}})
+    if method == "POST" and path.endswith("/git/commits"):
+        say({"sha": lease_commit(body["message"], body["tree"], body["parents"])})
+    if (method == "POST" and path.endswith("/git/refs")) or (
+            method == "PATCH" and path.endswith("/git/refs/heads/merge-captain/lease")):
+        # lease_steal: another host writes just before this update lands.
+        if rd("lease_steal") is not None:
+            os.remove(f"{S}/lease_steal")
+            other = json.dumps({"holder": "devbox2", "expires": "2026-10-23T20:45:00Z", "pinned": False})
+            move_lease(lease_commit(other, "7" * 40, [rd("lease_ref")] if rd("lease_ref") else []))
+        if method == "POST":
+            if body["ref"] != "refs/heads/merge-captain/lease" or rd("lease_ref") is not None:
+                fail("gh: Reference already exists (HTTP 422)")
+        else:
+            if body["force"] is not False:
+                fail("stub gh: a forced lease update")
+            if jload("lease_commits.json", {})[body["sha"]]["parents"] != [rd("lease_ref")]:
+                fail("gh: Update is not a fast forward (HTTP 422)")
+        move_lease(body["sha"])
+        say({})
+    fail("stub gh: unhandled lease call: " + " ".join(args))
 if args[:3] == ["api", "-X", "POST"] and "/pulls/" in args[3] and args[3].endswith("/reviews"):
     n = args[3].split("/")[4]
     if os.environ.get("GH_TOKEN") != rd("realtokens/inst_token"):
@@ -625,6 +680,8 @@ mc_env() {  # rebuilt per call: a test may point CFG somewhere else
         AGENT_PACE_LANES="$tmp/lanes.toml" STUB_DIR="$S" AGENT_EVAL_STATE="$S/evalstate" HOME="$tmp/home"
         GH_TOKEN="$DEFAULT_TOKEN" SOME_API_KEY="${SK}testtesttesttesttest" PLATFORMCTL_JDWLABS_NVIDIA_API_KEY=nv-keep-me
         PATH="/usr/bin:/bin")
+    # Which machine of a fleet this call runs on; unset, the real host name is used.
+    if [ -n "${MCHOST:-}" ]; then MCENV+=(MERGE_CAPTAIN_HOST="$MCHOST"); fi
 }
 mc() {
     rc=0
@@ -716,6 +773,7 @@ for r in jdwillmsen/gameops jdwillmsen/jdw-deployments jdwillmsen/fwb-minecraft 
     if grep -qE "^  $r,yes," "$out"; then fail "$r must not require a token"; fi
 done
 grep -qx '  stage: 0' "$out" || fail "the shipped rollback stage must be 0" "$(cat "$out")"
+grep -qx '  primary: devbox' "$out" || fail "the shipped fleet primary must be devbox" "$(cat "$out")"
 for kind in jdwillmsen/dotfiles,ci-only,30 jdwillmsen/gameops,release-workflow,60 jdwillmsen/jdw-deployments,ci-only,30 \
     jdwillmsen/fwb-minecraft,none,30 jdwillmsen/career,ci-only,30 jdwillmsen/countdown-app,release-workflow,60 \
     jdwlabs/apps,gitops,90 jdwlabs/deployments,ci-only,30 jdwlabs/infrastructure,ci-only,30 jdwlabs/platform,ci-only,30 \
@@ -5254,6 +5312,323 @@ want 0 status
 grep -qx '  stage: 3' "$out" && grep -qx '  stage_running: 1' "$out" && grep -q 'stage 3 is not built yet' "$out" ||
     fail "an unbuilt stage must run as stage 1 and say so" "$(cat "$out")"
 NOW="2026-10-23T20:00:00Z"
+
+# ── Fleet: two hosts, their own state, one fake GitHub; only the lease holder writes ──
+NOW="2026-10-23T20:00:00Z"
+ONE_STATE="$STATE"
+on() {  # which host the next calls run on
+    MCHOST="$1"
+    STATE="$tmp/fleet-$1"
+}
+fleet_table() { printf '[fleet]\nlease_repo = "acme/lease"\nprimary = "devbox"\n' >>"$CFG"; }
+fleetcase() {
+    rm -rf "$tmp"/fleet-*
+    on devbox
+    newcase
+    fleet_table
+}
+cat >"$tmp/lease.py" <<'PY'
+import json, os, sys
+S = os.environ["STUB_DIR"]
+cmd = sys.argv[1]
+
+
+def load():
+    p = f"{S}/lease_commits.json"
+    return json.load(open(p)) if os.path.exists(p) else {}
+
+
+if cmd in ("set", "raw"):
+    commits = load()
+    sha = f"{0xbeef000 + len(commits):040x}"
+    parent = [open(f"{S}/lease_ref").read()] if os.path.exists(f"{S}/lease_ref") else []
+    message = sys.argv[2] if cmd == "raw" else json.dumps(
+        {"holder": sys.argv[2], "expires": sys.argv[3], "pinned": sys.argv[4] == "pinned"})
+    commits[sha] = {"message": message, "tree": "7" * 40, "parents": parent}
+    json.dump(commits, open(f"{S}/lease_commits.json", "w"))
+    open(f"{S}/lease_ref", "w").write(sha)
+elif cmd == "show":
+    if not os.path.exists(f"{S}/lease_ref"):
+        print("none")
+    else:
+        j = json.loads(load()[open(f"{S}/lease_ref").read()]["message"].split("\n")[0])
+        print(j["holder"], j["expires"], "pinned" if j["pinned"] else "unpinned")
+PY
+lease() { python3 -I "$tmp/lease.py" "$@"; }
+is_lease() { [ "$(lease show)" = "$1" ] || fail "lease should be '$1'" "$(lease show)"$'\n'"$(cat "$out" "$err")"; }
+lease_writes() { grep -E '^api -X (POST|PATCH) repos/acme/lease/' "$S/gh.log" || true; }
+standby_rows() { count '"action": ?"standby"' "$STATE/log.jsonl"; }
+silent() {  # why: nothing was written to any pull request and no reviewer or lane was spent
+    [ -z "$(writes)" ] || fail "$1 wrote to a pull request" "$(writes)"
+    [ ! -e "$S/claude.calls" ] && [ ! -e "$S/pace.log" ] || fail "$1 ran a reviewer"
+}
+
+# Absent lease: the primary takes it; its next run renews it.
+fleetcase
+approve_setup 1 R1
+want 0 run
+expect 1 merged
+grep -qx 'fleet_role: leader' "$out" || fail "the leader's run header" "$(cat "$out")"
+is_lease "devbox 2026-10-23T20:45:00Z unpinned"
+grep -qF '\n\n[skip ci]"' "$S/lease_commits.json" || fail "a lease commit must skip CI" "$(cat "$S/lease_commits.json")"
+NOW="2026-10-23T20:15:00Z"
+want 0 run
+is_lease "devbox 2026-10-23T21:00:00Z unpinned"
+NOW="2026-10-23T20:00:00Z"
+
+# A standby writes nothing and logs one line naming the holder, whatever is open.
+fleetcase
+approve_setup 2 R1
+fx pr 3
+fx class 3 R0
+lease set devbox 2026-10-23T20:30:00Z unpinned
+on devbox2
+want 0 run
+silent "a standby"
+[ -z "$(lease_writes)" ] || fail "a standby wrote the lease" "$(lease_writes)"
+grep -qx 'fleet_role: standby' "$out" && grep -qE 'standby,"?devbox holds the lease until 2026-10-23T20:30:00Z' "$out" ||
+    fail "the standby row must name the holder" "$(cat "$out")"
+[ "$(standby_rows)" = 1 ] || fail "exactly one standby line" "$(cat "$STATE/log.jsonl")"
+[ ! -e "$STATE/rotation.json" ] || fail "a standby moved the rotation"
+
+# Takeover after expiry, and the standby then keeps renewing what it holds; the primary takes an unpinned one back.
+fleetcase
+fx pr 4
+fx class 4 R0
+lease set devbox 2026-10-23T19:59:59Z unpinned
+on devbox2
+want 0 run
+expect 4 merged
+is_lease "devbox2 2026-10-23T20:45:00Z unpinned"
+NOW="2026-10-23T20:15:00Z"
+want 0 run
+is_lease "devbox2 2026-10-23T21:00:00Z unpinned"
+on devbox
+want 0 run
+grep -qx 'fleet_role: leader' "$out" || fail "the primary must reclaim an unpinned lease" "$(cat "$out")"
+is_lease "devbox 2026-10-23T21:00:00Z unpinned"
+on devbox2
+fx pr 5
+fx class 5 R0
+: >"$S/gh.log"
+want 0 run
+silent "the former leader"
+NOW="2026-10-23T20:00:00Z"
+
+# A pinned takeover holds against the primary, until it expires or is released.
+fleetcase
+fx pr 6
+fx class 6 R0
+lease set devbox 2026-10-23T20:30:00Z unpinned
+on devbox2
+want 0 fleet takeover
+is_lease "devbox2 2026-10-23T20:45:00Z pinned"
+grep -qx 'role: leader' "$out" && grep -qx 'changed: true' "$out" || fail "takeover output" "$(cat "$out")"
+[ -z "$(writes)" ] || fail "takeover wrote to a pull request"
+on devbox
+want 0 run
+silent "the primary under a pin"
+grep -q '(pinned)' "$out" || fail "the standby line should say the lease is pinned" "$(cat "$out")"
+is_lease "devbox2 2026-10-23T20:45:00Z pinned"
+want 0 fleet
+for line in 'holder: devbox2' 'expires: 2026-10-23T20:45:00Z' 'pinned: true' 'host: devbox' 'primary: devbox' 'role: standby'; do
+    grep -qF "$line" "$out" || fail "fleet lacks $line" "$(cat "$out")"
+done
+want 0 status
+grep -qx 'fleet:' "$out" && grep -qx '  role: standby' "$out" || fail "status must show the fleet role" "$(cat "$out")"
+on devbox2
+want 0 run
+expect 6 merged
+is_lease "devbox2 2026-10-23T20:45:00Z pinned"
+NOW="2026-10-23T20:46:00Z"
+on devbox
+want 0 run
+is_lease "devbox 2026-10-23T21:31:00Z unpinned"
+NOW="2026-10-23T20:00:00Z"
+
+# release: a standby gives its lease up; the primary only unpins; another host's lease is only unpinned.
+fleetcase
+on devbox2
+want 0 fleet takeover
+want 0 fleet release
+is_lease "devbox2 2026-10-23T20:00:00Z unpinned"
+on devbox
+want 0 run
+is_lease "devbox 2026-10-23T20:45:00Z unpinned"
+want 0 fleet takeover
+want 0 fleet release
+is_lease "devbox 2026-10-23T20:45:00Z unpinned"
+want 0 fleet release
+grep -qx 'changed: false' "$out" || fail "a second release changes nothing" "$(cat "$out")"
+lease set devbox2 2026-10-23T20:30:00Z pinned
+want 0 fleet release
+is_lease "devbox2 2026-10-23T20:30:00Z unpinned"
+
+# A lost race is standby, whether the ref was being moved or created.
+for how in move create; do
+    fleetcase
+    fx pr 7
+    fx class 7 R0
+    if [ "$how" = move ]; then lease set devbox 2026-10-23T19:00:00Z unpinned; fi
+    : >"$S/lease_steal"
+    want 0 run
+    grep -qE 'standby,"?lost the lease race' "$out" || fail "$how race" "$(cat "$out" "$err")"
+    silent "the loser of the $how race"
+    is_lease "devbox2 2026-10-23T20:45:00Z unpinned"
+done
+
+# An unreadable or malformed lease means nothing is done, and takeover can replace a malformed one.
+for bad in down garbage '{"holder":"devbox","expires":"soon","pinned":false}' '{"holder":"devbox","expires":"1e300","pinned":false}' '{"holder":"devbox","expires":"2026-10-23T21:00:00Z","pinned":"no"}'; do
+    fleetcase
+    fx pr 8
+    fx class 8 R0
+    if [ "$bad" = down ]; then : >"$S/lease_down"; else lease raw "$bad"; fi
+    want 1 run
+    grep -qE 'standby,"?lease (unreadable|malformed)' "$out" || fail "bad lease ($bad)" "$(cat "$out" "$err")"
+    silent "a bad lease ($bad)"
+    [ -z "$(lease_writes)" ] || fail "a bad lease ($bad) was overwritten by a run" "$(lease_writes)"
+done
+want 0 fleet takeover
+is_lease "devbox 2026-10-23T20:45:00Z pinned"
+: >"$S/lease_down"
+want 1 fleet takeover
+grep -q 'lease not changed' "$out" || fail "takeover of an unreadable lease" "$(cat "$out")"
+want 1 fleet
+grep -qx 'role: unknown' "$out" || fail "fleet on an unreadable lease" "$(cat "$out")"
+
+# An expiry past now + ttl + skew is malformed: no run acts on it or replaces it, and takeover recovers.
+fleetcase
+fx pr 12
+fx class 12 R0
+lease set devbox2 2099-01-01T00:00:00Z pinned
+want 1 run
+grep -q 'lease malformed: commit .* expires too far ahead' "$out" || fail "a far-future lease" "$(cat "$out" "$err")"
+silent "a far-future lease"
+[ -z "$(lease_writes)" ] || fail "a run replaced a far-future lease" "$(lease_writes)"
+want 0 fleet takeover
+is_lease "devbox 2026-10-23T20:45:00Z pinned"
+lease set devbox2 2026-10-23T20:50:00Z unpinned
+want 0 fleet
+grep -qx 'role: standby' "$out" && grep -qx 'holder: devbox2' "$out" ||
+    fail "an expiry within the skew allowance is a lease" "$(cat "$out")"
+lease set devbox2 2026-10-23T20:50:01Z unpinned
+want 1 fleet
+grep -q 'expires too far ahead' "$out" || fail "just past the skew allowance" "$(cat "$out")"
+
+# The clock override counts only in a test run, one whose tokens and state are under a temp directory.
+python3 -I - "$tool" "$tmp" <<'PY' || fail "MERGE_CAPTAIN_NOW must be ignored outside test mode"
+import importlib.machinery, importlib.util, os, sys, time
+tool, tmp = sys.argv[1:3]
+sys.dont_write_bytecode = True
+os.environ["MERGE_CAPTAIN_NOW"] = "2099-01-01T00:00:00Z"
+for where, faked in ((tmp, True), ("/nonexistent", False)):
+    os.environ.update(MERGE_CAPTAIN_STATE=where + "/clock-state", MERGE_CAPTAIN_TOKENS=where + "/clock-tokens")
+    spec = importlib.util.spec_from_loader("mc", importlib.machinery.SourceFileLoader("mc", tool))
+    mc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mc)
+    now = mc.now_epoch()
+    assert (now == mc.parse_time("2099-01-01T00:00:00Z")) is faked, (where, now)
+    assert faked or abs(now - time.time()) < 60, now
+PY
+
+# Leadership lost while the reviewer runs: no comment, no record, no merge, and nothing further is started.
+fleetcase
+approve_setup 9 R1
+fx pr 10
+fx class 10 R0
+sed -i 's/.*/[10, 9]/' "$S/list_acme_live.json"
+fx pr 9 updatedAt=2026-10-23T17:00:00Z
+printf 'python3 -I %q set devbox2 2026-10-23T20:45:00Z pinned\n' "$tmp/lease.py" >"$S/rev_hook"
+want 0 run
+expect 9 standby "devbox2 holds the lease"
+expect 10 skipped standby
+! grep -qE '^pr (merge|comment) ' "$S/gh.log" || fail "wrote after losing the lease" "$(writes)"
+[ ! -e "$STATE/reviews.jsonl" ] || fail "an unposted review was recorded"
+grep -q 'record --id a-1 --status interrupted' "$S/eval.log" || fail "the lane slot was not released" "$(cat "$S/eval.log")"
+
+# --dry-run and explain never write the lease.
+fleetcase
+fx pr 11
+fx class 11 R0
+want 0 run --dry-run
+want 0 explain acme/live#11
+is_lease none
+[ -z "$(lease_writes)" ] || fail "a pretend run wrote the lease" "$(lease_writes)"
+# A paused run makes no GitHub call at all, lease included.
+want 0 pause
+: >"$S/gh.log"
+want 0 run
+[ ! -s "$S/gh.log" ] || fail "a paused run called GitHub" "$(cat "$S/gh.log")"
+
+# An approval recorded on another host: its label stays, it counts for nothing here, and approving here is refused
+# until this host holds the lease.
+fleetcase
+chat_pr 41
+t3 m-41 thr-1 web user 2026-10-23T19:00:00Z "approve live#41 $(hs 41)"
+lease set devbox 2026-10-23T20:30:00Z unpinned
+on devbox2
+chat 1 41 "approve live#41 $(hs 41)"
+grep -q 'does not hold the merge-captain lease (holder: devbox)' "$out" && grep -q 'merge-captain fleet takeover' "$out" ||
+    fail "the refusal on a standby" "$(cat "$out")"
+[ -z "$(writes)" ] && [ -z "$(lease_writes)" ] && [ ! -e "$STATE/chat-approvals.jsonl" ] ||
+    fail "a refused approval wrote something" "$(writes)"
+on devbox
+chat 0 41 "approve live#41 $(hs 41)"
+grep -q '"approved/owner-chat"' "$S/pr_41.json" || fail "the leader did not label" "$(cat "$S/pr_41.json")"
+on devbox2
+want 0 fleet takeover
+: >"$S/gh.log"
+want 0 run
+expect 41 needs-human "chat approval is from another host"
+grep -q '"approved/owner-chat"' "$S/pr_41.json" || fail "another host's label was removed" "$(cat "$S/pr_41.json")"
+! grep -qE -- '--remove-label approved/owner-chat|^pr merge' "$S/gh.log" || fail "foreign approval" "$(writes)"
+grep -q 'does not count here' "$S/posted_41.txt" || fail "the comment must say why" "$(cat "$S/posted_41.txt")"
+want 0 explain acme/live#41
+grep -q 'another host' "$out" || fail "explain's step should name the other host" "$(cat "$out")"
+
+# A label with no recording comment for this head is still removed.
+for note in "" "<!-- merge-captain:chat-approval sha=$(hsha 99) -->"; do
+    fleetcase
+    chat_pr 42
+    fx pr 42 "headRefOid=$(hsha 42)" 'labels=[{"name":"approved/owner-chat"}]' \
+        "comments=[{\"author\":{\"login\":\"x\"},\"body\":\"$note\"}]"
+    want 0 run
+    expect 42 needs-human
+    grep -q -- '--remove-label approved/owner-chat' "$S/gh.log" || fail "an unbacked label stayed ($note)" "$(writes)"
+done
+
+# With no [fleet] table nothing changes: no lease call, and an unrecorded label is removed as before.
+rm -rf "$tmp"/fleet-*
+on devbox2
+newcase
+chat_pr 43
+fx pr 43 "headRefOid=$(hsha 43)" 'labels=[{"name":"approved/owner-chat"}]' \
+    "comments=[{\"author\":{\"login\":\"x\"},\"body\":\"<!-- merge-captain:chat-approval sha=$(hsha 43) -->\"}]"
+fx pr 44
+fx class 44 R0
+want 0 run
+expect 44 merged
+expect 43 needs-human
+grep -q -- '--remove-label approved/owner-chat' "$S/gh.log" || fail "behaviour changed without [fleet]" "$(writes)"
+grep -qE 'merge-captain/lease|git/(commits|refs?)|--json comments' "$S/gh.log" && fail "lease calls without [fleet]"
+grep -q fleet_role "$out" && fail "fleet_role without [fleet]"
+want 0 status
+grep -q '^fleet' "$out" && fail "status shows a fleet without [fleet]"
+want 0 fleet
+grep -qx 'fleet: not configured' "$out" || fail "fleet without a table" "$(cat "$out")"
+want 1 fleet takeover
+want 2 fleet seize
+
+for bad in 'primary = "DevBox"' 'ttl_minutes = 5' 'primry = "devbox"' 'lease_repo = "nope"'; do
+    newcase
+    printf '[fleet]\n%s\n' "$bad" >>"$CFG"
+    grep -q '^primary' <<<"$bad" || echo 'primary = "devbox"' >>"$CFG"
+    want 1 status
+    grep -q '^error:.*fleet' "$out" || fail "bad [fleet] ($bad)" "$(cat "$out")"
+done
+MCHOST=""
+STATE="$ONE_STATE"
+newcase
 
 # ── Global: nothing, in any case above, ever asked for a bypass or another merge style ──
 cat "$S/gh.log" >>"$tmp/all_gh.log"

@@ -1141,7 +1141,9 @@ def parse_lease(message):
         j = json.loads(message.split("\n", 1)[0])
         holder, expires, pinned = j["holder"], j["expires"], j["pinned"]
         at = parse_time(expires) if isinstance(expires, str) else None
-    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        if at is not None:
+            iso(at)  # a finite value outside the calendar would crash whoever prints it
+    except (ValueError, KeyError, TypeError, OverflowError, OSError, RecursionError):
         return None
     if not (isinstance(holder, str) and HOSTNAME.fullmatch(holder) and isinstance(pinned, bool)
             and at is not None and math.isfinite(at)):

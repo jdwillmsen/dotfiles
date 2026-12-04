@@ -118,7 +118,8 @@ If the user can type in the viewer, follow "Handing the browser to the human". O
 3. Type the username or email yourself (it is not a secret) and submit that step if the password
    comes on a later one.
 4. Run the script below, deleting the file here too, since it never starts if the lease expired:
-   `agent-browser py <lease> signin.py <host> password|code "$file"; rc=$?; rm -f "$file"; (exit "$rc")`
+   `agent-browser py <lease> signin.py <host> <kind> "$file"; rc=$?; rm -f "$file"; (exit "$rc")`
+   where `<kind>` is `password` or `code`.
 
 ```python
 import os, sys
@@ -191,9 +192,9 @@ with sync_playwright() as p:
 print("submitted")
 ```
 
-These checks catch the value in a request address for a few seconds after submitting; they
-cannot stop the site's own scripts from sending it elsewhere in other ways. A form that posts to
-another host needs the human. Take no snapshot or screenshot until the page has left the form,
+The recipe trusts the site it signs in to: that site's scripts see the value as it is typed and
+can send it anywhere. The checks only stop mistakes: the wrong page, a form that posts to another
+host (that needs the human), and the value in a request address for a few seconds after submit. Take no snapshot or screenshot until the page has left the form,
 then confirm with `check`. A code split into one box per digit, a captcha, a passkey or a push
 approval needs the human.
 

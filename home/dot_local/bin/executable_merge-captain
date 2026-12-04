@@ -155,6 +155,8 @@ LEASE_REPO_DEFAULT = "jdwillmsen/dotfiles"
 LEASE_TTL_DEFAULT_M = 45
 # Longer than the timer interval plus a slow review, or the leader's own lease could lapse between two renewals.
 LEASE_TTL_MIN_M = 30
+# How far past now + ttl an expiry may sit before it is a wrong clock or a forgery rather than ordinary skew.
+LEASE_SKEW_S = 300
 HOSTNAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 QUOTE_MAX = 300
 # An approval is the owner's whole message and must be exactly "<word> <ref> <sha>" or "<ref> <sha> <word>", optionally
@@ -388,8 +390,9 @@ def parse_time(raw):
 
 
 def now_epoch():
+    # Test runs only: a faked clock could write a lease that blocks failover, or steal a live one.
     override = os.environ.get("MERGE_CAPTAIN_NOW")
-    if override:
+    if override and test_mode():
         t = parse_time(override)
         if t is None:
             die(EXIT_USAGE, f"MERGE_CAPTAIN_NOW is not a time: {override!r}")
@@ -1630,6 +1633,10 @@ class Captain:
         parsed = parse_lease(message)
         if parsed is None:
             raise LeaseError(f"lease malformed: commit {sha[:12]} does not hold a lease", {"sha": sha, "tree": tree})
+        # Honoured, such an expiry would block failover for good. It is not expired automatically, which would let a
+        # host with a slow clock steal a live lease; `fleet takeover` replaces it, as it does any malformed lease.
+        if parsed[1] > now_epoch() + self.fleet["ttl_s"] + LEASE_SKEW_S:
+            raise LeaseError(f"lease malformed: commit {sha[:12]} expires too far ahead", {"sha": sha, "tree": tree})
         return {"holder": parsed[0], "expires": parsed[1], "pinned": parsed[2], "sha": sha, "tree": tree}
 
     def write_lease(self, current, holder, expires, pinned):

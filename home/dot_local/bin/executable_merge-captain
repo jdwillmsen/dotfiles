@@ -7,7 +7,8 @@ code scanning), asks the lane agent-pace picks for a review where the tier
 needs one, and merges with the head commit pinned. A tier above the
 repository's ceiling (R3 always) is merged only on the owner's chat approval
 for that exact head, recorded with `approve-from-chat`. Only a `live`
-repository is ever written to. Each owner's gh calls use that owner's
+repository is ever written to. With a [fleet] table, only the host holding the leader
+lease writes anything. Each owner's gh calls use that owner's
 fine-grained token when one is saved (`auth`), else the default gh login.
 Agent-facing: stdout is TOON, diagnostics go to stderr.
 """
@@ -25,6 +26,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -145,6 +147,15 @@ T3_OWNER_SOURCES = ("web", "mobile")
 T3_AGENT_MARKS = ("senderThreadId", "notification", "scheduledTaskId", "workflowScript", "delegatedCompletion",
                   "idleCompaction")
 CHAT_LABEL = "approved/owner-chat"
+CHAT_MARKER = "<!-- merge-captain:chat-approval sha={head} -->"
+# A branch on purpose: GitHub refuses a non-fast-forward update without force only under refs/heads, and accepts it on
+# a custom ref, where two writers would both win.
+LEASE_REF = "heads/merge-captain/lease"
+LEASE_REPO_DEFAULT = "jdwillmsen/dotfiles"
+LEASE_TTL_DEFAULT_M = 45
+# Longer than the timer interval plus a slow review, or the leader's own lease could lapse between two renewals.
+LEASE_TTL_MIN_M = 30
+HOSTNAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 QUOTE_MAX = 300
 # An approval is the owner's whole message and must be exactly "<word> <ref> <sha>" or "<ref> <sha> <word>", optionally
 # ending in "." or "!". Anything else, however harmless it reads, is refused: a blocklist of hedges can always be talked
@@ -212,7 +223,8 @@ PROMPT_SECRETS = (
                 r"(?:\"[^\"\n]{6,}\"|'[^'\n]{6,}'|[A-Za-z0-9_+/=@%^*!~:-]{8,})"), r"\1[redacted]"),
 )
 
-USAGE_SHORT = "merge-captain [run | status | pause | resume | explain | approve-from-chat | auth | auth-app] [--help]"
+USAGE_SHORT = ("merge-captain [run | status | pause | resume | explain | approve-from-chat | fleet | auth | auth-app] "
+               "[--help]")
 
 
 def log(msg):
@@ -461,7 +473,26 @@ def load_config():
     if isinstance(stage, bool) or stage not in ROLLBACK_STAGES:
         die(EXIT_FAIL, f"[rollback] stage must be one of {','.join(map(str, ROLLBACK_STAGES))}, got {stage!r}")
     return {"limits": limits, "allow": allow, "ignore": ignore, "providers": providers, "repos": repos,
-            "rollback_stage": stage}
+            "rollback_stage": stage, "fleet": fleet_config(cfg)}
+
+
+def fleet_config(cfg):
+    """The [fleet] table, or None. A typo must not silently leave two hosts both acting, so unknown keys are errors."""
+    fleet = cfg.get("fleet")
+    if fleet is None:
+        return None
+    if not isinstance(fleet, dict) or set(fleet) - {"lease_repo", "primary", "ttl_minutes"}:
+        die(EXIT_FAIL, "[fleet] takes only lease_repo, primary and ttl_minutes")
+    repo = fleet.get("lease_repo", LEASE_REPO_DEFAULT)
+    if not isinstance(repo, str) or not REPO.fullmatch(repo):
+        die(EXIT_FAIL, f"[fleet] lease_repo must be owner/repo, got {repo!r}")
+    primary = fleet.get("primary")
+    if not isinstance(primary, str) or not HOSTNAME.fullmatch(primary):
+        die(EXIT_FAIL, f"[fleet] primary must be a short lower-case host name, got {primary!r}")
+    ttl = fleet.get("ttl_minutes", LEASE_TTL_DEFAULT_M)
+    if not positive_int(ttl) or ttl < LEASE_TTL_MIN_M:
+        die(EXIT_FAIL, f"[fleet] ttl_minutes must be an integer of at least {LEASE_TTL_MIN_M}, got {ttl!r}")
+    return {"lease_repo": repo, "primary": primary, "ttl_s": ttl * 60}
 
 
 def rollout_config(name, row):
@@ -667,6 +698,13 @@ def harden_environment():
     """Drops from this process, and so from every child, the variables in DROP_ENV."""
     for k in [k for k in os.environ if DROP_ENV.fullmatch(k)]:
         del os.environ[k]
+
+
+def host_name():
+    """This machine's name in the lease. Only a test run may choose it: otherwise an agent could name itself leader."""
+    if test_mode() and os.environ.get("MERGE_CAPTAIN_HOST"):
+        return os.environ["MERGE_CAPTAIN_HOST"]
+    return socket.gethostname().split(".")[0].lower()
 
 
 def override_problem():
@@ -1081,6 +1119,37 @@ class HardDeadline(BaseException):
     """Raised by the alarm. Not an Exception, so no handler for a pull request's failure swallows it."""
 
 
+class LeaseError(Exception):
+    """The lease cannot be trusted, so nothing may be done. `current` is set when its commit was read but its content
+    was not a lease, which a takeover can still replace."""
+
+    def __init__(self, message, current=None):
+        super().__init__(message)
+        self.current = current
+
+
+class LeaseRace(LeaseError):
+    """Another writer moved the lease first."""
+
+
+def parse_lease(message):
+    """(holder, expires epoch, pinned) from a lease commit's message, or None."""
+    try:
+        j = json.loads(message.split("\n", 1)[0])
+        holder, expires, pinned = j["holder"], j["expires"], j["pinned"]
+        at = parse_time(expires) if isinstance(expires, str) else None
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        return None
+    if not (isinstance(holder, str) and HOSTNAME.fullmatch(holder) and isinstance(pinned, bool)
+            and at is not None and math.isfinite(at)):
+        return None
+    return holder, at, pinned
+
+
+def lease_line(lease):
+    return f"{lease['holder']} holds the lease until {iso(lease['expires'])}" + (" (pinned)" if lease["pinned"] else "")
+
+
 _alarm = {"armed": False}
 
 
@@ -1408,6 +1477,10 @@ class Captain:
         self.trace = []
         self.repo = None
         self.live = False
+        self.fleet = cfg.get("fleet")
+        self.host = host_name() if self.fleet else None
+        self.lost = None
+        self.lease_commits = {}
         self.scratch = tempfile.mkdtemp(prefix="merge-captain-")
 
     def close(self):
@@ -1460,6 +1533,7 @@ class Captain:
             raise Stop("skipped", "paused")
         if FORBIDDEN_FLAGS & set(args) or not self.write_shape_ok(args):
             raise Refused(f"write call not allowed: gh {' '.join(args[:2])}")
+        self.keep_lead()
 
     def gh(self, args, *, write=False, stdin=None):
         (self.guard_write if write else self.guard_read)(args)
@@ -1483,17 +1557,18 @@ class Captain:
         return identity_block(ident) or (
             ("waiting", "token-required") if repo in self.token_required and ident["kind"] == "default" else None)
 
-    def gh_env(self, args):
+    def gh_env(self, args, repo=None):
         """The environment for one gh child. The owner's token is added here and to no other process: not the
         reviewer, not change-class, agent-pace or agent-eval, and not this process's own environment."""
-        owner = (self.repo or "").split("/")[0]
+        repo = repo or self.repo
+        owner = (repo or "").split("/")[0]
         if not owner:
             raise Refused("gh call with no repository in hand")
         if "--repo" in args:
             i = args.index("--repo")
             if i + 1 >= len(args) or args[i + 1].split("/")[0].lower() != owner.lower():
                 raise Refused("gh call names another owner than the repository in hand")
-        block = self.owner_block(self.repo)
+        block = self.owner_block(repo)
         if block:
             raise Stop(*block)
         env = dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1", GH_NO_UPDATE_NOTIFIER="1", GH_PAGER="cat",
@@ -1511,6 +1586,128 @@ class Captain:
             return json.loads(r.out)
         except ValueError:
             raise Stop("error", f"{what} unreadable") from None
+
+    # -- leader lease --------------------------------------------------------
+
+    def lease_gh(self, path, method=None, body=None):
+        """One gh api call on the lease repository, with that repository owner's token and not the current one's."""
+        if method and (self.explain or self.force_dry):
+            raise Refused("lease write attempted in a run that only pretends")
+        args = ["api", *(["-X", method] if method else []), f"repos/{self.fleet['lease_repo']}/{path}",
+                *(["--input", "-"] if body is not None else [])]
+        try:
+            env = self.gh_env(args, self.fleet["lease_repo"])
+        except Stop as s:
+            raise LeaseError(f"lease unreadable: {s.reason}") from None
+        return run_cmd([self.gh_bin, *args], stdin=None if body is None else json.dumps(body), timeout=GH_TIMEOUT_S,
+                       cwd=self.scratch, env=env)
+
+    @staticmethod
+    def lease_field(r, *keys):
+        try:
+            j = json.loads(r.out) if r.ok else None
+            for key in keys:
+                j = j[key]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return None
+        return j if isinstance(j, str) else None
+
+    def read_lease(self):
+        """The lease as a dict, or None when the ref does not exist. Anything else raises LeaseError."""
+        r = self.lease_gh(f"git/ref/{LEASE_REF}")
+        if not r.ok and "HTTP 404" in r.err + r.out:
+            return None
+        sha = self.lease_field(r, "object", "sha")
+        if sha is None or not SHA.fullmatch(sha):
+            raise LeaseError("lease unreadable: the ref could not be read")
+        if sha not in self.lease_commits:
+            c = self.lease_gh(f"git/commits/{sha}")
+            message, tree = self.lease_field(c, "message"), self.lease_field(c, "tree", "sha")
+            if message is None or tree is None:
+                raise LeaseError("lease unreadable: its commit could not be read")
+            self.lease_commits[sha] = (message, tree)
+        message, tree = self.lease_commits[sha]
+        parsed = parse_lease(message)
+        if parsed is None:
+            raise LeaseError(f"lease malformed: commit {sha[:12]} does not hold a lease", {"sha": sha, "tree": tree})
+        return {"holder": parsed[0], "expires": parsed[1], "pinned": parsed[2], "sha": sha, "tree": tree}
+
+    def write_lease(self, current, holder, expires, pinned):
+        """Compare-and-swap: the new commit's parent is the one read, and the ref moves only as a fast-forward, so a
+        writer that moved it in between makes this one fail."""
+        if current:
+            tree, parents = current["tree"], [current["sha"]]
+        else:
+            tree, parents = self.lease_field(self.lease_gh("commits/HEAD"), "commit", "tree", "sha"), []
+            if tree is None:
+                raise LeaseError("lease not written: the lease repository has no readable head")
+        # The lease is the first line; the marker keeps a push workflow in the lease repository from running on it.
+        message = json.dumps({"holder": holder, "expires": iso(expires), "pinned": pinned}) + "\n\n[skip ci]"
+        made = self.lease_gh("git/commits", "POST", {"message": message, "tree": tree, "parents": parents})
+        sha = self.lease_field(made, "sha")
+        if sha is None or not SHA.fullmatch(sha):
+            raise LeaseError("lease not written: the commit was refused")
+        if current:
+            r = self.lease_gh(f"git/refs/{LEASE_REF}", "PATCH", {"sha": sha, "force": False})
+        else:
+            r = self.lease_gh("git/refs", "POST", {"ref": f"refs/{LEASE_REF}", "sha": sha})
+        if not r.ok:
+            if "HTTP 422" in r.err + r.out:
+                raise LeaseRace("lost the lease race to another writer")
+            raise LeaseError("lease not written: the ref update failed")
+
+    def acquire_lead(self):
+        """Take or renew the lease at the start of a run. None when this host leads, else (why not, whether that is a
+        fault rather than ordinary standby)."""
+        try:
+            now = now_epoch()
+            cur = self.read_lease()
+            mine = cur is not None and cur["holder"] == self.host
+            if cur and not mine and cur["expires"] > now and (cur["pinned"] or self.host != self.fleet["primary"]):
+                return lease_line(cur), False
+            pinned = bool(mine and cur["pinned"] and cur["expires"] > now)
+            self.write_lease(cur, self.host, now + self.fleet["ttl_s"], pinned)
+        except LeaseRace as e:
+            return str(e), False
+        except LeaseError as e:
+            return str(e), True
+        return None
+
+    def keep_lead(self):
+        """Before every write: stop unless this host still holds an unexpired lease, renewing it once a third has run
+        out. It never takes a lease, and once lost it stays lost for the run. A lapsed lease counts as lost, since a
+        release or a suspended host looks exactly like that."""
+        if not self.fleet:
+            return
+        if not self.lost:
+            try:
+                now = now_epoch()
+                cur = self.read_lease()
+                if cur is None:
+                    self.lost = "the lease is gone"
+                elif cur["holder"] != self.host:
+                    self.lost = lease_line(cur)
+                elif cur["expires"] <= now:
+                    self.lost = "this host's lease lapsed"
+                elif cur["expires"] - now < self.fleet["ttl_s"] * 2 / 3:
+                    self.write_lease(cur, self.host, now + self.fleet["ttl_s"], cur["pinned"])
+            except LeaseError as e:
+                self.lost = str(e)
+        if self.lost:
+            raise Stop("standby", self.lost)
+
+    def fleet_view(self):
+        view = {"holder": None, "expires": None, "pinned": None, "host": self.host, "primary": self.fleet["primary"],
+                "role": "unknown"}
+        try:
+            cur = self.read_lease()
+        except LeaseError as e:
+            return {**view, "problem": str(e)}
+        if cur:
+            view.update(holder=cur["holder"], expires=iso(cur["expires"]), pinned=cur["pinned"])
+        leads = cur and cur["holder"] == self.host and cur["expires"] > now_epoch()
+        view["role"] = "leader" if leads else "standby"
+        return view
 
     # -- log -----------------------------------------------------------------
 
@@ -1747,6 +1944,17 @@ class Captain:
                 self.t3_unreadable = True
                 return None
         return None
+
+    def approved_elsewhere(self, repo, n, head):
+        """True when the label on this head may belong to another host's approval: this host holds no record of one
+        and the pull request carries the recording comment. It only ever keeps the label on; nothing merges on it."""
+        if any(r.get("repo") == repo and r.get("pr") == n and r.get("head") == head
+               for r in read_jsonl(CHAT_APPROVALS)):
+            return False
+        j = self.gh_json(["pr", "view", str(n), "--repo", repo, "--json", "comments"], "comments")
+        marker = CHAT_MARKER.format(head=head)
+        return any(str(c.get("body") or "").startswith(marker)
+                   for c in (j.get("comments") if isinstance(j, dict) else None) or [] if isinstance(c, dict))
 
     def chat_still_approved(self, repo, n, head):
         """The last check before a merge: the label read afresh from GitHub, then the owner's messages from T3."""
@@ -2014,6 +2222,8 @@ class Captain:
             self.review_budget(repo, n, head)
             if PAUSED.exists():
                 raise Stop("skipped", "paused")
+            # Renewed here so a slow reviewer starts with most of the lease left.
+            self.keep_lead()
             res = self.assign(tier, ticket, tried, implementers=implementers)
             if tier == "R1" and (res or {}).get("result") == "none":
                 # Nothing of another family can run; a same-family review beats waiting on an idle lane.
@@ -2129,6 +2339,7 @@ class Captain:
                 raise Stop("skipped", "paused")
             if self.past_deadline():
                 raise Stop("waiting", "deadline")
+            self.keep_lead()
 
     def app_gh(self, args, secret, retract=False):
         """One gh call as the App, with `secret` as the only credential in the child. The token reaches nothing else."""
@@ -2454,6 +2665,8 @@ class Captain:
             raise Stop("skipped", "repo-off")
         if PAUSED.exists():
             raise Stop("skipped", "paused")
+        if self.live and self.lost:
+            raise Stop("standby", self.lost)
         skip = self.cheap_skip(repo, pr)
         if skip:
             raise Stop("skipped", skip)
@@ -2505,7 +2718,13 @@ class Captain:
             else:
                 text = (f"Risk tier {tier} is above the {ceiling} this repository lets the captain merge, "
                         "so it is left for a person.")
-                if CHAT_LABEL in labels:
+                if CHAT_LABEL in labels and self.fleet and self.approved_elsewhere(repo, n, head):
+                    # Removing it would void an approval this host cannot see and so cannot judge.
+                    self.step("owner", "label from an approval recorded on another host: left on, does not count here")
+                    text += (" An approval of this commit was recorded on another host. It does not count here and "
+                             "its label is left on; approve again in a thread on this host.")
+                    why += "; chat approval is from another host"
+                elif CHAT_LABEL in labels:
                     # Left in place, the label would tell a person this commit was approved when it was not.
                     self.step("owner", "label without a recorded chat approval for this head")
                     if self.live:
@@ -3123,7 +3342,9 @@ def walk_group(run, key, group, start, budget):
         for pr in sorted(todo, key=lambda p: lru_key(run, repo, p)):
             # The repository's own cap comes first: a pull request it would have turned away anyway was not
             # left over by the run, and marking its repository behind would hand it the next run as well.
-            if used >= rc["max_prs_per_repo"]:
+            if cap.lost and rc["mode"] == "live" and not cap.force_dry:
+                defer(run, cap.deferral(rc, pr, "standby"))
+            elif used >= rc["max_prs_per_repo"]:
                 defer(run, cap.deferral(rc, pr, "repo-cap"))
             elif spent >= budget:
                 defer(run, cap.deferral(rc, pr, "run-cap" if key == "live" else "dry-cap"))
@@ -3162,7 +3383,7 @@ def verify_rollouts(run, repos):
             and (parse_time(r.get("merged_at")) or 0) <= cap.now - SETTLE_S]
     rows.sort(key=lambda r: (str(r.get("checked") or ""), str(r.get("merged_at") or "")))
     for row in rows[:cap.limits["max_verifies_per_run"]]:
-        if PAUSED.exists() or cap.past_deadline():
+        if PAUSED.exists() or cap.past_deadline() or cap.lost:
             break
         if row["repo"].split("/")[0] in run["low_owners"] or cap.owner_block(row["repo"]):
             continue
@@ -3205,14 +3426,21 @@ def cmd_run(args):
               ("dry", [r for r in repos if r["mode"] != "live" or args.dry_run])]
     budgets = {"live": cap.max_prs,
                "dry": cap.max_prs if args.dry_run else cap.limits["max_dry_prs_per_run"]}
-    hard = False
+    hard, lease_fault = False, False
+    leased = bool(cap.fleet and groups[0][1])
     arm_hard_deadline(cap.hard_deadline_s)
     try:
         if PAUSED.exists():
             cap.write_log(run_id, {**nothing, "action": "skipped", "reason": "paused"})
             head.update(paused=True, pause_reason=clean(PAUSED.read_text() or "no reason given", 120))
         else:
-            if not check_api_budget(run, repos):
+            standby = cap.acquire_lead() if leased else None
+            if leased:
+                head["fleet_role"] = "standby" if standby else "leader"
+            if standby:
+                why, lease_fault = standby
+                note(run, {**nothing, "action": "standby", "reason": why})
+            elif not check_api_budget(run, repos):
                 run["walked"] = True
                 for key, group in groups:
                     run["cursor"][key] = state.get(key)
@@ -3251,7 +3479,7 @@ def cmd_run(args):
     print(toon(head) + "\n" + decisions_block(rows))
     if run["rollouts"]:
         print(toon({"rollouts": run["rollouts"]}))
-    return EXIT_FAIL if repos and failed_lists == len(repos) else 0
+    return EXIT_FAIL if lease_fault or (repos and failed_lists == len(repos)) else 0
 
 
 def list_prs(cap, rc, args):
@@ -3340,6 +3568,12 @@ def cmd_status(args):
     if cfg["rollback_stage"] > ROLLBACK_BUILT:
         out["warnings"].append(f"[rollback] stage {cfg['rollback_stage']} is not built yet; running as stage "
                                f"{ROLLBACK_BUILT} (observe and alert only)")
+    if cfg["fleet"]:
+        cap = Captain(cfg, explain=True)
+        try:
+            out["fleet"] = cap.fleet_view()
+        finally:
+            cap.close()
     runs = [r for r in read_log() if r.get("action") == "run"][-5:]
     out["last_runs"] = [{"at": r.get("at"), "result": r.get("reason")} for r in reversed(runs)]
     emit(out)
@@ -3381,6 +3615,61 @@ def cmd_resume(args):
     return 0
 
 
+def cmd_fleet(args):
+    cfg = load_config()
+    if not cfg["fleet"]:
+        if args.action:
+            die(EXIT_FAIL, "no [fleet] table is configured, so there is no lease", f"Add one to {tilde(CONFIG)}")
+        emit({"fleet": "not configured", "host": host_name()})
+        return 0
+    cap = Captain(cfg)
+    try:
+        changed = None
+        if args.action:
+            try:
+                changed = fleet_takeover(cap) if args.action == "takeover" else fleet_release(cap)
+            except LeaseError as e:
+                die(EXIT_FAIL, f"lease not changed: {e}", "Run `merge-captain fleet` to see who holds it")
+        view = cap.fleet_view()
+        emit(view if changed is None else {"action": args.action, "changed": changed, **view})
+        return EXIT_FAIL if "problem" in view else 0
+    finally:
+        cap.close()
+
+
+def fleet_takeover(cap):
+    """Pin the lease to this host, whoever holds it. A lost race is retried: the owner asked for this host."""
+    for attempt in range(3):
+        try:
+            current = cap.read_lease()
+        except LeaseError as e:
+            if e.current is None:
+                raise
+            current = e.current
+        try:
+            cap.write_lease(current, cap.host, now_epoch() + cap.fleet["ttl_s"], True)
+            break
+        except LeaseRace:
+            if attempt == 2:
+                raise
+    return True
+
+
+def fleet_release(cap):
+    """Unpin, so the primary rules apply again. A standby releasing its own lease also ends it now; the primary keeps
+    leading, and another host's lease keeps its holder and expiry."""
+    cur = cap.read_lease()
+    if cur is None:
+        return False
+    expires = cur["expires"]
+    if cur["holder"] == cap.host and cap.host != cap.fleet["primary"]:
+        expires = min(expires, now_epoch())
+    if not cur["pinned"] and expires == cur["expires"]:
+        return False
+    cap.write_lease(cur, cur["holder"], expires, False)
+    return True
+
+
 def cmd_explain(args):
     m = re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)", args.target)
     if not m:
@@ -3415,7 +3704,7 @@ def cmd_explain(args):
 
 def chat_approval_comment(repo, n, head, thread, message, sent, recorded, quote):
     return "\n".join([
-        f"<!-- merge-captain:chat-approval sha={head} -->",
+        CHAT_MARKER.format(head=head),
         f"merge-captain: recorded the owner's chat approval of {repo}#{n} at commit {head}.",
         "",
         f"- Thread: {thread}",
@@ -3426,6 +3715,16 @@ def chat_approval_comment(repo, n, head, thread, message, sent, recorded, quote)
         f"> {md_safe(quote, 600)}",
         "",
         f"A push to this branch voids it. Removing the `{CHAT_LABEL}` label withdraws it."])
+
+
+def refuse_unless_leader(cap):
+    """An approval recorded on a standby would never be merged on, so it is refused before anything is written."""
+    view = cap.fleet_view()
+    if view["role"] == "leader":
+        return
+    why = view.get("problem") or f"holder: {view['holder'] or 'none'}"
+    die(EXIT_FAIL, f"this host ({cap.host}) does not hold the merge-captain lease ({why}); nothing is recorded",
+        "Approve in a thread on the leader, or run `merge-captain fleet takeover` here and ask again")
 
 
 def cmd_approve_from_chat(args):
@@ -3473,6 +3772,8 @@ def cmd_approve_from_chat(args):
     cap = Captain(cfg)
     try:
         cap.repo, cap.live = repo, True
+        if cap.fleet:
+            refuse_unless_leader(cap)
         try:
             j = cap.gh_json(["pr", "view", str(n), "--repo", repo, "--json",
                              "headRefOid,state,isDraft,labels"], "pull request")
@@ -3870,6 +4171,11 @@ def build_parser():
     c.add_argument("--thread", required=True, metavar="ID", help="the chat thread the owner approved in")
     c.add_argument("--quote", required=True, metavar="TEXT",
                    help="the owner's whole T3 message, verbatim: a plain approval naming the pull request")
+
+    f = sub.add_parser("fleet", help="who leads when more than one host runs the captain; takeover or release")
+    f.set_defaults(func=cmd_fleet)
+    f.add_argument("action", nargs="?", choices=("takeover", "release"),
+                   help="takeover: pin the lease to this host; release: unpin it so the primary rules apply")
 
     a = sub.add_parser("auth", help="save or remove one owner's token (a person at a terminal only)")
     a.set_defaults(func=cmd_auth)

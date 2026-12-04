@@ -2,8 +2,8 @@
 name: agent-browser
 description: >
   Drive a real, logged-in web browser on the devbox for tasks that have no API, such as
-  LinkedIn profile edits, GitHub settings pages, or job sites, while the human handles every
-  login. Use whenever a task needs a website the user is signed in to, when Playwright MCP
+  LinkedIn profile edits, GitHub settings pages, or job sites, with the human in control of
+  every login. Use whenever a task needs a website the user is signed in to, when Playwright MCP
   would be logged out or headless, or when the user mentions the remote browser or noVNC.
 ---
 
@@ -15,10 +15,11 @@ reuse the session. Several agents can use it at once, each in its own leased tab
 
 ## Rules (non-negotiable)
 
-- **Never handle credentials.** Do not type, read, fill, screenshot-to-read or store passwords,
-  2FA codes, recovery codes or cookies. Do not read the profile's cookie or login databases.
-  If a page asks for a login, stop and follow
-  "Handing the browser to the human".
+- **Credentials only through a private card.** You may fill a password or one-time code only
+  when the user entered it into T3 `request_secret` for this login (see "Signing in"). Never
+  take one from chat, mail, files or a password manager, and never print, screenshot,
+  snapshot or store one. Recovery codes and cookies stay off limits, as do the profile's
+  cookie and login databases. With no card tool, follow "Handing the browser to the human".
 - **Show before you change.** Outward-facing edits (profiles, posts, messages, settings) need
   the user's approval of the exact content first, then a read-back of the saved result.
 - **Never send messages or apply to jobs** without explicit approval of that specific action.
@@ -86,7 +87,8 @@ agent-browser                           # status: every slot, its lease count an
 
 1. `agent-browser start <URL>` and save the printed `lease:` at once; status shows only lease
    counts, so a lost id cannot be recovered and its tab stays open until it expires. If `check`
-   says `logged_in: no`, follow "Handing the browser to the human"; if you ask them to sign in, wait for "logged in".
+   says `logged_in: no`, follow "Handing the browser to the human"; if you ask them to sign in,
+   wait for "logged in". If they cannot type in the viewer, follow "Signing in".
 2. Write the script in the session scratchpad and run it with `agent-browser py <lease>
    script.py`:
 
@@ -104,6 +106,44 @@ agent-browser                           # status: every slot, its lease count an
    for 2 hours (a long wait for a login, say) expires. On `error: unknown_lease`, run `start`
    again for a new lease.
 3. Verify every save by re-reading the live page, then `agent-browser stop <lease>`.
+
+## Signing in
+
+Use the viewer if the user can type there. Otherwise open the login page in your tab, read its
+address, and call `request_secret` with `delivery: "file"`, a `reason` that names the host, and
+for two values `fields` (`name`, `label`; `secret: false` for the email). Then run, with the
+returned file paths as arguments:
+
+```python
+import os, sys
+from urllib.parse import urlsplit
+from playwright.sync_api import sync_playwright
+from agent_browser import page
+
+host, path = sys.argv[1], sys.argv[2]   # the host named on the card, the secret file
+try:
+    with open(path) as f:
+        secret = f.read().rstrip("\n")
+finally:
+    os.unlink(path)
+
+with sync_playwright() as p:
+    pg = page(p)
+    url = urlsplit(pg.url)
+    if (url.scheme, url.hostname) != ("https", host):
+        sys.exit(f"error: tab is not on https://{host}; nothing filled")
+    try:
+        pg.locator("input[type=password]").fill(secret, timeout=10000)
+        pg.keyboard.press("Enter")
+    except Exception as e:
+        # Playwright errors quote the filled value, so only the type is safe to print.
+        sys.exit(f"error: fill failed ({type(e).__name__})")
+print("submitted")
+```
+
+Delete every other file the card returned too. Fill only a `type=password` or one-time-code
+field, and take no snapshot or screenshot until the page has left the form. Confirm with
+`check`. A captcha, a passkey or a push approval still needs the human.
 
 ## Known site quirks
 

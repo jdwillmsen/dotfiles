@@ -119,7 +119,7 @@ If the user can type in the viewer, follow "Handing the browser to the human". O
 3. Type the username or email yourself (it is not a secret) and submit that step if the password
    comes on a later one.
 4. Run the script below, deleting the file here too, since it never starts if the lease expired:
-   `file='<path the card returned>'; agent-browser py <lease> signin.py <host> <kind> "$file"; rc=$?; rm -f "$file"; (exit "$rc")`
+   `file='<path the card returned>'; rc=0; agent-browser py <lease> signin.py <host> <kind> "$file" || rc=$?; rm -f "$file"; (exit "$rc")`
    in one shell call, where `<kind>` is `password` or `code`.
 
 ```python
@@ -142,6 +142,10 @@ TARGET = """e => {
   if (!f) return null;
   const button = [...f.getRootNode().querySelectorAll('button, input')]
       .find(b => b.form === f && (b.type === 'submit' || b.type === 'image'));
+  // The request guard only sees this tab, so a form that opens another one is refused.
+  const where = (button && button.getAttribute('formtarget')) || f.getAttribute('target')
+      || document.querySelector('base[target]')?.getAttribute('target');
+  if (where && !['_self', '_top', '_parent'].includes(where.toLowerCase())) return 'new-window:';
   const to = (button && button.getAttribute('formaction')) || f.getAttribute('action');
   return new URL(to || location.href, document.baseURI).href;
 }"""
@@ -175,7 +179,7 @@ with sync_playwright() as p:
             sys.exit(f"error: field is not on https://{host}; nothing filled")
         target = element.evaluate(TARGET)
         if target is not None and not on_host(target):
-            sys.exit(f"error: form does not submit to https://{host}; nothing filled")
+            sys.exit(f"error: form does not submit to https://{host} in this tab; nothing filled")
         pg.route("**/*", guard)
         # Other encodings write non-ASCII characters differently, which the guard would miss.
         utf8 = element.evaluate("""e => [document.characterSet, e.form?.getAttribute('accept-charset')]

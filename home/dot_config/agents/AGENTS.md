@@ -123,7 +123,7 @@ classify it up yourself.
   ```bash
   file='<path the card returned>'; : "${file:?}"   # same shell call as the rest
   ask=$(mktemp); printf '#!/bin/bash\ncat %q && rm -f %q\n' "$file" "$file" >"$ask"
-  chmod 700 "$ask"; SUDO_ASKPASS="$ask" sudo -k -A <cmd> </dev/null; rc=$?
+  chmod 700 "$ask"; rc=0; SUDO_ASKPASS="$ask" sudo -k -A <cmd> </dev/null || rc=$?
   rm -f "$file" "$ask"; (exit "$rc")
   ```
 - Dotfiles are chezmoi-managed: edit `~/.local/share/chezmoi`, never the

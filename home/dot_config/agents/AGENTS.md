@@ -106,6 +106,14 @@ classify it up yourself.
   your shell, because the output persists in logs. Prepare everything, then
   hand the human the exact command for a separate terminal. Run every other
   approved step yourself, dry-run first where one exists.
+- One exception: you may sign in or run `sudo` with an existing password or
+  one-time code that the owner entered, for that use, into a private secret
+  card (T3 `request_secret`, `delivery: "file"`), never as chat text. Name
+  the site or command on the card, and use the value only there. Pass it on
+  stdin or read the file inside the script: never in arguments, environment
+  or output, and delete the file right after, whether or not it worked. The
+  card approves that sign-in or command and nothing else; tiers and other
+  approvals still apply. Without such a tool there is no exception.
 - Dotfiles are chezmoi-managed: edit `~/.local/share/chezmoi`, never the
   deployed file.
 - Before trusting a clean-looking result from `gh`, `kubectl` or

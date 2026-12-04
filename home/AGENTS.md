@@ -66,4 +66,6 @@ then give the human the exact command for a terminal outside the agent
 session (a separate SSH login, a tmux pane). Claude Code's `! <command>` is
 not outside it: its output lands in the transcript too, so a credential that
 went through it is revoked afterwards. Worked example: dotfiles
-`docs/t3code.md`.
+`docs/t3code.md`. Signing in or `sudo` with a password the owner typed into a
+private secret card is the one exception, on the terms in the shared rules
+(`~/.config/agents/AGENTS.md`, Devbox).

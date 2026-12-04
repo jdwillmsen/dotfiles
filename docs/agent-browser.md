@@ -1,6 +1,6 @@
 # agent-browser
 
-A logged-in browser that agents drive while the human does every login. Built for
+A logged-in browser that agents drive while the human controls every login. Built for
 websites with no usable API: LinkedIn profile edits, GitHub settings pages (social
 previews, org avatars), job sites.
 
@@ -90,7 +90,11 @@ use a passkey: the secret goes from the manager to the site directly.
 
 ## Security model
 
-- Agents never type, read or store credentials or cookies; `check` decides from what a
+- Agents never read or store cookies, and type a password or one-time code only when the
+  owner entered it into a private card for that login (the skill's "Signing in"). That keeps
+  it out of chat and logs, not out of reach: a process running as this user can read the
+  card's file until it is deleted.
+- `check` decides from what a
   page renders (for GitHub, the `user-login` meta tag), not from the cookie store.
 - The viewer has no VNC password; the tailnet is the access control, so release the lease
   after each task; the last release closes the viewer.

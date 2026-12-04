@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # agent-browser: a persistent, logged-in Chrome that agents drive over CDP
-# while the human does every login through a noVNC viewer.
+# with the human in control of every login.
 #
 # Security model:
-# - Agents never handle credentials or cookies; the human signs in through
-#   the viewer and the session persists in the profile.
+# - Agents never read or store cookies. They type a password or one-time code
+#   only when the owner entered it into a private card for that login.
+#   Otherwise the human signs in through the noVNC viewer. Either way the
+#   session persists in the profile.
 # - CDP grants full control of every logged-in session, so it binds to
 #   127.0.0.1 only. Anyone with a shell as this user can still use it.
 # - VNC binds to localhost; only websockify is reachable, on the tailnet

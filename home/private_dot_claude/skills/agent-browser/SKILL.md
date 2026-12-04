@@ -149,14 +149,12 @@ def on_host(address):
     return (url.scheme, url.hostname) == ("https", host)
 
 blocked = []
-# A page's text encoding decides how a form writes non-ASCII characters into an address.
-written = {secret.encode(e, "xmlcharrefreplace") for e in ("utf-8", "cp1252")}
 
 def guard(route):
     # Checked at the request, so it holds however the page submits: Enter, form.submit() or a fetch.
     url = route.request.url.encode()
     readings = (unquote_to_bytes(url), unquote_to_bytes(url.replace(b"+", b" ")))
-    if any(value in reading for value in written for reading in readings):
+    if any(secret.encode() in reading for reading in readings):
         blocked.append(True)
         route.abort()
     else:
@@ -177,6 +175,11 @@ with sync_playwright() as p:
         if target is not None and not on_host(target):
             sys.exit(f"error: form does not submit to https://{host}; nothing filled")
         pg.route("**/*", guard)
+        # Other encodings write non-ASCII characters differently, which the guard would miss.
+        utf8 = element.evaluate("""e => [document.characterSet, e.form?.getAttribute('accept-charset')]
+            .every(c => !c || c.trim().toLowerCase() === 'utf-8')""")
+        if not (secret.isascii() or utf8):
+            sys.exit("error: non-ASCII value and the page is not UTF-8; nothing filled")
         element.fill(secret, timeout=10000)
         element.press("Enter")
         pg.wait_for_timeout(3000)

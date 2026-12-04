@@ -147,8 +147,11 @@ TARGET = """e => {
 # A GET submit would put the value in the address. Cancelling at window level runs after the
 # site's own handlers, so forms that submit by script are unaffected.
 NO_GET = """() => window.addEventListener('submit', e => {
-  const by = e.submitter && e.submitter.getAttribute('formmethod');
-  const method = (by || e.target.getAttribute('method') || 'get').toLowerCase();
+  // The browser's own reading, where a missing, empty or unknown value means GET. Taken from the
+  // prototype because an input named "method" shadows the form's property.
+  const own = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'method').get;
+  const by = e.submitter;
+  const method = by && by.hasAttribute('formmethod') ? by.formMethod : own.call(e.target);
   if (method === 'get' && !e.defaultPrevented) {
     e.preventDefault();
     document.documentElement.dataset.getBlocked = '1';

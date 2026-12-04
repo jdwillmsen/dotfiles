@@ -330,7 +330,14 @@ and merges nothing. The leader re-reads the lease before every write, merge,
 approval and reviewer call, renewing it once a third has run out, and stops writing
 for the rest of the run if the lease is gone, lapsed or someone else's. `--dry-run`
 and `explain` never write the lease (`explain` also does not say who leads). Hosts
-compare the expiry with their own clock, so keep them synchronised.
+compare the expiry with their own clock, so keep them synchronised. An expiry more
+than `ttl_minutes` plus 5 minutes ahead counts as malformed: nothing acts on it until
+`merge-captain fleet takeover` replaces it.
+
+**There is no fencing between the lease check and the write.** A host that stalls
+between the two, or has a badly skewed clock, can briefly act alongside the new
+leader. `--match-head-commit` prevents a double merge, but duplicate comments and
+approvals are possible.
 
 ```
 merge-captain fleet            # holder, expires, pinned, this host, primary, role
@@ -350,8 +357,9 @@ PR waits as `needs-human`. The old `approved/owner-chat` label is left on when t
 host has no record for that head and the PR carries the recording comment for it.
 It does not count here, and the host that recorded it can use it again if it leads
 again. `approve-from-chat` on a host that does not hold the lease refuses and
-writes nothing. A rollout still being watched is watched only while the host that
-merged it leads.
+writes nothing. A host that does not lead does not watch rollouts, including those
+of merges it made itself, and the new leader does not take them over: check them by
+hand after a takeover.
 
 **Pause is per host.** A paused leader stops renewing, so a standby takes over when
 the lease expires. For a freeze, run `merge-captain pause` on every host.

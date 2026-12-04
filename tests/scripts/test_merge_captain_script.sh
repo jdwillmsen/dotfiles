@@ -5496,6 +5496,41 @@ grep -q 'lease not changed' "$out" || fail "takeover of an unreadable lease" "$(
 want 1 fleet
 grep -qx 'role: unknown' "$out" || fail "fleet on an unreadable lease" "$(cat "$out")"
 
+# An expiry past now + ttl + skew is malformed: no run acts on it or replaces it, and takeover recovers.
+fleetcase
+fx pr 12
+fx class 12 R0
+lease set devbox2 2099-01-01T00:00:00Z pinned
+want 1 run
+grep -q 'lease malformed: commit .* expires too far ahead' "$out" || fail "a far-future lease" "$(cat "$out" "$err")"
+silent "a far-future lease"
+[ -z "$(lease_writes)" ] || fail "a run replaced a far-future lease" "$(lease_writes)"
+want 0 fleet takeover
+is_lease "devbox 2026-10-23T20:45:00Z pinned"
+lease set devbox2 2026-10-23T20:50:00Z unpinned
+want 0 fleet
+grep -qx 'role: standby' "$out" && grep -qx 'holder: devbox2' "$out" ||
+    fail "an expiry within the skew allowance is a lease" "$(cat "$out")"
+lease set devbox2 2026-10-23T20:50:01Z unpinned
+want 1 fleet
+grep -q 'expires too far ahead' "$out" || fail "just past the skew allowance" "$(cat "$out")"
+
+# The clock override counts only in a test run, one whose tokens and state are under a temp directory.
+python3 -I - "$tool" "$tmp" <<'PY' || fail "MERGE_CAPTAIN_NOW must be ignored outside test mode"
+import importlib.machinery, importlib.util, os, sys, time
+tool, tmp = sys.argv[1:3]
+sys.dont_write_bytecode = True
+os.environ["MERGE_CAPTAIN_NOW"] = "2099-01-01T00:00:00Z"
+for where, faked in ((tmp, True), ("/nonexistent", False)):
+    os.environ.update(MERGE_CAPTAIN_STATE=where + "/clock-state", MERGE_CAPTAIN_TOKENS=where + "/clock-tokens")
+    spec = importlib.util.spec_from_loader("mc", importlib.machinery.SourceFileLoader("mc", tool))
+    mc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mc)
+    now = mc.now_epoch()
+    assert (now == mc.parse_time("2099-01-01T00:00:00Z")) is faked, (where, now)
+    assert faked or abs(now - time.time()) < 60, now
+PY
+
 # Leadership lost while the reviewer runs: no comment, no record, no merge, and nothing further is started.
 fleetcase
 approve_setup 9 R1

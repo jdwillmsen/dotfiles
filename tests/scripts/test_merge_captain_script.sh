@@ -773,6 +773,7 @@ for r in jdwillmsen/gameops jdwillmsen/jdw-deployments jdwillmsen/fwb-minecraft 
     if grep -qE "^  $r,yes," "$out"; then fail "$r must not require a token"; fi
 done
 grep -qx '  stage: 0' "$out" || fail "the shipped rollback stage must be 0" "$(cat "$out")"
+grep -qx '  primary: devbox' "$out" || fail "the shipped fleet primary must be devbox" "$(cat "$out")"
 for kind in jdwillmsen/dotfiles,ci-only,30 jdwillmsen/gameops,release-workflow,60 jdwillmsen/jdw-deployments,ci-only,30 \
     jdwillmsen/fwb-minecraft,none,30 jdwillmsen/career,ci-only,30 jdwillmsen/countdown-app,release-workflow,60 \
     jdwlabs/apps,gitops,90 jdwlabs/deployments,ci-only,30 jdwlabs/infrastructure,ci-only,30 jdwlabs/platform,ci-only,30 \

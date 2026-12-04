@@ -33,6 +33,13 @@
 # rollout_window_m: optional; minutes to wait for the signal (ci-only 30, release-workflow 60,
 # gitops 90).
 
+# More than one host runs the captain: only the holder of the leader lease writes anything (docs/merge-captain.md,
+# "Running on more than one machine"). The lease is the branch merge-captain/lease in lease_repo.
+[fleet]
+lease_repo = "jdwillmsen/dotfiles"
+primary = "devbox"
+ttl_minutes = 45
+
 [limits]
 # Caps count only pull requests that need a decision: a draft, a held one or one
 # from an author not listed below costs nothing. Live repositories are walked

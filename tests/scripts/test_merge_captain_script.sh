@@ -5478,7 +5478,7 @@ for how in move create; do
 done
 
 # An unreadable or malformed lease means nothing is done, and takeover can replace a malformed one.
-for bad in down garbage '{"holder":"devbox","expires":"soon","pinned":false}' '{"holder":"devbox","expires":"2026-10-23T21:00:00Z","pinned":"no"}'; do
+for bad in down garbage '{"holder":"devbox","expires":"soon","pinned":false}' '{"holder":"devbox","expires":"1e300","pinned":false}' '{"holder":"devbox","expires":"2026-10-23T21:00:00Z","pinned":"no"}'; do
     fleetcase
     fx pr 8
     fx class 8 R0

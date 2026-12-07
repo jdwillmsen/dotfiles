@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Switches off, for sessions started in this grouping folder, the stream
+# plugins that belong to another stream. Claude Code reads project settings
+# from the start directory only, never from a parent, so the user settings
+# leave every stream plugin on: a session started inside a repo or a worktree
+# keeps them all, and the cost of that is a few extra skill descriptions.
+# The reverse (off for the user, on here) left those sessions without the
+# plugin they need. A modify script rather than a whole file so permissions
+# or anything else written here by hand survive an apply.
+OFF='["dotablaze@private"]'
+EXISTING="$(cat)"
+PY=python3
+"$PY" -c "" >/dev/null 2>&1 || PY=python
+"$PY" -c '
+import json, sys
+raw = sys.argv[1].strip()
+try:
+    settings = json.loads(raw) if raw else {}
+except ValueError:
+    settings = None
+if not isinstance(settings, dict):
+    # A hand edit that broke the file must not fail the whole apply, and must
+    # not be overwritten either: leave it as it is and say so.
+    sys.stderr.write("project settings are not a JSON object; left unchanged\n")
+    sys.stdout.write(sys.argv[1])
+    sys.exit(0)
+plugins = settings.get("enabledPlugins")
+if not isinstance(plugins, dict):
+    plugins = settings["enabledPlugins"] = {}
+for name in json.loads(sys.argv[2]):
+    plugins[name] = False
+json.dump(settings, sys.stdout, indent=2)
+sys.stdout.write("\n")
+' "$EXISTING" "$OFF"

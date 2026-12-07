@@ -1,0 +1,17 @@
+.DS_Store
+*.bak
+*.local
+
+# Compiled binaries (built by run_onchange_after_20-build-claude-status.sh.tmpl into ~/.local/bin)
+scripts/claude-status/claude-status
+scripts/claude-status/claude-status.exe
+.aider*
+.claude/settings.local.json
+
+# Agent-created git worktrees live inside the checkout.
+.claude/worktrees/
+worktrees/
+.worktrees/
+
+# Byte-compiled Python from running or linting scripts in place.
+__pycache__/

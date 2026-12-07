@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+command -v node &>/dev/null || { echo "node not found — skipping MCP"; exit 0; }
+mkdir -p "$HOME/.claude"
+MCP_FILE="$HOME/.claude/mcp.json"
+# Heredoc, not a quoted shell string: toJson output can contain single or
+# double quotes (e.g. an arg value with an apostrophe), which would
+# otherwise terminate a quoted assignment early. A heredoc with a quoted
+# delimiter takes the content verbatim, so no shell quoting rules apply.
+DESIRED=$(cat <<'CHEZMOI_MCP_JSON'
+{{ .mcp | toJson }}
+CHEZMOI_MCP_JSON
+)
+# Windows ships a python3 Store-stub that fails on exec; probe for a real one.
+PY=python3
+"$PY" -c "" >/dev/null 2>&1 || PY=python
+"$PY" -c "" >/dev/null 2>&1 || { echo "python not found — skipping MCP"; exit 0; }
+"$PY" - "$MCP_FILE" "$DESIRED" <<'PYEOF'
+import json, os, sys
+path, desired = sys.argv[1], json.loads(sys.argv[2])
+existing = {}
+if os.path.exists(path):
+    try:
+        with open(path) as f: existing = json.load(f)
+    except json.JSONDecodeError:
+        print(f"warning: {path} is malformed JSON — rewriting it", file=sys.stderr)
+servers = existing.setdefault("mcpServers", {})
+for name, cfg in desired.items():
+    servers.setdefault(name, cfg)
+with open(path, "w") as f:
+    json.dump(existing, f, indent=2)
+PYEOF
+echo "MCP servers ready (authenticate on first use)"

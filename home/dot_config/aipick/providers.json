@@ -1,0 +1,39 @@
+{
+  "providers": [
+    {
+      "name": "nvidia",
+      "api_base_url": "https://integrate.api.nvidia.com/v1/chat/completions",
+      "api_key": "$PLATFORMCTL_JDWLABS_NVIDIA_API_KEY",
+      "models": [
+        "nvidia/nemotron-3-ultra-550b-a55b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "poolside/laguna-xs-2.1"
+      ]
+    },
+    {
+      "name": "openrouter",
+      "api_base_url": "https://openrouter.ai/api/v1/chat/completions",
+      "api_key": "$OPENROUTER_API_KEY",
+      "models": [
+        "poolside/laguna-s-2.1:free",
+        "cohere/north-mini-code:free"
+      ]
+    },
+    {
+      "name": "gpu-stack",
+      "api_base_url": "http://192.168.1.50:8000/v1/chat/completions",
+      "api_key": "dummy",
+      "models": [
+        "local-chat"
+      ]
+    },
+    {
+      "name": "ollama",
+      "api_base_url": "http://127.0.0.1:11434/v1/chat/completions",
+      "api_key": "ollama",
+      "models": [
+        "gpt-oss:20b"
+      ]
+    }
+  ]
+}

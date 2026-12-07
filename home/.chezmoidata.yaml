@@ -1,0 +1,203 @@
+mcp: {}
+claudePlugins:
+  marketplaces:
+    - name: caveman
+      url: "https://github.com/JuliusBrussee/caveman"
+    - name: mattpocock
+      url: "https://github.com/mattpocock/skills"
+    - name: claude-plugins-official
+      url: "anthropics/claude-plugins-official"
+  install:
+    - caveman@caveman
+    - mattpocock-skills@mattpocock
+    - atlassian@claude-plugins-official
+    # playwright superseded its hand-rolled mcp.playwright shim above, same
+    # move as #44 did for Atlassian: the plugin self-registers the same
+    # @playwright/mcp server, so the manual npx entry is redundant now.
+    - playwright@claude-plugins-official
+    # These 12 accreted by hand on the primary machine over months; listing
+    # them is what makes a fresh box (or devbox) actually match instead of
+    # only getting caveman/mattpocock-skills/atlassian/playwright.
+    - claude-code-setup@claude-plugins-official
+    - commit-commands@claude-plugins-official
+    - context7@claude-plugins-official
+    - frontend-design@claude-plugins-official
+    - gopls-lsp@claude-plugins-official
+    - learning-output-style@claude-plugins-official
+    - pr-review-toolkit@claude-plugins-official
+    - ralph-loop@claude-plugins-official
+    - remember@claude-plugins-official
+    - security-guidance@claude-plugins-official
+    - session-report@claude-plugins-official
+    - superpowers@claude-plugins-official
+    - typescript-lsp@claude-plugins-official
+claudeSkillsDir: []
+# Individually-extracted upstream skills, installed via the vercel-labs skills
+# CLI. Kept separate from claudeSkillsDir because those repos are whole-repo
+# clones; these pull one skill folder out of a repo that is mostly something
+# else (no-mistakes and lavish-axi are CLI projects that happen to ship a skill).
+# Do not add mattpocock/skills here — it arrives via claudePlugins above (its
+# repo now ships a marketplace manifest), and declaring it twice loads every
+# skill in it twice.
+# no-mistakes is deliberately absent: `no-mistakes init` installs its own skill
+# at user level, so pulling it from here as well would install it twice.
+agentSkills:
+  - name: axi
+    source: kunchenguid/axi
+  - name: lavish
+    source: kunchenguid/lavish-axi
+# Skills this file used to install. The install script removes each one it
+# finds through the skills CLI, so the skill and its lock entry go together;
+# a name lands here only if an earlier agentSkills entry installed it.
+retiredAgentSkills:
+  # Pushes installing more skills, which the global rules restrict.
+  - find-skills
+# CLIs the skills above drive. lavish is absent because its skill shells out to
+# `npx -y lavish-axi`, so there is nothing to install.
+# `version` is the version this repo wants, in the vendor's own tag format —
+# bumping it here is both the upgrade and the trigger that re-runs the install
+# script. npm rows install exactly it; script rows are vendor curl-pipe
+# installers that take no version input, so there the declared value is what
+# the result is checked against afterwards rather than something that can be
+# handed to the installer (see docs/provisioning.md).
+# `allowScripts` marks an npm row whose postinstall fetches the native binary;
+# npm 12 skips dependency install scripts unless the install allow-lists them.
+agentClis:
+  - name: no-mistakes
+    kind: script
+    version: "v1.99.1"
+    # The vendor installer only fetches the latest stable release, and the
+    # commit.trailers key script 55 writes first shipped in a pre-release, so
+    # the tool's own updater takes the box the rest of the way.
+    selfUpdate: "update --beta --yes"
+    posixUrl: "https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh"
+    windowsUrl: "https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.ps1"
+  - name: gnhf
+    kind: npm
+    version: "0.1.53"
+    package: gnhf
+  # The four agent CLIs T3 Code can drive besides Claude Code, which arrives
+  # with its own installer. T3 resolves each by bare binary name on PATH, so
+  # the names below are the ones its provider drivers look for — `cursor-agent`
+  # rather than the `agent` alias the same installer also places.
+  - name: codex
+    kind: npm
+    version: "0.170.0"
+    package: "@openai/codex"
+  # OpenCode 2.x ships as @opencode/cli, which owns the same `opencode` binary
+  # name as the 1.x opencode-ai package, so npm refuses to install over it;
+  # `replaces` is removed first. T3 Code needs 2.0.18 or newer for full support.
+  - name: opencode
+    kind: npm
+    version: "2.3.2"
+    package: "@opencode/cli"
+    allowScripts: true
+    replaces: opencode-ai
+  - name: grok
+    kind: npm
+    version: "1.0.89"
+    package: "@xai-official/grok"
+    allowScripts: true
+  # Cursor's installer declares `#!/usr/bin/env bash` and uses a `[[ ]]`
+  # conditional, which the dash that `sh` resolves to on Debian parses but
+  # cannot run — so this row asks to be piped to bash rather than sh.
+  - name: cursor-agent
+    kind: script
+    version: "2026.10.22-27dcf5f"
+    shell: bash
+    posixUrl: "https://cursor.com/install"
+    windowsUrl: "https://cursor.com/install?win32=true"
+# T3 Code provider toggles. T3 ships these defaulted off and rewrites
+# ~/.t3/userdata/settings.json itself, so that file stays app-owned and script
+# 52 merges only these keys into it rather than chezmoi managing the whole
+# thing. `driver` is T3's own driver id — claudeAgent and codex are absent
+# because T3 enables those by default.
+# `binaryPath` is the name the driver resolves on PATH, omitted for a driver
+# whose binary T3 installs and resolves itself. `minVersion` holds a row
+# back until the T3 runtime that will actually run is new enough to decode it.
+t3Providers:
+  - driver: cursor
+    binaryPath: cursor-agent
+  - driver: grok
+    binaryPath: grok
+  - driver: opencode
+    binaryPath: opencode
+  # Antigravity gained a provider driver after 0.0.38, where the name meant
+  # only the "open in editor" target. It carries no binaryPath deliberately:
+  # T3 downloads and resolves the official ACP server itself, so naming a path
+  # here would pin something T3 manages. Sign-in is chosen in T3's settings.
+  - driver: antigravity
+    minVersion: "0.0.39"
+# Pipeline agent for no-mistakes, as an ordered fallback list. Its config file
+# is the tool's own, shipped full of documented defaults and extended by its
+# upgrades, so script 54 rewrites this one key in place rather than chezmoi
+# managing the file. opencode leads (2026-10-21, owner's call) so the
+# pipeline runs on free models and spares the Claude plan; claude, which
+# reviews best, then codex and grok back it up. The list exists because a
+# usage limit on one account was a stopped
+# pipeline, three runs in a row: claude's five-hour window, then the free-tier
+# codex quota behind it (weekly rolling reset per OpenAI, not monthly), then
+# grok's free Build quota. Failing over is worth having even when, as then,
+# every account behind the first is also free-tier.
+noMistakesAgent: "[opencode, claude, codex, grok]"
+# Trailers no-mistakes appends to the fix commits its pipeline makes, so they
+# carry the agent+model attribution every other AI-assisted commit here must.
+# Which agent made a fix depends on the fallback list above, so the email
+# cannot be any one vendor's; .invalid is reserved and never deliverable.
+# Script 55 writes these into the tool's config.
+noMistakesCommitTrailers:
+  - "Co-Authored-By: {{.Model}} via no-mistakes {{.Agent}} <noreply@no-mistakes.invalid>"
+  - "Assisted-by: no-mistakes/{{.Agent}}:{{.Model}}"
+# Repos `clone-repos` restores onto a fresh machine — code is not backed up, it
+# is re-cloned from GitHub on demand. `path` is relative to ~/projects and
+# follows the stream layout (<owner>/<repo>, see docs/streams.md), which is
+# what `stream key`, the jlabs/jdw/dota aliases and the T3 projects expect.
+# Dotablaze/dotablaze-tech is the exception: a user account outside the stream
+# map, filed under the DOTA stream folder it belongs to.
+# Not listed, by design: jdwillmsen/experiments-archive (private), which holds
+# retired repos as <repo>/<branch> branches plus git bundles under
+# bundles/2026-10 — clone it by hand when something old is needed.
+repos:
+  - slug: jdwillmsen/gaming-rig
+    path: jdwillmsen/gaming-rig
+    groups: [core, jdwillmsen]
+  - slug: jdwillmsen/dotfiles
+    path: jdwillmsen/dotfiles
+    groups: [core, jdwillmsen]
+  - slug: jdwillmsen/jdwillmsen
+    path: jdwillmsen/jdwillmsen
+    groups: [jdwillmsen]
+  - slug: jdwillmsen/countdown-app
+    path: jdwillmsen/countdown-app
+    groups: [jdwillmsen]
+  - slug: jdwlabs/.github
+    path: jdwlabs/.github
+    groups: [jdwlabs]
+  - slug: jdwlabs/.github-private
+    path: jdwlabs/.github-private
+    groups: [jdwlabs]
+  - slug: jdwlabs/apps
+    path: jdwlabs/apps
+    groups: [jdwlabs]
+  - slug: jdwlabs/deployments
+    path: jdwlabs/deployments
+    groups: [jdwlabs]
+  - slug: jdwlabs/infrastructure
+    path: jdwlabs/infrastructure
+    groups: [jdwlabs]
+  - slug: jdwlabs/platform
+    path: jdwlabs/platform
+    groups: [jdwlabs]
+  - slug: Dotablaze/dotablaze-tech
+    path: dotablaze-tech/dotablaze-tech
+    groups: [dotablaze]
+  - slug: dotablaze-tech/deployments
+    path: dotablaze-tech/deployments
+    groups: [dotablaze]
+  - slug: dotablaze-tech/platform
+    path: dotablaze-tech/platform
+    groups: [dotablaze]
+# What a bare `clone-repos` clones per machineRole; a role not listed gets
+# every repo. A gaming PC only needs its own setup repo and the dotfiles.
+repoDefaultGroups:
+  gaming: [core]

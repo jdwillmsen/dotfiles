@@ -1,0 +1,1540 @@
+#!/usr/bin/env python3
+"""agent-report — periodic engineering-metrics reports from the agent-metrics store.
+
+Turns the store's session rows, quota readings and ledger into a daily,
+weekly, biweekly, monthly, quarterly or yearly report with deltas, flags and,
+for longer windows, delivery metrics from GitHub and no-mistakes, and the
+model-evaluation section from agent-eval. Weekly and monthly reports add one
+capped model call for commentary.
+Agent-facing: stdout is TOON, diagnostics go to stderr.
+"""
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+
+VERSION = "1.0.0"
+
+if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in ("-v", "-V", "--version"):
+    print(VERSION)
+    sys.exit(0)
+
+_here = Path(__file__).resolve().parent
+# The deployed file is agent-metrics; in the source tree it carries chezmoi's prefix.
+am = SourceFileLoader("agent_metrics", str(next(p for p in (_here / "agent-metrics", _here / "executable_agent-metrics")
+                                                if p.exists()))).load_module()
+
+EXIT_FAIL, EXIT_USAGE, EXIT_DENIED = am.EXIT_FAIL, am.EXIT_USAGE, am.EXIT_DENIED
+emit, die, tilde = am.emit, am.die, am.tilde
+
+WINDOWS = ("daily", "weekly", "biweekly", "monthly", "quarterly", "yearly")
+USAGE_SHORT = "agent-report --window daily|weekly|biweekly|monthly|quarterly|yearly [--end YYYY-MM-DD] [--dry-run]"
+# Fortnights are counted from this fixed Monday, the grid agent-audit uses.
+FORTNIGHT_ANCHOR = dt.date(1970, 1, 5)
+SCHEMA = 1
+HOME_REPORTS = 8
+THRESHOLD_KEYS = ("spend_warn_multiple", "spend_critical_multiple", "session_warn_usd",
+                  "runaway_session_usd", "runaway_session_calls", "weekly_quota_warn_pct")
+
+
+def log(msg):
+    print(f"agent-report: {msg}", file=sys.stderr)
+
+
+# ── Windows ──────────────────────────────────────────────────────────────────
+
+def add_months(d, n):
+    m = d.year * 12 + d.month - 1 + n
+    return dt.date(m // 12, m % 12 + 1, 1)
+
+
+def compute_windows(window, end):
+    """((start, end), (prev_start, prev_end)) as dates, end exclusive. `end` is
+    the day the run is anchored to: the window is the last complete one
+    before it."""
+    one = dt.timedelta
+    if window in ("daily", "weekly", "biweekly"):
+        monday = end - one(days=end.weekday())
+        if window == "daily":
+            e, span = end, one(days=1)
+        elif window == "weekly":
+            e, span = monday, one(days=7)
+        else:
+            # Snapping back to a grid Monday, not ISO-week parity: a 53-week
+            # year puts two odd weeks back to back and parity would skip a
+            # fortnight.
+            e = monday - one(days=7 * (((monday - FORTNIGHT_ANCHOR).days // 7) % 2))
+            span = one(days=14)
+        return (e - span, e), (e - 2 * span, e - span)
+    months = {"monthly": 1, "quarterly": 3, "yearly": 12}[window]
+    first = dt.date(end.year, end.month, 1)
+    if window == "quarterly":
+        first = add_months(first, -((end.month - 1) % 3))
+    elif window == "yearly":
+        first = dt.date(end.year, 1, 1)
+    return (add_months(first, -months), first), (add_months(first, -2 * months), add_months(first, -months))
+
+
+# ── Config ───────────────────────────────────────────────────────────────────
+
+def load_thresholds():
+    cfg = am.load_config("thresholds.json")
+    path = tilde(am.CONFIG / "thresholds.json")
+    out = {}
+    for k in THRESHOLD_KEYS:
+        v = cfg.get(k)
+        if not am.is_amount(v) or v <= 0:
+            die(EXIT_USAGE, f"{path}: {k} must be a number above 0")
+        out[k] = v
+    if out["spend_warn_multiple"] > out["spend_critical_multiple"]:
+        die(EXIT_USAGE, f"{path}: spend_warn_multiple must not exceed spend_critical_multiple")
+    return out
+
+
+# ── Store data ───────────────────────────────────────────────────────────────
+
+POPULATIONS = ("interactive", "scripted")
+TOP_N = 10
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+FRICTION = ("tool_errors", "denials", "rate_limits", "api_errors", "compactions", "interrupts")
+OUTPUT = ("commits", "pushes", "prs_created")
+TIME = ("active_s", "idle_s", "wait_human_s")
+TOKEN_FIELDS = ("input", "cache_read", "cache_write_5m", "cache_write_1h")
+TOP_FIELDS = (("skills", "skills"), ("tools", "tools"), ("mcp", "mcp"), ("subagent_types", "subagent_types"))
+
+
+def bad(path, what):
+    die(EXIT_USAGE, f"{tilde(path)}: {what}", f"Fix or remove the line in {tilde(path)}")
+
+
+def check_row(r, path):
+    """A row that cannot be read as numbers stops the run: summing around it
+    would report a quiet day that was not quiet."""
+    sid = am.clean_id(r["session_id"])
+    if not STAMP.fullmatch(r["started_at"]):
+        bad(path, f"session {sid} has no usable started_at")
+    if r.get("population") not in POPULATIONS:
+        bad(path, f"session {sid} has no usable population")
+    for k in ("cost_usd", *FRICTION, *OUTPUT, *TIME):
+        if not am.is_amount(r.get(k)):
+            bad(path, f"session {sid} has no usable {k}")
+    for k in ("pipeline", "repo"):
+        if k not in r or (r[k] is not None and not isinstance(r[k], str)):
+            bad(path, f"session {sid} has no usable {k}")
+    models = r.get("models")
+    if not isinstance(models, dict):
+        bad(path, f"session {sid} has no usable models")
+    for part in ("main", "subagent"):
+        if not isinstance(models.get(part), dict):
+            bad(path, f"session {sid} has no usable models.{part}")
+        for name, m in models[part].items():
+            ok = isinstance(m, dict) and all(am.is_amount(m.get(k)) for k in ("calls", *TOKEN_FIELDS)) \
+                and (m.get("cost_usd") is None or am.is_amount(m["cost_usd"]))
+            if not ok:
+                bad(path, f"session {sid} has no usable usage for model {am.clean_id(name)}")
+    for k, _ in TOP_FIELDS:
+        d = r.get(k)
+        if not isinstance(d, dict) or not all(am.is_amount(v) for v in d.values()):
+            bad(path, f"session {sid} has no usable {k}")
+    links = r.get("pr_links")
+    if not isinstance(links, list) or not all(
+            isinstance(x, dict) and isinstance(x.get("repo"), str) and isinstance(x.get("number"), int) for x in links):
+        bad(path, f"session {sid} has no usable pr_links")
+    if not isinstance(r.get("unpriced_models"), list):
+        bad(path, f"session {sid} has no usable unpriced_models")
+
+
+def series(kind, lo, hi, key, check):
+    """Rows of a month-file series whose `key` stamp falls in [lo, hi). A line
+    that is not a usable row names its file, because a gap would read as a
+    quiet period."""
+    rows = []
+    for path in sorted((am.STORE / kind).glob("*.jsonl")):
+        if not lo[:7] <= path.stem <= hi[:7]:
+            continue
+        for n, line in enumerate(path.read_text().splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+                if not isinstance(r, dict):
+                    raise ValueError
+                stamp = r.get(key)
+                if not (isinstance(stamp, str) and STAMP.fullmatch(stamp)):
+                    raise ValueError
+                check(r)
+            except ValueError:
+                die(EXIT_USAGE, f"{tilde(path)} line {n} is not a usable {kind} entry",
+                    f"Fix or remove the line in {tilde(path)}")
+            if lo <= stamp < hi:
+                rows.append(r)
+    return rows
+
+
+def check_quota(r):
+    for k in ("five_hour_pct", "seven_day_pct"):
+        if r.get(k) is not None and not am.is_amount(r[k]):
+            raise ValueError
+
+
+def check_ledger(r):
+    if not am.is_amount(r.get("usd")):
+        raise ValueError
+
+
+def load_sessions(lo, hi):
+    rows = []
+    for path in sorted((am.STORE / "sessions").glob("*.jsonl")):
+        if not lo[:7] <= path.stem <= hi[:7]:
+            continue
+        for r in am.read_month(path).values():
+            if lo <= r["started_at"] < hi:
+                check_row(r, path)
+                rows.append(r)
+    return rows
+
+
+def stamp(d):
+    return f"{d.isoformat()}T00:00:00Z"
+
+
+# ── Metrics ──────────────────────────────────────────────────────────────────
+
+def top(rows, field):
+    counts = {}
+    for r in rows:
+        for name, n in r[field].items():
+            counts[am.clean_id(name)] = counts.get(am.clean_id(name), 0) + n
+    return [{"name": k, "count": v} for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_N]]
+
+
+def ratio(num, den, digits=4):
+    return round(num / den, digits) if den > 0 else None
+
+
+def summarize_population(rows):
+    cost = sum(r["cost_usd"] for r in rows)
+    by_pipeline, models, tokens = {}, {}, dict.fromkeys(TOKEN_FIELDS, 0)
+    for r in rows:
+        key = am.clean_id(r["pipeline"]) if r["pipeline"] else "none"
+        by_pipeline[key] = by_pipeline.get(key, 0) + r["cost_usd"]
+        for part in ("main", "subagent"):
+            for name, m in r["models"][part].items():
+                agg = models.setdefault(am.clean_id(name), {"main_calls": 0, "main_cost_usd": 0.0,
+                                                            "subagent_calls": 0, "subagent_cost_usd": 0.0})
+                agg[f"{part}_calls"] += m["calls"]
+                agg[f"{part}_cost_usd"] += m.get("cost_usd") or 0
+                for t in TOKEN_FIELDS:
+                    tokens[t] += m[t]
+    linked = [r for r in rows if r["pr_links"]]
+    distinct = {(x["repo"], x["number"]) for r in linked for x in r["pr_links"]}
+    covered = sum(r["cost_usd"] for r in linked)
+    write_total = tokens["cache_write_5m"] + tokens["cache_write_1h"]
+    ordered = sorted(models.items(), key=lambda kv: (-(kv[1]["main_cost_usd"] + kv[1]["subagent_cost_usd"]), kv[0]))
+    return {
+        "sessions": len(rows),
+        "cost_usd": round(cost, 4),
+        "cost_by_pipeline": {k: round(v, 4) for k, v in sorted(by_pipeline.items())},
+        "models": [{"model": k, **{f: round(v, 4) if isinstance(v, float) else v for f, v in agg.items()}}
+                   for k, agg in ordered],
+        "cache_read_share": ratio(tokens["cache_read"], tokens["cache_read"] + write_total + tokens["input"]),
+        "friction": {k: sum(r[k] for r in rows) for k in FRICTION},
+        "output": {**{k: sum(r[k] for r in rows) for k in OUTPUT}, "linked_prs": len(distinct)},
+        "linked_pr_cost": {"covered_cost_usd": round(covered, 4),
+                           "cost_per_linked_pr_usd": ratio(covered, len(distinct)),
+                           "share_of_spend": ratio(covered, cost)},
+        "time": {k: sum(r[k] for r in rows) for k in TIME},
+        "top": {name: top(rows, field) for name, field in TOP_FIELDS},
+    }
+
+
+def peak(readings, key):
+    vals = [r[key] for r in readings if r.get(key) is not None]
+    return max(vals) if vals else None
+
+
+def summarize_window(start, end):
+    lo, hi = stamp(start), stamp(end)
+    rows = load_sessions(lo, hi)
+    readings = series("quota", lo, hi, "hour", check_quota)
+    spend = series("ledger", lo, hi, "at", check_ledger)
+    return {
+        "populations": {p: summarize_population([r for r in rows if r["population"] == p]) for p in POPULATIONS},
+        "unpriced_models": sorted({am.clean_id(m) for r in rows for m in r["unpriced_models"]}),
+        "quota": {"peak_five_hour_pct": peak(readings, "five_hour_pct"),
+                  "peak_seven_day_pct": peak(readings, "seven_day_pct"), "readings": len(readings)},
+        "ledger": {"usd": round(sum(r["usd"] for r in spend), 4), "entries": len(spend)},
+    }
+
+
+LABEL = re.compile(r"\d{4}-\d\d-\d\d")
+STORED_ID = re.compile(r"[A-Za-z0-9:_.@/-]{1,100}")
+STORED_METRIC = re.compile(r"[a-z_]{1,40}")
+BUDGET_STATES = ("ok", "critical-only", "stopped", "quota-hold", "no-baseline")
+
+
+def load_stored(path):
+    """A stored report read back for the trend, the thresholds review or the
+    home view. Every value used is checked here: a damaged file would
+    otherwise carry free text into the next report."""
+    j = load_json_file(path)
+    label, window = j.get("label_date"), j.get("window")
+    try:
+        ok = isinstance(label, str) and LABEL.fullmatch(label) and window in WINDOWS \
+            and path.name == f"{label}-{window}.json" and dt.date.fromisoformat(label)
+        pops = j["current"]["populations"]
+        for p in POPULATIONS:
+            if not (am.is_amount(pops[p]["sessions"]) and am.is_amount(pops[p]["cost_usd"])):
+                ok = False
+        flags = j.get("flags")
+        if not isinstance(flags, list):
+            ok = False
+        for f in flags or []:
+            if not (isinstance(f, dict) and isinstance(f.get("id"), str) and STORED_ID.fullmatch(f["id"])
+                    and f.get("severity") in SEVERITY_ORDER and isinstance(f.get("metric"), str)
+                    and STORED_METRIC.fullmatch(f["metric"])):
+                ok = False
+        state = (j["current"].get("budget") or {}).get("state")
+        if state is not None and state not in BUDGET_STATES:
+            ok = False
+    except (KeyError, TypeError, ValueError, AttributeError):
+        ok = False
+    if not ok:
+        die(EXIT_USAGE, f"{tilde(path)} is not a usable stored report", "Fix or remove the stored report")
+    return j
+
+
+def trend(window, label):
+    """Up to six earlier reports of this window, oldest first."""
+    rows = []
+    for path in sorted((am.STORE / "reports").glob(f"*-{window}.json")):
+        j = load_stored(path)
+        if j["label_date"] >= label:
+            continue
+        pops = j["current"]["populations"]
+        rows.append({"label_date": j["label_date"],
+                     **{p: {"sessions": pops[p]["sessions"], "cost_usd": pops[p]["cost_usd"]} for p in POPULATIONS}})
+    return sorted(rows, key=lambda r: r["label_date"])[-6:]
+
+
+# ── Flags ────────────────────────────────────────────────────────────────────
+
+TREND_DAYS = 7
+SEVERITY_ORDER = {"critical": 0, "warn": 1}
+
+
+def flag(fid, severity, metric, message, value, baseline):
+    return {"id": fid, "severity": severity, "metric": metric, "message": message,
+            "value": value, "baseline": baseline}
+
+
+def daily_flags(rows, trailing_usd, peak_weekly, label, th):
+    """Flags for one day. Messages are built from numbers and store
+    identifiers only, so a flag can be shown anywhere without leaking text."""
+    out = []
+    spend = sum(r["cost_usd"] for r in rows)
+    avg = trailing_usd / TREND_DAYS
+    # With no spend in the trailing week there is no multiple to take.
+    if avg > 0:
+        x = spend / avg
+        level = "critical" if x > th["spend_critical_multiple"] else "warn" if x > th["spend_warn_multiple"] else None
+        if level:
+            out.append(flag("day-spend", level, "day_spend_usd",
+                            f"day spend ${spend:.2f} is {x:.1f}x the trailing {TREND_DAYS}-day daily average of ${avg:.2f}",
+                            round(spend, 4), round(avg, 4)))
+    for r in rows:
+        sid = am.clean_id(r["session_id"])
+        who = f"session {sid} ({am.clean_id(r['repo']) if r['repo'] else 'no repo'}, " \
+              f"{am.clean_id(r['pipeline']) if r['pipeline'] else 'no pipeline'})"
+        cost = r["cost_usd"]
+        if cost > th["runaway_session_usd"]:
+            out.append(flag(f"runaway-cost:{sid}", "critical", "session_cost_usd",
+                            f"{who} cost ${cost:.2f}, above ${th['runaway_session_usd']:g}", round(cost, 4),
+                            th["runaway_session_usd"]))
+        elif cost > th["session_warn_usd"]:
+            out.append(flag(f"session-cost:{sid}", "warn", "session_cost_usd",
+                            f"{who} cost ${cost:.2f}, above ${th['session_warn_usd']:g}", round(cost, 4),
+                            th["session_warn_usd"]))
+        calls = sum(m["calls"] for part in r["models"].values() for m in part.values())
+        if calls > th["runaway_session_calls"]:
+            out.append(flag(f"runaway-calls:{sid}", "critical", "session_api_calls",
+                            f"{who} made {calls:g} API calls, above {th['runaway_session_calls']:g}", calls,
+                            th["runaway_session_calls"]))
+    if peak_weekly is not None and peak_weekly >= th["weekly_quota_warn_pct"]:
+        out.append(flag("weekly-quota", "warn", "weekly_quota_pct",
+                        f"peak weekly plan quota {peak_weekly:g}% on {label}, at or above {th['weekly_quota_warn_pct']:g}%",
+                        peak_weekly, th["weekly_quota_warn_pct"]))
+    return sorted(out, key=lambda f: (SEVERITY_ORDER[f["severity"]], f["id"]))
+
+
+def write_flags_file(report):
+    """Other tools read this file, so it holds the newest daily run only and
+    is removed when that run found nothing."""
+    path = am.STATE / "flags.json"
+    if report["flags"]:
+        write_text(path, json.dumps({"date": report["label_date"], "window": "daily", "flags": report["flags"]}, indent=1) + "\n")
+    else:
+        path.unlink(missing_ok=True)
+
+
+# ── Config inventory ─────────────────────────────────────────────────────────
+
+AUDIT_WINDOWS = ("weekly", "biweekly", "monthly", "quarterly")
+
+
+def audit_dir():
+    return Path(os.environ.get("AGENT_REPORT_AUDIT_DIR")
+                or Path(os.environ.get("XDG_DATA_HOME", am.HOME / ".local/share")) / "agent-audit/reports")
+
+
+PATH_MAX = 200
+AUDIT_NUMBERS = ("fires", "bytes", "bytes_per_fire", "bytes_per_session", "lines", "hook_bytes")
+
+
+def scrub_str(v):
+    if v == "":
+        return v
+    if v.startswith("unattributed"):
+        return "unattributed"
+    if not v.startswith("~/"):
+        return am.clean_id(v)
+    body = v[2:]
+    # A path keeps its shape, so it gets the identifier tests on the whole
+    # string, not on a truncated head, plus its own length cap.
+    if len(body) > PATH_MAX or am.ID_UNSAFE.search(body):
+        return "_invalid"
+    if am.ID_CREDENTIAL.search(body):
+        return "_redacted"
+    return v
+
+
+def scrub(v):
+    """The audit's sections carry hook names that can be a fragment of
+    injected text; only identifier-shaped strings and short `~/` paths pass
+    into a report."""
+    if isinstance(v, dict):
+        return {scrub(k): scrub(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [scrub(x) for x in v]
+    return scrub_str(v) if isinstance(v, str) else v
+
+
+def check_audit(path, node):
+    """Numbers must be numbers before anything renders or spends."""
+    if isinstance(node, dict):
+        for k, x in node.items():
+            if k in AUDIT_NUMBERS and x is not None and not am.is_amount(x):
+                die(EXIT_USAGE, f"{tilde(path)}: {k} must be a number")
+            check_audit(path, x)
+    elif isinstance(node, list):
+        for x in node:
+            check_audit(path, x)
+
+
+def embed_audit(window, label):
+    if window not in AUDIT_WINDOWS:
+        return None
+    path = audit_dir() / f"{label}-{window}.json"
+    if not path.exists():
+        return None
+    j = load_json_file(path)
+    cur = j.get("current")
+    hooks = cur.get("hooks") if isinstance(cur, dict) else None
+    dc, ins = j.get("disable_candidates"), j.get("instructions")
+    shaped = isinstance(hooks, list) and isinstance(dc, dict) and isinstance(ins, dict) \
+        and all(isinstance(h, dict) for h in hooks) \
+        and all(isinstance(x, dict) for x in (dc.get("plugins") or [])) \
+        and all(isinstance(x, dict) for x in (ins.get("files") or []))
+    if not shaped:
+        die(EXIT_USAGE, f"{tilde(path)} lacks the hooks, disable_candidates or instructions sections")
+    for part in (hooks, dc, ins):
+        check_audit(path, part)
+    return {"source": path.name, "hooks": scrub(hooks), "disable_candidates": scrub(dc), "instructions": scrub(ins)}
+
+
+# ── Thresholds review ────────────────────────────────────────────────────────
+
+# Each threshold maps to the flag metric it raises, and the severity that
+# separates its own level from a neighbour's on the same metric.
+FLAG_OF = {"spend_warn_multiple": ("day_spend_usd", None), "spend_critical_multiple": ("day_spend_usd", "critical"),
+           "session_warn_usd": ("session_cost_usd", None), "runaway_session_usd": ("session_cost_usd", "critical"),
+           "runaway_session_calls": ("session_api_calls", None), "weekly_quota_warn_pct": ("weekly_quota_pct", None)}
+BUDGET_STATES_OF = {"plan_pct": ("critical-only", "stopped"), "hard_pct": ("stopped",),
+                    "weekly_quota_cutoff_pct": ("quota-hold",)}
+
+
+def thresholds_review(start, end, th):
+    """How often each threshold fired in the month, counted from the stored
+    daily reports. With no daily report the count is unknown, never zero."""
+    daily = []
+    for path in sorted((am.STORE / "reports").glob("*-daily.json")):
+        j = load_stored(path)
+        label = j["label_date"]
+        if start.isoformat() <= label < end.isoformat():
+            daily.append(j)
+    known = bool(daily)
+    rows = []
+    for key, value in th.items():
+        metric, severity = FLAG_OF[key]
+        n = sum(1 for j in daily for f in j["flags"] if f.get("metric") == metric and severity in (None, f.get("severity")))
+        rows.append({"source": "thresholds.json", "key": key, "value": value, "fired": n if known else None})
+    for key, value in am.budget_config().items():
+        states = [((j.get("current") or {}).get("budget") or {}).get("state") for j in daily]
+        seen = [x for x in states if x]
+        rows.append({"source": "budget.json", "key": key, "value": value,
+                     "fired": sum(1 for x in seen if x in BUDGET_STATES_OF[key]) if seen else None})
+    return {"daily_reports": len(daily), "thresholds": rows}
+
+
+# ── Delivery ─────────────────────────────────────────────────────────────────
+
+# (requests, seconds) per window. The ceilings follow the volume a window
+# holds, at the 30-a-minute search limit, with the previous window's
+# follow-ups included; a run that needs more reports the section errored.
+CAPS = {"weekly": (120, 360), "biweekly": (160, 480), "monthly": (300, 800),
+        "quarterly": (600, 1500), "yearly": (1200, 2700)}
+GH_CALL_TIMEOUT_S = 60
+GH_SEARCH_CAP = 1000
+DEFAULT_AUTHORS = ("jdwlabs-agent-bot",)
+FOLLOWUP_DAYS = (7, 14)
+FOLLOWUP_OVERLAP = 0.5
+FOLLOWUP_REF = re.compile(r"(fix/|revert)", re.I)
+FOLLOWUP_TITLE = re.compile(r"revert", re.I)
+NOISE_FILE = re.compile(r"(\.lock|\.lockb|\.md|\.mdx|\.markdown|package-lock\.json|npm-shrinkwrap\.json|go\.sum)$", re.I)
+RED = ("FAILURE", "ERROR")
+LOGIN = re.compile(r"(app/)?[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+
+COUNT_QUERY = """query($q: String!, $first: Int!) {
+  search(query: $q, type: ISSUE, first: $first) { issueCount }
+}"""
+
+PR_QUERY = """query($q: String!, $first: Int!, $after: String) {
+  search(query: $q, type: ISSUE, first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number createdAt mergedAt additions deletions changedFiles
+      repository { nameWithOwner }
+      files(first: 100) { nodes { path } }
+      allCommits: commits(first: 100) { totalCount nodes { commit { statusCheckRollup { state } } } }
+      head: commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    } }
+  }
+}"""
+
+PR_LITE_QUERY = """query($q: String!, $first: Int!, $after: String) {
+  search(query: $q, type: ISSUE, first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number mergedAt changedFiles
+      repository { nameWithOwner }
+      files(first: 100) { nodes { path } }
+    } }
+  }
+}"""
+
+FOLLOWUP_QUERY = """query($q: String!, $first: Int!, $after: String) {
+  search(query: $q, type: ISSUE, first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number mergedAt headRefName title changedFiles
+      files(first: 100) { nodes { path } }
+    } }
+  }
+}"""
+
+
+class DeliveryError(RuntimeError):
+    """A failure with one of a fixed set of codes. The detail goes to stderr
+    only: GitHub's own messages are free text and must not reach a report."""
+
+    def __init__(self, code, detail=""):
+        super().__init__(code)
+        self.code = code
+        if detail:
+            log(f"github {code}: {am.ID_CREDENTIAL.sub('_redacted', detail)[:200]}")
+
+
+def classify(stderr):
+    if re.search(r"rate limit|secondary|HTTP 429", stderr, re.I):
+        return "rate_limited"
+    if re.search(r"HTTP 40[13]|bad credentials|authentication|gh auth login", stderr, re.I):
+        return "auth"
+    return "http_error"
+
+
+class Gh:
+    """Every GitHub call of a run, counted and paced against the caps."""
+
+    def __init__(self, window):
+        requests, seconds = CAPS[window]
+        self.max_requests = int(os.environ.get("AGENT_REPORT_GH_MAX_REQUESTS", requests))
+        self.max_seconds = float(os.environ.get("AGENT_REPORT_GH_MAX_SECONDS", seconds))
+        # GitHub allows 30 search requests a minute; the gap keeps a run under it.
+        self.gap = float(os.environ.get("AGENT_REPORT_GH_GAP", "2.1"))
+        override = os.environ.get("AGENT_REPORT_GH_PAGE")
+        self.page_prs, self.page_followup = int(override or 20), int(override or 50)
+        self.requests = 0
+        self.started = time.monotonic()
+        self.next_at = 0.0
+
+    def call(self, args):
+        if not shutil.which("gh"):
+            raise DeliveryError("not_installed")
+        if self.requests >= self.max_requests:
+            raise DeliveryError("request_cap")
+        left = self.max_seconds - (time.monotonic() - self.started)
+        if left <= 0:
+            raise DeliveryError("time_cap")
+        gap = self.next_at - time.monotonic()
+        if gap > 0:
+            time.sleep(min(gap, left))
+        env = {k: v for k, v in os.environ.items()
+               if k in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN") or not am.CRED_ENV.search(k)}
+        env.update(GH_PROMPT_DISABLED="1", NO_COLOR="1")
+        self.requests += 1
+        try:
+            r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env,
+                               timeout=max(1, min(GH_CALL_TIMEOUT_S, left)))
+        except subprocess.TimeoutExpired:
+            raise DeliveryError("timeout")
+        self.next_at = time.monotonic() + self.gap
+        if r.returncode != 0:
+            raise DeliveryError(classify(r.stderr), (r.stderr.strip().splitlines() or [""])[0])
+        return r.stdout
+
+    def graphql(self, query, q, first, after=""):
+        args = ["api", "graphql", "-f", f"query={query}", "-f", f"q={q}", "-F", f"first={first}"]
+        if after:
+            args += ["-f", f"after={after}"]
+        try:
+            data = json.loads(self.call(args))
+        except ValueError:
+            raise DeliveryError("bad_output")
+        if not isinstance(data, dict):
+            raise DeliveryError("bad_output")
+        if data.get("errors"):
+            raise DeliveryError("graphql_error", str(data["errors"])[:200])
+        try:
+            return data["data"]["search"]
+        except (KeyError, TypeError):
+            raise DeliveryError("bad_output")
+
+    def count(self, q):
+        """The number of results, asked for before any are fetched."""
+        try:
+            n = self.graphql(COUNT_QUERY, q, 1)["issueCount"]
+        except (KeyError, TypeError):
+            raise DeliveryError("bad_output")
+        if not am.is_amount(n):
+            raise DeliveryError("bad_output")
+        return int(n)
+
+    def pages(self, query, q, size):
+        nodes, after = [], ""
+        while True:
+            res = self.graphql(query, q, size, after)
+            try:
+                nodes += [n for n in res["nodes"] if isinstance(n, dict) and n]
+                more, after = bool(res["pageInfo"]["hasNextPage"]), res["pageInfo"]["endCursor"] or ""
+            except (KeyError, TypeError):
+                raise DeliveryError("bad_output")
+            if not more or not isinstance(after, str) or len(nodes) >= GH_SEARCH_CAP:
+                return nodes[:GH_SEARCH_CAP]
+
+
+def stream_owners():
+    """Owners to measure, from the stream map. A partial list would be
+    reported as if it covered every stream, so a bad map fails the section."""
+    path = am.HOME / ".config/streams.json"
+    try:
+        streams = json.loads(path.read_text())["streams"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise DeliveryError("bad_config", f"stream map unreadable: {type(e).__name__}")
+    if not isinstance(streams, dict) or not streams or not all(re.fullmatch(r"[A-Za-z0-9-]+", o) for o in streams):
+        raise DeliveryError("bad_config", "stream map has no usable owners")
+    return list(streams)
+
+
+def github_authors(gh):
+    """Logins whose PRs count: `github_authors` from config.json, else the
+    authenticated user and the PR bot."""
+    configured = am.load_config("config.json").get("github_authors")
+    if configured is not None:
+        if not (isinstance(configured, list) and configured and all(isinstance(a, str) and LOGIN.fullmatch(a) for a in configured)):
+            raise DeliveryError("bad_config", "github_authors is not a list of logins")
+        return configured
+    login = gh.call(["api", "user", "--jq", ".login"]).strip()
+    if not LOGIN.fullmatch(login):
+        raise DeliveryError("bad_output")
+    return [login, *[a for a in DEFAULT_AUTHORS if a != login]]
+
+
+def merged_in_range(gh, query, size, base, start, end):
+    """PRs matching `base` merged in [start, end). The count comes first; a
+    range over the 1000-result search cap is halved until every piece fits,
+    and only then fetched. Returns (nodes, truncated); truncated means one day
+    alone exceeds the cap."""
+    q = f"{base} merged:{start.isoformat()}..{(end - dt.timedelta(days=1)).isoformat()}"
+    count = gh.count(q)
+    if count == 0:
+        return [], False
+    days = (end - start).days
+    if count > GH_SEARCH_CAP and days > 1:
+        mid = start + dt.timedelta(days=days // 2)
+        a, ta = merged_in_range(gh, query, size, base, start, mid)
+        b, tb = merged_in_range(gh, query, size, base, mid, end)
+        return a + b, ta or tb
+    return gh.pages(query, q, size), count > GH_SEARCH_CAP
+
+
+def ts(s):
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def percentile(xs, q):
+    xs = sorted(xs)
+    return xs[max(0, math.ceil(q * len(xs)) - 1)]
+
+
+def median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+def pr_files(node):
+    return {n["path"] for n in node["files"]["nodes"] if not NOISE_FILE.search(n["path"])}
+
+
+def followups(gh, prs, now_ts):
+    """Share of merged PRs followed by a fix or revert PR in the same repo that
+    touched at least half of their files, within 7 and 14 days. Only PRs old
+    enough to have been watched that long count."""
+    by_repo = {}
+    for p in prs:
+        by_repo.setdefault(p["repository"]["nameWithOwner"], []).append(p)
+    out = {f"d{n}": {"eligible": 0, "followed_up": 0} for n in FOLLOWUP_DAYS}
+    for repo, group in sorted(by_repo.items()):
+        watch = [p for p in group if pr_files(p) and now_ts - ts(p["mergedAt"]) >= dt.timedelta(days=FOLLOWUP_DAYS[0])]
+        if not watch:
+            continue
+        lo = min(ts(p["mergedAt"]) for p in watch).date()
+        hi = min(max(ts(p["mergedAt"]) for p in watch) + dt.timedelta(days=FOLLOWUP_DAYS[-1]), now_ts).date()
+        later, _ = merged_in_range(gh, FOLLOWUP_QUERY, gh.page_followup, f"repo:{repo} is:pr is:merged",
+                                   lo, hi + dt.timedelta(days=1))
+        fixes = [c for c in later if c.get("mergedAt") and (FOLLOWUP_REF.match(c.get("headRefName") or "")
+                                                          or FOLLOWUP_TITLE.match(c.get("title") or ""))]
+        for p in watch:
+            mine, merged = pr_files(p), ts(p["mergedAt"])
+            for n in FOLLOWUP_DAYS:
+                if now_ts - merged < dt.timedelta(days=n):
+                    continue
+                key = out[f"d{n}"]
+                key["eligible"] += 1
+                if any(c["number"] != p["number"] and merged < ts(c["mergedAt"]) <= merged + dt.timedelta(days=n)
+                       and len(mine & pr_files(c)) / len(mine) >= FOLLOWUP_OVERLAP for c in fixes):
+                    key["followed_up"] += 1
+    for v in out.values():
+        v["rate"] = ratio(v["followed_up"], v["eligible"])
+    return out
+
+
+def section(fn):
+    """Run one delivery section; any failure becomes an errored section with a
+    fixed reason code, never a zero."""
+    try:
+        return fn()
+    except DeliveryError as e:
+        return {"errored": True, "reason": e.code}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return {"errored": True, "reason": "bad_output"}
+
+
+def github_delivery(window, cs, ce, ps, pe):
+    gh = Gh(window)
+    state = {}
+
+    def merged():
+        owners = stream_owners()
+        authors = github_authors(gh)
+        # Repeated qualifiers are OR'd by the search; a parenthesised OR returns nothing here.
+        who = " ".join(f"author:{a}" for a in authors)
+        state["base"] = f"is:pr is:merged {who} " + " ".join(f"user:{o}" for o in owners)
+        prs, truncated = merged_in_range(gh, PR_QUERY, gh.page_prs, state["base"], cs, ce)
+        state["prs"] = prs
+        hours = [(ts(p["mergedAt"]) - ts(p["createdAt"])).total_seconds() / 3600 for p in prs]
+        lines = [p["additions"] + p["deletions"] for p in prs]
+        failed = [any(((c["commit"].get("statusCheckRollup") or {}).get("state") in RED) for c in p["allCommits"]["nodes"]) for p in prs]
+        red = [any(((c["commit"].get("statusCheckRollup") or {}).get("state") in RED) for c in p["head"]["nodes"]) for p in prs]
+        return {"available": True, "owners": owners, "authors": authors, "truncated": truncated, "merged": len(prs),
+                "open_to_merge_hours": {"median": round(median(hours), 2) if hours else None,
+                                        "p90": round(percentile(hours, 0.9), 2) if hours else None},
+                "lines_changed_median": round(median(lines), 1) if lines else None,
+                "failed_check_share": ratio(sum(failed), len(prs)), "red_head_share": ratio(sum(red), len(prs)),
+                "commits_truncated": sum(1 for p in prs if p["allCommits"]["totalCount"] > len(p["allCommits"]["nodes"])),
+                "files_truncated": sum(1 for p in prs if p["changedFiles"] > len(p["files"]["nodes"]))}
+
+    out = section(merged)
+    if out.get("errored"):
+        return out
+    out["followup"] = section(lambda: followups(gh, state["prs"], am.now()))
+    # The previous window's 7-day figure is settled, unlike this window's.
+    out["followup_previous"] = section(lambda: followups(
+        gh, merged_in_range(gh, PR_LITE_QUERY, gh.page_prs, state["base"], ps, pe)[0], am.now()))
+    return out
+
+
+def no_mistakes_delivery(start, end):
+    path = Path(os.environ.get("AGENT_REPORT_NM_DB") or am.HOME / ".no-mistakes/state.sqlite")
+    if not path.is_file():
+        return {"errored": True, "reason": "not_found"}
+    lo = int(dt.datetime.combine(start, dt.time(), dt.timezone.utc).timestamp())
+    hi = int(dt.datetime.combine(end, dt.time(), dt.timezone.utc).timestamp())
+    try:
+        conn = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                "select r.status, (select count(*) from step_rounds sr join step_results s on s.id = sr.step_result_id "
+                "where s.run_id = r.id and sr.trigger_type = 'auto_fix') from runs r "
+                "where r.created_at >= ? and r.created_at < ?", (lo, hi)).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        log(f"no-mistakes database: {type(e).__name__}")
+        return {"errored": True, "reason": "unreadable"}
+    terminal = [r for r in rows if r[0] in ("completed", "failed", "cancelled")]
+    first_pass = sum(1 for status, fixes in terminal if status == "completed" and fixes == 0)
+    count = lambda s: sum(1 for r in rows if r[0] == s)
+    # Runs still going cannot have passed first time yet, so they stay out of the rate.
+    return {"available": True, "runs": len(terminal), "completed": count("completed"), "failed": count("failed"),
+            "cancelled": count("cancelled"), "in_progress": len(rows) - len(terminal), "first_pass_runs": first_pass,
+            "first_pass_rate": ratio(first_pass, len(terminal))}
+
+
+def delivery(opts, w):
+    (cs, ce), (ps, pe) = w
+    if opts.window == "daily":
+        return {"skipped": "daily window"}
+    github = {"skipped": "--no-github"} if opts.no_github else github_delivery(opts.window, cs, ce, ps, pe)
+    return {"github": github, "no_mistakes": no_mistakes_delivery(cs, ce)}
+
+
+# ── Models ───────────────────────────────────────────────────────────────────
+
+# The windows agent-eval can report; the other two are skipped rather than
+# approximated with the nearest one, which would cover different days.
+EVAL_WINDOWS = ("daily", "weekly", "biweekly", "monthly")
+EVAL_TIMEOUT_S = int(os.environ.get("AGENT_REPORT_EVAL_TIMEOUT", "60"))
+PROSE = re.compile(r"[\x20-\x7e]{1,300}")
+PROSE_KEYS = ("verdict", "advise", "observations")
+
+
+def eval_bin():
+    return os.environ.get("AGENT_REPORT_EVAL") or shutil.which("agent-eval") or str(am.HOME / ".local/bin/agent-eval")
+
+
+def amounts(d):
+    return isinstance(d, dict) and all(am.is_amount(v) for v in d.values())
+
+
+def check_models_block(b):
+    """The parts of one window's block that render reads. Numbers must be
+    numbers before they are shown, or a damaged reply would read as a quiet
+    window."""
+    d, o = b["dispatches"], b["outcomes"]
+    ok = am.is_amount(d["total"]) and amounts(d["by_lane"]) and amounts(d["by_class"]) \
+        and am.is_amount(o["total"]) and isinstance(o["by_lane"], dict) \
+        and all(isinstance(v, dict) and am.is_amount(v["attempts"]) and am.is_amount(v["completed"])
+                and all(v.get(k) is None or am.is_amount(v[k]) for k in ("completion", "quality", "quality_lb", "judged"))
+                for v in o["by_lane"].values())
+    pace = b["pace"]
+    ok = ok and (pace is None or (isinstance(pace, dict) and all(
+        pace.get(k) is None or am.is_amount(pace[k])
+        for k in ("assignments", "used_last", "line_last", "multiplier_mean", "multiplier_min", "multiplier_max"))))
+    ok = ok and isinstance(b["cooldowns"], list) and all(
+        isinstance(c, dict) and isinstance(c["lane"], str) and isinstance(c["at"], str) for c in b["cooldowns"])
+    ok = ok and isinstance(b["verdicts"], list) and all(
+        isinstance(v, dict) and isinstance(v["lane"], str) and isinstance(v["class"], str) and isinstance(v["verdict"], str)
+        and (v.get("quality_lb") is None or am.is_amount(v["quality_lb"])) and (v.get("n") is None or am.is_amount(v["n"]))
+        for v in b["verdicts"])
+    if not ok:
+        raise DeliveryError("bad_output")
+
+
+def check_models(j, window, cs, ce):
+    if not (isinstance(j, dict) and j.get("window") == window and j.get("start") == cs.isoformat()
+            and j.get("end") == ce.isoformat() and isinstance(j.get("empty"), bool)
+            and isinstance(j.get("previous"), dict) and isinstance(j.get("observations"), list)
+            and all(isinstance(x, str) for x in j["observations"])
+            and (j.get("skipped_lines") is None or am.is_amount(j["skipped_lines"]))):
+        raise DeliveryError("bad_output")
+    check_models_block(j)
+    check_models_block(j["previous"])
+
+
+def scrub_models(v, prose=False):
+    """agent-eval's strings are lane and class identifiers plus a few fixed
+    phrases; anything else is replaced whole, as the audit's strings are."""
+    if isinstance(v, dict):
+        return {am.clean_id(k): scrub_models(x, k in PROSE_KEYS) for k, x in v.items()}
+    if isinstance(v, list):
+        return [scrub_models(x, prose) for x in v]
+    if isinstance(v, str):
+        if prose:
+            return v if PROSE.fullmatch(v) and not am.ID_CREDENTIAL.search(v) else "_invalid"
+        return am.clean_id(v)
+    return v
+
+
+def call_eval(window, cs, ce):
+    cmd = [eval_bin(), "report", "--window", window, "--end", ce.isoformat(), "--format", "json"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=EVAL_TIMEOUT_S, env=am.child_env())
+    except subprocess.TimeoutExpired:
+        raise DeliveryError("timeout")
+    except OSError as e:
+        raise DeliveryError("not_installed", e.strerror or type(e).__name__)
+    if r.returncode != 0:
+        raise DeliveryError("eval_exit", (r.stderr.strip().splitlines() or [""])[0])
+    try:
+        j = json.loads(r.stdout)
+    except ValueError:
+        raise DeliveryError("bad_output")
+    check_models(j, window, cs, ce)
+    return scrub_models(j)
+
+
+def models(opts, w):
+    (cs, ce), _ = w
+    if opts.window not in EVAL_WINDOWS:
+        return {"skipped": f"agent-eval has no {opts.window} window"}
+    # Anchoring on the window's own end date reproduces the same window.
+    return section(lambda: call_eval(opts.window, cs, ce))
+
+
+# ── Insights (one capped model call) ─────────────────────────────────────────
+
+INSIGHTS_WINDOWS = ("weekly", "monthly")
+INSIGHTS_MODEL = "sonnet"
+INSIGHTS_BUDGET_USD = "0.50"
+INSIGHTS_NEED_USD = 0.5
+INSIGHTS_WORDS = 250
+INSIGHTS_TIMEOUT_S = int(os.environ.get("AGENT_REPORT_INSIGHTS_TIMEOUT", "240"))
+LIST_CAP = 40
+
+INSIGHTS_PROMPT = """You review one developer's AI coding-agent usage. Below is a metrics JSON for the
+current window and the previous equal window, plus earlier history and, when
+present, delivery metrics and the config inventory. Write at most {words} words
+of markdown with three short bullet groups: **Trends**, **Anomalies**,
+**Suggested changes**. Be concrete: name the model, pipeline, skill, hook or
+flag, and quantify with the numbers given. Scripted and interactive sessions
+are separate populations: never blend them. Dollar figures are list-price
+estimates, not bills. Never report "hours saved" or any other self-estimated
+time saving; state only what the numbers measure. A delivery section marked
+errored is unknown, not zero. No preamble, no closing line.
+
+METRICS:
+"""
+
+
+def capped(v):
+    if isinstance(v, dict):
+        return {k: capped(x) for k, x in v.items()}
+    if isinstance(v, list):
+        out = [capped(x) for x in v[:LIST_CAP]]
+        return out + [f"... {len(v) - LIST_CAP} more"] if len(v) > LIST_CAP else out
+    return v
+
+
+def insights_input(report):
+    return json.dumps(capped({k: v for k, v in report.items() if k != "insights"}), separators=(",", ":"))
+
+
+def ledger_entry(run, at, usd):
+    return json.dumps({"at": at, "run": am.clean_id(run), "usd": usd, "critical": False},
+                      sort_keys=True, separators=(",", ":"))
+
+
+def reserve_spend(run):
+    """Book the cap before the call, in the format `agent-metrics budget
+    record` writes. A timeout, a reply with no cost or a kill then still leaves
+    the spend on the books; settle_spend replaces it with the real figure."""
+    with am.Lock():
+        am.ledger_spent()
+        at = am.iso(am.now().timestamp())
+        path = am.month_file("ledger", at)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = ledger_entry(run, at, INSIGHTS_NEED_USD)
+        with open(path, "a") as fh:
+            fh.write(line + "\n")
+    return path, line, run, at
+
+
+def settle_spend(reservation, usd):
+    path, line, run, at = reservation
+    new = ledger_entry(run, at, usd)
+    with am.Lock():
+        text = path.read_text()
+        i = text.rfind(line + "\n")
+        # Rewriting races an append by `budget record`; the window is the two
+        # calls below, and losing that one line only under-counts by its amount.
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(text[:i] + new + "\n" + text[i + len(line) + 1:] if i >= 0 else text + new + "\n")
+        os.replace(tmp, path)
+
+
+def first_words(text, n):
+    words = list(re.finditer(r"\S+", text))
+    return text if len(words) <= n else text[:words[n - 1].end()] + " …"
+
+
+def run_insights(report):
+    claude = shutil.which("claude") or str(am.HOME / ".local/bin/claude")
+    if not os.access(claude, os.X_OK):
+        return {"error": "not_found"}
+    # An empty working directory and project-only settings load no user
+    # plugins, hooks or MCP servers, so the call costs what its prompt costs.
+    # No persisted session keeps it out of the next collect's numbers.
+    cmd = [claude, "-p", "--model", INSIGHTS_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "project",
+           "--max-turns", "1", "--max-budget-usd", INSIGHTS_BUDGET_USD, "--no-session-persistence",
+           "--output-format", "json"]
+    prompt = INSIGHTS_PROMPT.format(words=INSIGHTS_WORDS) + insights_input(report)
+    reservation = reserve_spend(f"report-{report['window']}")
+    with tempfile.TemporaryDirectory(prefix="agent-report-insights-") as cwd:
+        try:
+            r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=INSIGHTS_TIMEOUT_S,
+                               cwd=cwd, env=am.child_env())
+        except subprocess.TimeoutExpired:
+            return {"error": "timeout"}
+        except OSError as e:
+            log(f"could not start claude: {e.strerror}")
+            settle_spend(reservation, 0)
+            return {"error": "spawn_failed"}
+    try:
+        j = json.loads(r.stdout)
+    except ValueError:
+        j = None
+    j = j if isinstance(j, dict) else {}
+    cost = j.get("total_cost_usd")
+    if am.is_amount(cost):
+        settle_spend(reservation, cost)
+    if r.returncode != 0:
+        return {"error": "claude_exit"}
+    if not j:
+        return {"error": "bad_output"}
+    if j.get("is_error") or not isinstance(j.get("result"), str) or not j["result"].strip():
+        return {"error": "claude_error"}
+    return {"text": first_words(j["result"].strip(), INSIGHTS_WORDS), "cost_usd": round(cost, 4) if am.is_amount(cost) else None}
+
+
+def stored_insights(window, label):
+    """Commentary already paid for in this window's stored report."""
+    path = am.STORE / "reports" / f"{label}-{window}.json"
+    if not path.is_file():
+        return None
+    i = load_json_file(path).get("insights")
+    if isinstance(i, dict) and set(i) <= {"text", "cost_usd"} and isinstance(i.get("text"), str) \
+            and 0 < len(i["text"]) <= 6000 and (i.get("cost_usd") is None or am.is_amount(i["cost_usd"])):
+        return i
+    return None
+
+
+def insights(opts, report):
+    if opts.window not in INSIGHTS_WINDOWS:
+        return {"skipped": "window"}
+    if not opts.force_insights:
+        kept = stored_insights(opts.window, report["label_date"])
+        if kept:
+            return kept
+    if opts.no_insights:
+        return {"skipped": "--no-insights"}
+    if opts.dry_run:
+        return {"skipped": "dry-run"}
+    state = am.budget_state(need=INSIGHTS_NEED_USD)
+    if not state["allowed"]:
+        return {"skipped": "budget", "state": state}
+    log("requesting insights (one capped claude call)")
+    out = run_insights(report)
+    if "error" in out:
+        log(f"insights failed: {out['error']}")
+    return out
+
+
+# ── Report ───────────────────────────────────────────────────────────────────
+
+def build_report(opts, w, th):
+    (cs, ce), (ps, pe) = w
+    label = (ce - dt.timedelta(days=1)).isoformat()
+    current = summarize_window(cs, ce)
+    flags = []
+    if opts.window == "daily":
+        flags = daily_flags(load_sessions(stamp(cs), stamp(ce)),
+                            sum(r["cost_usd"] for r in load_sessions(stamp(cs - dt.timedelta(days=TREND_DAYS)), stamp(cs))),
+                            current["quota"]["peak_seven_day_pct"], label, th)
+        # The gate's state when the day was reported, which the monthly
+        # thresholds review counts.
+        current["budget"] = am.budget_state()
+    if opts.window == "monthly":
+        current["thresholds_review"] = thresholds_review(cs, ce, th)
+    return {
+        "schema": SCHEMA, "window": opts.window, "start": cs.isoformat(), "end": ce.isoformat(),
+        "label_date": label, "generated_at": am.iso(am.now().timestamp()),
+        "current": current,
+        "previous": {"start": ps.isoformat(), "end": pe.isoformat(), **summarize_window(ps, pe)},
+        "trend": trend(opts.window, label),
+        "flags": flags, "delivery": delivery(opts, w), "audit": embed_audit(opts.window, label), "models": models(opts, w),
+        "insights": None,
+    }
+
+
+def write_text(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+# ── Markdown ─────────────────────────────────────────────────────────────────
+
+def usd(v):
+    return "n/a" if v is None else f"${v:,.2f}"
+
+
+def num(v):
+    return "n/a" if v is None else f"{v:,}" if isinstance(v, int) else f"{v:,.4g}"
+
+
+def pct_share(v):
+    return "n/a" if v is None else f"{v * 100:.1f}%"
+
+
+def change(cur, prev):
+    if cur is None or prev is None:
+        return "n/a"
+    if prev == 0:
+        return "0" if cur == 0 else "new"
+    return f"{(cur - prev) / prev * 100:+.0f}%"
+
+
+def table(headers, rows):
+    lines = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
+    lines += ["| " + " | ".join(str(c) for c in row) + " |" for row in rows]
+    return lines
+
+
+LABELS = {"api_errors": "API errors", "prs_created": "PRs created", "linked_prs": "Linked PRs", "wait_human_s": "Waiting on a human",
+          "active_s": "Active", "idle_s": "Idle"}
+
+
+def label(key):
+    return LABELS.get(key) or key.replace("_", " ").capitalize()
+
+
+def population_rows(c, p):
+    f, o, t, lp = c["friction"], c["output"], c["time"], c["linked_pr_cost"]
+    pf, po, pt, plp = p["friction"], p["output"], p["time"], p["linked_pr_cost"]
+    rows = [("Sessions", num(c["sessions"]), num(p["sessions"]), change(c["sessions"], p["sessions"])),
+            ("Estimated cost (list price)", usd(c["cost_usd"]), usd(p["cost_usd"]), change(c["cost_usd"], p["cost_usd"])),
+            ("Cache read share", pct_share(c["cache_read_share"]), pct_share(p["cache_read_share"]), "")]
+    rows += [(label(k), num(f[k]), num(pf[k]), change(f[k], pf[k])) for k in FRICTION]
+    rows += [(label(k), num(o[k]), num(po[k]), change(o[k], po[k])) for k in (*OUTPUT, "linked_prs")]
+    rows += [("Cost per linked PR (list price)", usd(lp["cost_per_linked_pr_usd"]), usd(plp["cost_per_linked_pr_usd"]), ""),
+             ("Spend covered by linked PRs", pct_share(lp["share_of_spend"]), pct_share(plp["share_of_spend"]), "")]
+    rows += [(f"{label(k)} (h)", f"{t[k] / 3600:.1f}", f"{pt[k] / 3600:.1f}", change(t[k], pt[k])) for k in TIME]
+    return rows
+
+
+def render_population(name, c, p):
+    lines = [f"## {name.capitalize()}", ""]
+    lines += table(["Metric", "This window", "Previous", "Change"], population_rows(c, p))
+    if c["cost_by_pipeline"]:
+        lines += ["", "Cost by pipeline (list price): " + ", ".join(f"{k} {usd(v)}" for k, v in c["cost_by_pipeline"].items())]
+    if c["models"]:
+        lines += [""] + table(["Model", "Main calls", "Main cost", "Subagent calls", "Subagent cost"],
+                              [(m["model"], num(m["main_calls"]), usd(m["main_cost_usd"]), num(m["subagent_calls"]),
+                                usd(m["subagent_cost_usd"])) for m in c["models"]])
+    for label, key in (("Skills", "skills"), ("Tools", "tools"), ("MCP servers", "mcp"), ("Subagent types", "subagent_types")):
+        if c["top"][key]:
+            lines += ["", f"{label}: " + ", ".join(f"{x['name']} {x['count']}" for x in c["top"][key])]
+    return lines + [""]
+
+
+def render_flags(flags):
+    if not flags:
+        return ["## Flags", "", "None.", ""]
+    return ["## Flags", ""] + [f"- **{f['severity']}** `{f['id']}`: {f['message']}" for f in flags] + [""]
+
+
+def render_quota_ledger(cur, prev):
+    q, pq = cur["quota"], prev["quota"]
+    lines = ["## Plan quota and audit spend", ""]
+    lines += table(["Metric", "This window", "Previous"],
+                   [("Peak five-hour quota used", num(q["peak_five_hour_pct"]) + ("%" if q["peak_five_hour_pct"] is not None else ""),
+                     num(pq["peak_five_hour_pct"]) + ("%" if pq["peak_five_hour_pct"] is not None else "")),
+                    ("Peak weekly quota used", num(q["peak_seven_day_pct"]) + ("%" if q["peak_seven_day_pct"] is not None else ""),
+                     num(pq["peak_seven_day_pct"]) + ("%" if pq["peak_seven_day_pct"] is not None else "")),
+                    ("Hourly readings", num(q["readings"]), num(pq["readings"])),
+                    ("Audit model spend (list price)", usd(cur["ledger"]["usd"]), usd(prev["ledger"]["usd"]))])
+    return lines + [""]
+
+
+def render_trend(rows):
+    if not rows:
+        return []
+    lines = ["## Trend", "", "Earlier reports of this window, oldest first.", ""]
+    lines += table(["Label date", "Interactive sessions", "Interactive cost", "Scripted sessions", "Scripted cost"],
+                   [(r["label_date"], num(r["interactive"]["sessions"]), usd(r["interactive"]["cost_usd"]),
+                     num(r["scripted"]["sessions"]), usd(r["scripted"]["cost_usd"])) for r in rows])
+    return lines + [""]
+
+
+def errored(section):
+    return f"Errored, so unknown rather than zero (reason: {section.get('reason')})."
+
+
+def render_delivery(r):
+    d = r["delivery"]
+    if not d or "skipped" in d:
+        return []
+    lines = ["## Delivery", ""]
+    g = d["github"]
+    if "skipped" in g:
+        lines += [f"GitHub metrics skipped ({g['skipped']}).", ""]
+    elif g.get("errored"):
+        lines += ["### Merged PRs", "", errored(g), ""]
+    else:
+        h = g["open_to_merge_hours"]
+        rows = [("Merged PRs", num(g["merged"])), ("Open to merge, median (h)", num(h["median"])), ("Open to merge, p90 (h)", num(h["p90"])),
+                ("Lines changed per PR, median", num(g["lines_changed_median"])),
+                ("Merged with a failed-check commit", pct_share(g["failed_check_share"])),
+                ("Merged with a red head commit", pct_share(g["red_head_share"]))]
+        for n in FOLLOWUP_DAYS:
+            for name, f in (("this window", g["followup"]), ("previous window", g["followup_previous"])):
+                k = f"d{n}"
+                rows.append((f"Follow-up fix within {n} days, {name}", errored(f) if f.get("errored") else
+                             f"{pct_share(f[k]['rate'])} ({f[k]['followed_up']} of {f[k]['eligible']} watched that long)"))
+        lines += ["### Merged PRs", ""] + table(["Metric", "Value"], rows)
+        if g["truncated"] or g["commits_truncated"] or g["files_truncated"]:
+            lines += ["", f"Incomplete: search truncated {g['truncated']}, PRs with over 100 commits {g['commits_truncated']}, "
+                      f"PRs with over 100 files {g['files_truncated']}."]
+        lines.append("")
+    n = d["no_mistakes"]
+    lines += ["### no-mistakes", ""]
+    if n.get("errored"):
+        lines += [errored(n)]
+    else:
+        lines += table(["Metric", "Value"], [("Finished runs", num(n["runs"])), ("Completed", num(n["completed"])),
+                                              ("Failed", num(n["failed"])), ("Cancelled", num(n["cancelled"])),
+                                              ("Still running", num(n["in_progress"])),
+                                              ("First-pass rate", pct_share(n["first_pass_rate"]))])
+    return lines + [""]
+
+
+def pace_line(p):
+    if not p:
+        return "No pace readings in this window."
+    used, line = p.get("used_last"), p.get("line_last")
+    gap = f"{used - line:+.1f} points" if used is not None and line is not None else "n/a"
+    pc = lambda v: "n/a" if v is None else f"{num(v)}%"
+    return (f"Pace: used {pc(used)}, pace line {pc(line)}, gap {gap}; multiplier mean {num(p.get('multiplier_mean'))} "
+            f"(min {num(p.get('multiplier_min'))}, max {num(p.get('multiplier_max'))}) over {num(p.get('assignments'))} assignments.")
+
+
+def cooldown_lines(events):
+    if not events:
+        return ["No cooldowns in this window."]
+    return table(["Lane", "Entered cooldown", "Until"], [(c["lane"], c["at"], c.get("until") or "n/a") for c in events])
+
+
+def dispatch_table(title, cur, prev):
+    keys = sorted(set(cur) | set(prev))
+    return table([title, "This window", "Previous", "Change"],
+                 [(k, num(cur.get(k, 0)), num(prev.get(k, 0)), change(cur.get(k, 0), prev.get(k, 0))) for k in keys])
+
+
+def render_models(r):
+    m = r.get("models")
+    if not m:
+        return []
+    lines = ["## Models", ""]
+    if "skipped" in m:
+        return lines + [f"Model evaluation skipped ({m['skipped']}).", ""]
+    if m.get("errored"):
+        return lines + [errored(m), ""]
+    if m.get("skipped_lines"):
+        lines += [f"Partial: {int(m['skipped_lines'])} unreadable ledger lines", ""]
+    if m["empty"]:
+        return lines + ["The evaluation ledger is empty: no dispatches or outcomes recorded yet.", ""]
+    prev = m["previous"]
+    lines += [pace_line(m["pace"]), ""]
+    if r["window"] == "daily":
+        return lines + ["### Cooldowns", ""] + cooldown_lines(m["cooldowns"]) + [""]
+    d, pd = m["dispatches"], prev["dispatches"]
+    lines += [f"Dispatches: {num(d['total'])} against {num(pd['total'])} in the previous window.", ""]
+    if d["by_lane"] or pd["by_lane"]:
+        lines += dispatch_table("Lane", d["by_lane"], pd["by_lane"]) + [""]
+        lines += dispatch_table("Class", d["by_class"], pd["by_class"]) + [""]
+    lines += ["### Completion and quality by lane", ""]
+    if m["outcomes"]["by_lane"]:
+        lines += table(["Lane", "Attempts", "Completed", "Completion", "Judged", "Quality", "Quality lower bound"],
+                       [(la, num(v["attempts"]), num(v["completed"]), pct_share(v.get("completion")), num(v.get("judged")),
+                         pct_share(v.get("quality")), num(v.get("quality_lb"))) for la, v in m["outcomes"]["by_lane"].items()])
+    else:
+        lines.append("No outcomes in this window.")
+    lines += ["", "### Verdicts", ""]
+    if m["verdicts"]:
+        lines += table(["Lane", "Class", "Judged", "Quality lower bound", "Verdict", "Advice"],
+                       [(v["lane"], v["class"], num(v.get("n")), num(v.get("quality_lb")), v["verdict"], v.get("advise") or "")
+                        for v in m["verdicts"]])
+    else:
+        lines.append("No verdicts: no outcomes in the evidence period.")
+    lines += ["", "### Cooldowns", ""] + cooldown_lines(m["cooldowns"])
+    if m["observations"]:
+        lines += ["", "### Observations", ""] + [f"- {o}" for o in m["observations"]]
+    return lines + [""]
+
+
+def render_audit(r):
+    if r["window"] not in AUDIT_WINDOWS:
+        return []
+    a = r["audit"]
+    lines = ["## Config inventory", ""]
+    if not a:
+        return lines + [f"The config inventory was not available: no audit report for {r['label_date']} {r['window']}.", ""]
+    hooks = sorted(a["hooks"], key=lambda h: -(h.get("bytes") or 0))[:10]
+    lines += [f"From `{a['source']}`.", "", "Injected context by hook:", ""]
+    lines += table(["Plugin", "Event", "Fires", "Bytes"], [(h.get("plugin"), h.get("event"), num(h.get("fires")), num(h.get("bytes")))
+                                                          for h in hooks])
+    dc = a["disable_candidates"]
+    lines += ["", "Disable candidates: "
+              + ", ".join(f"{k} {len(dc.get(k) or [])}" for k in ("plugins", "mcp_servers", "skills", "agents"))]
+    for p in dc.get("plugins") or []:
+        lines.append(f"- plugin {p.get('plugin')}: {num(p.get('hook_bytes'))} hook bytes")
+    files = (a["instructions"].get("files") or [])
+    if files:
+        lines += ["", "Instruction files:", ""]
+        lines += table(["Path", "Lines", "Bytes", "Flag"], [(f.get("path"), num(f.get("lines")), num(f.get("bytes")), f.get("flag") or "")
+                                                            for f in files])
+    return lines + [""]
+
+
+def render_thresholds(r):
+    t = r["current"].get("thresholds_review")
+    if not t:
+        return []
+    lines = ["## Thresholds review", "",
+             f"Counted from {t['daily_reports']} stored daily reports in the month; n/a means there was nothing to count.", ""]
+    lines += table(["File", "Threshold", "Value", "Fired"], [(x["source"], x["key"], num(x["value"]), num(x["fired"])) for x in t["thresholds"]])
+    return lines + [""]
+
+
+def render_insights(r):
+    i = r["insights"]
+    if i.get("text"):
+        return ["## Insights", "", "Written by a model from the numbers above; check them before acting.", "", i["text"], ""]
+    if i.get("skipped") == "window":
+        return []
+    why = f"skipped ({i['skipped']})" if "skipped" in i else f"failed ({i.get('error')})"
+    return ["## Insights", "", f"Not generated: {why}.", ""]
+
+
+SECTION_RENDERERS = [render_delivery, render_models, render_audit, render_thresholds, render_insights]
+
+
+def render(r):
+    cur, prev = r["current"], r["previous"]
+    lines = [f"# Agent report: {r['window']} {r['start']} to {r['label_date']}", "",
+             f"Generated {r['generated_at']}. All windows are UTC. Dollar figures are list-price estimates, not bills: "
+             "on a subscription they are an index of relative use, and the quota percentages are the real limit. "
+             f"Scripted (pipeline-launched) and interactive sessions are reported separately. "
+             f"Previous window: {prev['start']} to {prev['end']} (end exclusive).", ""]
+    if cur["unpriced_models"]:
+        lines += [f"Models without a price, left out of cost: {', '.join(cur['unpriced_models'])}.", ""]
+    lines += render_flags(r["flags"])
+    for name in POPULATIONS:
+        lines += render_population(name, cur["populations"][name], prev["populations"][name])
+    lines += render_quota_ledger(cur, prev)
+    lines += render_trend(r["trend"])
+    for fn in SECTION_RENDERERS:
+        lines += fn(r)
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def write_outputs(report, md, directory):
+    """Both files are staged before either is moved into place, so a failure
+    while writing cannot leave a JSON without its Markdown."""
+    stem = f"{report['label_date']}-{report['window']}"
+    paths = {"json": directory / f"{stem}.json", "md": directory / f"{stem}.md"}
+    directory.mkdir(parents=True, exist_ok=True)
+    texts = {"json": json.dumps(report, indent=1) + "\n", "md": md}
+    for k, path in paths.items():
+        path.with_suffix(path.suffix + ".tmp").write_text(texts[k])
+    for path in paths.values():
+        os.replace(path.with_suffix(path.suffix + ".tmp"), path)
+    return paths
+
+
+def keep_stamp(report, path):
+    """An unchanged re-run keeps the stored `generated_at`, so it writes the
+    same bytes and commits nothing."""
+    try:
+        old = json.loads(path.read_text())
+        same = {**old, "generated_at": None} == {**json.loads(json.dumps(report)), "generated_at": None}
+    except (OSError, ValueError, TypeError):
+        return
+    if same and isinstance(old.get("generated_at"), str):
+        report["generated_at"] = old["generated_at"]
+
+
+def sync_store():
+    """Call with the Lock held: refuse a store with changes this tool did not
+    make, then fast-forward, as `collect` does, so a push is never rejected
+    by commits another run left on the remote."""
+    try:
+        foreign = [l for l in am.git("status", "--porcelain").stdout.splitlines()
+                   if not l[3:].startswith(tuple(d + "/" for d in am.OWN_DIRS))]
+        if foreign:
+            die(EXIT_FAIL, f"the store has changes this run did not make: {foreign[0].strip()}",
+                f"Inspect with `git -C {tilde(am.STORE)} status`")
+        if am.has_upstream():
+            pull = am.git("pull", "--quiet", "--ff-only", check=False)
+            if pull.returncode != 0:
+                die(EXIT_FAIL, f"git pull --ff-only failed: {(pull.stderr or pull.stdout).strip()}",
+                    f"Reconcile by hand in {tilde(am.STORE)}")
+    except RuntimeError as e:
+        die(EXIT_FAIL, str(e), f"Inspect with `git -C {tilde(am.STORE)} status`")
+
+
+# ── Commands ─────────────────────────────────────────────────────────────────
+
+def load_json_file(path):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        die(EXIT_USAGE, f"cannot read {tilde(path)}: {getattr(e, 'strerror', None) or e}")
+    if not isinstance(data, dict):
+        die(EXIT_USAGE, f"{tilde(path)} must hold a JSON object")
+    return data
+
+
+def total_cost(rep):
+    pops = ((rep.get("current") or {}).get("populations")) or {}
+    return round(sum(p.get("cost_usd", 0) for p in pops.values()), 4)
+
+
+def cmd_home():
+    out = {"bin": tilde(Path(sys.argv[0]).resolve()),
+           "description": "Periodic engineering-metrics reports from the agent-metrics store; writes JSON and Markdown under the store's reports/",
+           "store": tilde(am.STORE)}
+    if not am.store_exists():
+        out["status"] = "store not cloned"
+        out["help"] = ["Run `agent-metrics init` to clone the store"]
+        emit(out)
+        return 0
+    files = sorted((am.STORE / "reports").glob("*.json"), reverse=True)
+    rows = []
+    for p in files[:HOME_REPORTS]:
+        j = load_stored(p)
+        rows.append({"report": p.stem, "cost_usd": total_cost(j), "flags": len(j.get("flags") or [])})
+    out["count"] = f"{len(rows)} of {len(files)} reports"
+    out["reports"] = rows if rows else "0 reports yet"
+    out["help"] = ["Run `agent-report --window daily --dry-run` to preview a report",
+                   "Run `agent-report --window weekly` to write and publish one",
+                   "Run `agent-report --help` for all flags"]
+    emit(out)
+    return 0
+
+
+def cmd_run(args):
+    try:
+        end = dt.date.fromisoformat(args.end) if args.end else am.now().date()
+    except ValueError:
+        am.usage_error(f"--end must be YYYY-MM-DD, got {args.end}", USAGE_SHORT)
+    # Only the default daily run speaks for "today". Clearing the file first
+    # means a run that fails part-way leaves no previous day's flags to be
+    # mistaken for current ones; a back-dated run is a backfill and leaves it.
+    owns_flags = args.window == "daily" and not args.end and not args.dry_run
+    if owns_flags:
+        (am.STATE / "flags.json").unlink(missing_ok=True)
+    am.require_store()
+    th = load_thresholds()
+    w = compute_windows(args.window, end)
+    if not args.dry_run:
+        with am.Lock():
+            sync_store()
+    # Everything that can fail runs, and the report is rendered whole, before
+    # the one step that spends money.
+    report = build_report(args, w, th)
+    report["insights"] = {"skipped": "pending"}
+    render(report)
+    report["insights"] = insights(args, report)
+    if args.dry_run:
+        report_md = render(report)
+        paths = write_outputs(report, report_md, Path(tempfile.mkdtemp(prefix="agent-report-")))
+        result = {"dry_run": True}
+    else:
+        with am.Lock():
+            sync_store()
+            keep_stamp(report, am.STORE / "reports" / f"{report['label_date']}-{report['window']}.json")
+            paths = write_outputs(report, render(report), am.STORE / "reports")
+            if owns_flags:
+                write_flags_file(report)
+            try:
+                result = {"dry_run": False, **am.publish(f"report: {report['label_date']} {report['window']}",
+                                                         dirs=("reports", "ledger"))}
+            except RuntimeError as e:
+                die(EXIT_FAIL, str(e), f"Inspect with `git -C {tilde(am.STORE)} status`")
+    emit({**result, "window": report["window"], "start": report["start"], "end": report["end"],
+          "label_date": report["label_date"], "previous_start": report["previous"]["start"],
+          "flags": len(report["flags"]), **{k: str(v) for k, v in paths.items()}})
+    return EXIT_FAIL if result.get("pushed") is False else 0
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        am.usage_error(message, f"Run `{self.prog} --help`")
+
+
+def build_parser():
+    p = Parser(prog="agent-report", description=__doc__.split("\n\n")[1],
+               formatter_class=argparse.RawDescriptionHelpFormatter,
+               epilog="examples:\n  agent-report --window daily --dry-run            preview yesterday's report\n"
+                      "  agent-report --window weekly --end 2026-10-05    the week before that Monday\n"
+                      "  agent-report --window monthly --no-github        skip GitHub delivery metrics")
+    p.add_argument("--window", required=True, choices=WINDOWS)
+    p.add_argument("--end", metavar="YYYY-MM-DD", help="report the window ending before this date (default: today, UTC)")
+    p.add_argument("--dry-run", action="store_true", help="write to a temp dir; touch no store, flag file or ledger; no model call")
+    p.add_argument("--no-insights", action="store_true", help="skip the model commentary")
+    p.add_argument("--no-github", action="store_true", help="skip the GitHub delivery metrics")
+    p.add_argument("--force-insights", action="store_true",
+                   help="call the model again even when the stored report already has commentary")
+    return p
+
+
+def main(argv):
+    if not argv:
+        return cmd_home()
+    try:
+        return cmd_run(build_parser().parse_args(argv))
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        # Reached only by data the checks above did not foresee; the type is
+        # enough to find it, and a message could quote the data.
+        die(EXIT_FAIL, f"unexpected data ({type(e).__name__})", "Re-run with --dry-run and inspect the store")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

@@ -1,0 +1,1224 @@
+#!/usr/bin/env python3
+"""agent-trends — a static site of the metrics store's trends and reports.
+
+Reads sessions, quota and provider-limit readings and stored reports from the store and writes
+`site/index.html` and a `site/reports/<date>-<window>.html` page per stored
+report into it: inline CSS and SVG, no external request of any kind. Dollar
+figures are list-price estimates, not a bill. Agent-facing: stdout is TOON,
+diagnostics go to stderr.
+"""
+import argparse
+import datetime as dt
+import html
+import json
+import math
+import re
+import sys
+import tempfile
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+VERSION = "1.0.0"
+
+if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in ("-v", "-V", "--version"):
+    print(VERSION)
+    sys.exit(0)
+
+_here = Path(__file__).resolve().parent
+am = SourceFileLoader("agent_metrics", str(next(p for p in (_here / "agent-metrics", _here / "executable_agent-metrics") if p.exists()))).load_module()
+
+USAGE_SHORT = "agent-trends [build [--days N] [--delivery-only] [--dry-run] [--out DIR]] [--help]"
+DAY = 86400
+DEFAULT_DAYS = 90
+FAMILIES = ("opus", "sonnet", "haiku", "other")
+POPULATIONS = ("interactive", "scripted")
+REPORT_NAME = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})-(daily|weekly|biweekly|monthly|quarterly|yearly)\.json", re.ASCII)
+REPORT_MD = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})-(daily|weekly|biweekly|monthly|quarterly|yearly)\.md", re.ASCII)
+WINDOW_ORDER = ("daily", "weekly", "biweekly", "monthly", "quarterly", "yearly")
+MAX_FLAG_ROWS = 30
+TOP_N = 8
+MAX_DAYS = 180
+# Past this age a provider reading no longer says where the limit stands now.
+STALE_S = 36 * 3600
+HEADLINE_IDS = ("totalPercentUsed", "seven_day", "primary")
+MAX_PROVIDER_LINES = 4
+# Nothing in the store is anywhere near this; a larger value is corruption, and
+# summing two of them would overflow a float.
+PLAUSIBLE_MAX = 1e15
+ID_SHOW = 64
+
+
+def usage_error(msg, help_line=None):
+    am.die(am.EXIT_USAGE, msg, help_line or USAGE_SHORT)
+
+
+def esc(x):
+    return html.escape(str(x), quote=True)
+
+
+# ── Reading the store ────────────────────────────────────────────────────────
+
+def unreadable(path, why):
+    am.die(am.EXIT_USAGE, f"{am.tilde(path)} cannot be read: {why}",
+           "Fix or remove the file; a page built around it would show wrong numbers")
+
+
+def load_json_lines(path):
+    """Every line of a JSONL file as an object. Unlike the collector's lenient
+    reader, a bad line fails the build: a dropped line is a silent undercount."""
+    out = []
+    try:
+        lines = path.read_text().splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        unreadable(path, getattr(e, "strerror", None) or "not text")
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            unreadable(path, f"line {n} is not JSON")
+        if not isinstance(d, dict):
+            unreadable(path, f"line {n} is not an object")
+        out.append(d)
+    return out
+
+
+def month_files(kind, lo_month):
+    d = am.STORE / kind
+    return sorted(p for p in d.glob("*.jsonl") if p.stem >= lo_month) if d.is_dir() else []
+
+
+def amount(d, key, path, default=0.0):
+    v = d.get(key)
+    if v is None:
+        return default
+    if not am.is_amount(v) or v > PLAUSIBLE_MAX:
+        unreadable(path, f"{key} is {v!r}, not a plausible non-negative number")
+    return float(v)
+
+
+def family(model_id):
+    m = str(model_id).lower()
+    return next((f for f in FAMILIES[:-1] if f in m), "other")
+
+
+def load_sessions(lo_month):
+    sessions = []
+    for path in month_files("sessions", lo_month):
+        for sid, r in am.read_month(path).items():
+            ts = am.parse_ts(r["started_at"])
+            if ts is None:
+                unreadable(path, f"session {sid} has started_at {r['started_at']!r}")
+            models = []
+            for part in ("main", "subagent"):
+                group = r.get("models", {}).get(part, {}) if isinstance(r.get("models"), dict) else {}
+                if not isinstance(group, dict):
+                    unreadable(path, f"session {sid} has malformed models")
+                for mid, u in group.items():
+                    if not isinstance(u, dict):
+                        unreadable(path, f"session {sid} has malformed usage for {mid}")
+                    models.append({"id": str(mid), "family": family(mid),
+                                   "cost": amount(u, "cost_usd", path),
+                                   "input": amount(u, "input", path), "cache_read": amount(u, "cache_read", path),
+                                   "cw": amount(u, "cache_write_5m", path) + amount(u, "cache_write_1h", path)})
+            links = r.get("pr_links") if isinstance(r.get("pr_links"), list) else []
+            prs = set()
+            for x in links:
+                if not isinstance(x, dict) or isinstance(x.get("number"), bool) or not isinstance(x.get("number"), int):
+                    unreadable(path, f"session {sid} has a pr_links entry without an integer number")
+                prs.add((str(x.get("repo")), x["number"]))
+            pop = r.get("population")
+            sessions.append({"ts": ts, "date": dt.datetime.fromtimestamp(ts, dt.timezone.utc).date(),
+                             "pop": pop if pop in POPULATIONS else "scripted",
+                             "cost": amount(r, "cost_usd", path), "models": models, "prs": prs,
+                             "repo": r.get("repo") if isinstance(r.get("repo"), str) else None,
+                             "pipeline": r.get("pipeline") if isinstance(r.get("pipeline"), str) else None})
+    return sessions
+
+
+def load_quota(lo_month):
+    readings = []
+    for path in month_files("quota", lo_month):
+        for r in load_json_lines(path):
+            ts = am.parse_ts(r.get("hour"))
+            if ts is None:
+                unreadable(path, f"reading has hour {r.get('hour')!r}")
+            readings.append({"ts": ts, "five": amount(r, "five_hour_pct", path, None), "seven": amount(r, "seven_day_pct", path, None)})
+    return readings
+
+
+def load_providers(lo_month):
+    """Provider-limit readings: the store's hourly rows, then the newer ones
+    still in the local log. A stored row that is malformed fails the build."""
+    readings = []
+    for path in month_files("providers", lo_month):
+        for r in load_json_lines(path):
+            ts = am.parse_ts(r.get("hour"))
+            if ts is None or not isinstance(r.get("provider"), str) or not isinstance(r.get("windows"), list):
+                unreadable(path, "a provider reading lacks a valid hour, provider or windows")
+            windows = []
+            for w in r["windows"]:
+                if not isinstance(w, dict):
+                    unreadable(path, "a provider window is not an object")
+                windows.append({**w, "used_pct": amount(w, "used_pct", path)})
+            readings.append({**r, "ts": ts, "windows": windows})
+    stored = {(x["provider"], int(x["ts"]) // 3600) for x in readings}
+    for r in am.local_providers():
+        # An hour already folded into the store is represented there, per provider.
+        if (r["provider"], int(r["at"]) // 3600) not in stored and isinstance(r.get("windows"), list):
+            readings.append({**r, "ts": r["at"], "windows": [w for w in r["windows"] if isinstance(w, dict) and am.is_amount(w.get("used_pct"))]})
+    return readings
+
+
+def load_reports():
+    reports = []
+    d = am.STORE / "reports"
+    for path in sorted(d.glob("*.json")) if d.is_dir() else []:
+        m = REPORT_NAME.fullmatch(path.name)
+        if not m:
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError, UnicodeDecodeError) as e:
+            unreadable(path, getattr(e, "strerror", None) or "not valid JSON")
+        if not isinstance(data, dict):
+            unreadable(path, "not a JSON object")
+        reports.append({"date": m.group(1), "window": m.group(2), "data": data})
+    return reports
+
+
+def load_report_markdown():
+    """Stored report Markdown as (date, window, text), newest first."""
+    d = am.STORE / "reports"
+    out = []
+    for path in d.glob("*.md") if d.is_dir() else []:
+        m = REPORT_MD.fullmatch(path.name)
+        if not m:
+            continue
+        try:
+            out.append((m.group(1), m.group(2), path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError) as e:
+            unreadable(path, getattr(e, "strerror", None) or "not valid UTF-8")
+    return sorted(out, reverse=True)
+
+
+# ── Numbers ──────────────────────────────────────────────────────────────────
+
+def money(v):
+    return f"${v:,.2f}"
+
+
+def pct(v):
+    return f"{v * 100:.1f}%"
+
+
+def plain(v):
+    return ("%.2f" % v).rstrip("0").rstrip(".")
+
+
+def number(v):
+    """A report figure fit to draw: finite and not absurdly large."""
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and abs(v) <= PLAUSIBLE_MAX
+    return v if ok else None
+
+
+def change(cur, prev):
+    if cur is None or prev is None or prev == 0:
+        return "no prior figure"
+    d = (cur - prev) / prev * 100
+    return f"{'▲' if d >= 0 else '▼'} {abs(d):.0f}% vs the 7 days before" if round(d) else "unchanged vs the 7 days before"
+
+
+def tile_change(cur, prev):
+    text = change(cur, prev)
+    if text.startswith(("▲", "▼")):
+        sign = "+" if text.startswith("▲") else "-"
+        return text.replace(text[2:text.index("%") + 1], f"{sign}{text[2:text.index('%') + 1]}", 1)
+    return text
+
+
+def nice_ceiling(v):
+    if v <= 0:
+        return 1.0, 1.0
+    raw = v / 4
+    mag = 10 ** math.floor(math.log10(raw))
+    step = next(m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw)
+    return math.ceil(v / step) * step, step
+
+
+def window_sums(sessions, now_ts):
+    def agg(lo, hi):
+        rows = [s for s in sessions if lo < s["ts"] <= hi]
+        prs = set().union(*[s["prs"] for s in rows]) if rows else set()
+        spend = sum(s["cost"] for s in rows)
+        return {"spend": spend, "sessions": len(rows), "prs": len(prs), "per_pr": spend / len(prs) if prs else None}
+    return agg(now_ts - 7 * DAY, now_ts), agg(now_ts - 14 * DAY, now_ts - 7 * DAY)
+
+
+# ── SVG ──────────────────────────────────────────────────────────────────────
+
+W, H = 720, 240
+ML, MR, MT, MB = 52, 16, 12, 28
+
+
+def thin(labels, limit=8):
+    step = max(1, math.ceil(len(labels) / limit))
+    return {i for i in range(len(labels)) if i % step == 0}
+
+
+def axes(labels, ymax, step, fmt):
+    plot_h = H - MT - MB
+    parts = []
+    t = 0.0
+    while t <= ymax + step / 1000:
+        y = MT + plot_h - t / ymax * plot_h
+        parts.append(f'<line class="grid" x1="{ML}" x2="{W - MR}" y1="{y:.1f}" y2="{y:.1f}"/>'
+                     f'<text class="tick" x="{ML - 6}" y="{y + 4:.1f}" text-anchor="end">{esc(fmt(t))}</text>')
+        t += step
+    n = len(labels)
+    slot = (W - ML - MR) / max(n, 1)
+    for i in thin(labels):
+        parts.append(f'<text class="tick" x="{ML + slot * (i + .5):.1f}" y="{H - 8}" text-anchor="middle">{esc(labels[i])}</text>')
+    return "".join(parts)
+
+
+def stacked_bars(labels, series, matrix, tips, fmt_axis):
+    """Columns stacked in series order; matrix[s][i] is series s at column i."""
+    totals = [sum(matrix[s][i] for s in range(len(series))) for i in range(len(labels))]
+    ymax, step = nice_ceiling(max(totals))
+    n = len(labels)
+    slot = (W - ML - MR) / n
+    bw = max(1.0, min(24.0, slot - 2))
+    plot_h = H - MT - MB
+    out = [axes(labels, ymax, step, fmt_axis)]
+    for i in range(n):
+        x = ML + slot * i + (slot - bw) / 2
+        y = MT + plot_h
+        top = max((s for s in range(len(series)) if matrix[s][i] > 0), default=None)
+        for s in range(len(series)):
+            v = matrix[s][i]
+            if v <= 0:
+                continue
+            h = v / ymax * plot_h
+            y -= h
+            # The gap is drawn by shortening the segment; skipped when it would erase it.
+            hh = h - 2 if h > 3 else h
+            r = min(2.0, bw / 2) if s == top else 0
+            if r and hh > r:
+                d = f"M{x:.1f},{y + 2 if hh != h else y:.1f}v{hh - r:.1f}h{bw:.1f}v{-(hh - r):.1f}a{r},{r} 0 0 0 {-r},{-r}h{-(bw - 2 * r):.1f}a{r},{r} 0 0 0 {-r},{r}z"
+                out.append(f'<path class="s{series[s][1]}" d="{d}"/>')
+            else:
+                out.append(f'<rect class="s{series[s][1]}" x="{x:.1f}" y="{y + (2 if hh != h else 0):.1f}" width="{bw:.1f}" height="{max(hh, 0.5):.1f}"/>')
+    for i in range(n):
+        out.append(f'<rect class="hit" x="{ML + slot * i:.1f}" y="{MT}" width="{slot:.1f}" height="{plot_h}" data-tip="{esc(tips[i])}"/>')
+    return "".join(out)
+
+
+def line_chart(labels, series, ymax, step, fmt_axis, tips, end_label=None):
+    """series: list of (name, slot, values); None breaks the line."""
+    n = len(labels)
+    slot = (W - ML - MR) / max(n, 1)
+    plot_h = H - MT - MB
+    px = lambda i: ML + slot * (i + .5)
+    py = lambda v: MT + plot_h - v / ymax * plot_h
+    out = [axes(labels, ymax, step, fmt_axis)]
+    for _name, color, values in series:
+        run = []
+        for i, v in enumerate(values + [None]):
+            if v is not None:
+                run.append((i, v))
+                continue
+            if len(run) > 1:
+                pts = " ".join(f"{px(i):.1f},{py(v):.1f}" for i, v in run)
+                out.append(f'<polyline class="l{color}" points="{pts}"/>')
+            run = []
+        marks = [(i, v) for i, v in enumerate(values) if v is not None]
+        shown = marks if n <= 31 else marks[-1:]
+        for i, v in shown:
+            out.append(f'<circle class="d{color}" cx="{px(i):.1f}" cy="{py(v):.1f}" r="4"/>')
+        if end_label and marks:
+            i, v = marks[-1]
+            out.append(f'<text class="endlabel" x="{min(px(i), W - MR - 2):.1f}" y="{py(v) - 9:.1f}" text-anchor="end">{esc(end_label(v))}</text>')
+    for i in range(n):
+        out.append(f'<rect class="hit" x="{ML + slot * i:.1f}" y="{MT}" width="{slot:.1f}" height="{plot_h}" data-tip="{esc(tips[i])}"/>')
+    return "".join(out)
+
+
+def figure(title, sub, series, svg, header, rows):
+    legend = ""
+    if len(series) > 1:
+        legend = '<ul class="legend">' + "".join(f'<li><i class="k s{c}"></i>{esc(n)}</li>' for n, c in series) + "</ul>"
+    table = ("<details><summary>Data table</summary><div class=\"scroll\"><table><thead><tr>"
+             + "".join(f"<th>{esc(h)}</th>" for h in header) + "</tr></thead><tbody>"
+             + "".join("<tr>" + "".join(f"<td>{esc(c)}</td>" for c in r) + "</tr>" for r in rows)
+             + "</tbody></table></div></details>")
+    return (f'<figure class="chart"><figcaption><h3>{esc(title)}</h3><p class="sub">{esc(sub)}</p></figcaption>{legend}'
+            f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{esc(title)}">{svg}</svg>{table}</figure>')
+
+
+def empty(title, why):
+    return f'<section class="chart"><h3>{esc(title)}</h3><p class="empty">No data. {esc(why)}</p></section>'
+
+
+# ── Report pages ─────────────────────────────────────────────────────────────
+
+INLINE = re.compile(r"`([^`]+)`|\*\*(.+?)\*\*")
+TABLE_RULE = re.compile(r"\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?")
+BULLET = re.compile(r"- (.*)")
+HEADING = re.compile(r"(#{1,6}) (.*)")
+
+
+def inline(text):
+    """Code and bold only; every other character, links and HTML included,
+    comes out as escaped text."""
+    out, pos = [], 0
+    for m in INLINE.finditer(text):
+        out.append(esc(text[pos:m.start()]))
+        out.append(f"<code>{esc(m.group(1))}</code>" if m.group(1) is not None else f"<strong>{esc(m.group(2))}</strong>")
+        pos = m.end()
+    out.append(esc(text[pos:]))
+    return "".join(out)
+
+
+def table_cells(line):
+    cells = re.split(r"(?<!\\)\|", line.strip())
+    if cells and cells[0] == "":
+        cells = cells[1:]
+    if cells and cells[-1] == "":
+        cells = cells[:-1]
+    return [c.strip().replace("\\|", "|") for c in cells]
+
+
+def table_html(rows):
+    if len(rows) < 2 or not TABLE_RULE.fullmatch(rows[1].strip()):
+        return "<pre>" + esc("\n".join(rows)) + "</pre>"
+    head = table_cells(rows[0])
+    body = "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in table_cells(r)) + "</tr>" for r in rows[2:])
+    return ('<div class="scroll"><table><thead><tr>' + "".join(f"<th>{inline(c)}</th>" for c in head)
+            + f"</tr></thead><tbody>{body}</tbody></table></div>")
+
+
+def markdown_html(text):
+    """The subset agent-report writes: headings, paragraphs, pipe tables,
+    bullet lists, code and bold. Anything else is an escaped paragraph."""
+    out, para, items, rows = [], [], [], []
+
+    def flush():
+        if para:
+            out.append("<p>" + inline(" ".join(para)) + "</p>")
+        if items:
+            out.append("<ul>" + "".join(f"<li>{inline(i)}</li>" for i in items) + "</ul>")
+        if rows:
+            out.append(table_html(rows))
+        para.clear(), items.clear(), rows.clear()
+
+    for line in text.splitlines():
+        line = line.rstrip()
+        h, b = HEADING.fullmatch(line), BULLET.fullmatch(line)
+        if line.startswith("|"):
+            if para or items:
+                flush()
+            rows.append(line)
+            continue
+        if b and items:
+            items.append(b.group(1))
+            continue
+        flush()
+        if not line.strip():
+            continue
+        if h:
+            level = min(len(h.group(1)), 3)
+            out.append(f"<h{level}>{inline(h.group(2))}</h{level}>")
+        elif b:
+            items.append(b.group(1))
+        else:
+            para.append(line.strip())
+    flush()
+    return "\n".join(out)
+
+
+def report_page(date, window, text):
+    return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            f"<title>Agent report: {esc(window)} {esc(date)}</title><style>" + css() + "</style></head><body><main>"
+            '<p><a href="../">Back to trends</a></p>'
+            + markdown_html(text)
+            + "</main></body></html>\n")
+
+
+def reports_section(report_pages):
+    if not report_pages:
+        return empty("Reports", "No stored reports yet.")
+    cols = []
+    for window in WINDOW_ORDER:
+        names = [d for d, w, _ in report_pages if w == window]
+        if names:
+            links = "".join(f'<li><a href="reports/{esc(d)}-{window}.html">{esc(d)}</a></li>' for d in names)
+            cols.append(f'<div class="chart"><h3>{esc(window.capitalize())}</h3><ul class="links">{links}</ul></div>')
+    return '<div class="cols">' + "".join(cols) + "</div>"
+
+
+# ── Provider limits ──────────────────────────────────────────────────────────
+
+def headline(windows):
+    """The window that best says how close a provider is to being cut off: the
+    plan-wide figure when one is named, else the longest window."""
+    for wanted in HEADLINE_IDS:
+        for w in windows:
+            if w.get("id") == wanted:
+                return w
+    return max(windows, key=lambda w: (w.get("minutes") or 0, w["used_pct"])) if windows else None
+
+
+def window_name(w):
+    return str(w.get("label") or w.get("id") or "window")[:ID_SHOW]
+
+
+def bar(v):
+    level = "hot" if v >= 90 else "warm" if v >= 70 else "ok"
+    return f'<span class="bar {level}"><i style="width:{min(v, 100):.0f}%"></i></span>'
+
+
+def providers_section(readings, day_list, today, now_ts, days):
+    if not readings:
+        return empty("Provider limits", "No readings yet; run `agent-metrics providers snapshot` while T3 Code is running.")
+    latest = {}
+    for r in readings:
+        if r["ts"] >= latest.get(r["provider"], {"ts": -1})["ts"]:
+            latest[r["provider"]] = r
+    rows = []
+    for name in sorted(latest):
+        r = latest[name]
+        age = now_ts - r["ts"]
+        shown = esc(str(r.get("name") or name)[:ID_SHOW])
+        plan = esc(str(r.get("plan") or "unknown")[:ID_SHOW])
+        note = "" if age <= STALE_S else f' <span class="muted">(reading is {age / 86400:.0f} days old)</span>'
+        if not r.get("signed_in", True):
+            rows.append(f'<tr><td>{shown}</td><td>{plan}</td><td colspan="3">not signed in{note}</td></tr>')
+        elif not r["windows"]:
+            why = "limits not reported by the provider" if r.get("unavailable") else "no quota window reported"
+            rows.append(f'<tr><td>{shown}</td><td>{plan}</td><td colspan="3">{esc(why)}{note}</td></tr>')
+        for w in sorted(r["windows"], key=lambda w: (-(w.get("minutes") or 0), w.get("id", ""))):
+            reset = am.parse_ts(w.get("resets_at"))
+            if reset is None:
+                when = "no reset time"
+            elif reset <= now_ts:
+                when = "has reset since"
+            else:
+                left = reset - now_ts
+                when = f"in {left / 86400:.1f} days" if left >= 2 * 86400 else f"in {left / 3600:.1f} hours"
+            used = f"{w['used_pct']:g}%"
+            rows.append(f'<tr><td>{shown}</td><td>{plan}</td><td>{esc(window_name(w))}</td>'
+                        f'<td>{bar(w["used_pct"])} {esc(used)}</td><td>{esc(when)}{note}</td></tr>')
+            shown = plan = ""
+    asof = am.iso(max(r["ts"] for r in latest.values()))
+    out = ['<section class="chart"><h3>Where each plan stands</h3>'
+           f'<p class="sub">Newest reading per provider, as of {esc(asof)}. Providers report a percent of the plan limit, '
+           'not tokens or dollars; only Claude has a dollar estimate (below).</p>'
+           '<div class="scroll"><table><thead><tr><th>Provider</th><th>Plan</th><th>Window</th><th>Used</th><th>Resets</th></tr></thead>'
+           f'<tbody>{"".join(rows)}</tbody></table></div></section>']
+
+    per_day = {}
+    for r in readings:
+        d = dt.datetime.fromtimestamp(r["ts"], dt.timezone.utc).date()
+        w = headline(r["windows"])
+        if w and day_list[0] <= d <= today:
+            slot = per_day.setdefault(r["provider"], {})
+            slot[d] = max(w["used_pct"], slot.get(d, 0.0))
+    names = sorted(per_day)[:MAX_PROVIDER_LINES]
+    if not names:
+        out.append(empty("Plan limit used per day", f"No provider readings with a quota window in the last {days} days."))
+        return "".join(out)
+    labels = [d.strftime("%b %d") for d in day_list]
+    lines = [(latest[n].get("name") or n, i + 1, [per_day[n].get(d) for d in day_list]) for i, n in enumerate(names)]
+    top = max(v for _n, _c, vs in lines for v in vs if v is not None)
+    ymax, step = nice_ceiling(max(top, 10))
+    ymax = min(ymax, 100.0) if top <= 100 else ymax
+    step = min(step, ymax / 2) if ymax < 100 else step
+    show = lambda v: "no reading" if v is None else f"{v:g}%"
+    tips = [f"{d.isoformat()}: " + " · ".join(f"{n} {show(vs[i])}" for n, _c, vs in lines) for i, d in enumerate(day_list)]
+    series = [(str(n)[:ID_SHOW], c) for n, c, _v in lines]
+    out.append(figure("Plan limit used per day", "Highest reading each day (UTC) of each provider's headline window, percent of the plan limit",
+                      series, line_chart(labels, [(str(n)[:ID_SHOW], c, v) for n, c, v in lines], ymax, step, lambda v: f"{v:g}%", tips),
+                      ["Date"] + [n for n, _c in series], [[d.isoformat()] + [show(vs[i]) for _n, _c, vs in lines] for i, d in enumerate(day_list)]))
+    return "".join(out)
+
+
+# ── Page ─────────────────────────────────────────────────────────────────────
+
+LIGHT = {"surface": "#fcfcfb", "page": "#f9f9f7", "ink": "#0b0b0b", "ink2": "#52514e", "muted": "#898781",
+         "grid": "#e1e0d9", "axis": "#c3c2b7", "s1": "#2a78d6", "s2": "#eb6834", "s3": "#1baf7a", "s4": "#eda100",
+         "other": "#898781", "ring": "rgba(11,11,11,0.10)"}
+DARK = {"surface": "#1a1a19", "page": "#0d0d0d", "ink": "#ffffff", "ink2": "#c3c2b7", "muted": "#898781",
+        "grid": "#2c2c2a", "axis": "#383835", "s1": "#3987e5", "s2": "#d95926", "s3": "#199e70", "s4": "#c98500",
+        "other": "#898781", "ring": "rgba(255,255,255,0.10)"}
+
+
+def css():
+    block = lambda pal: "".join(f"--{k}:{v};" for k, v in pal.items())
+    return f"""
+:root{{color-scheme:light;{block(LIGHT)}}}
+@media (prefers-color-scheme: dark){{:root:where(:not([data-theme="light"])){{color-scheme:dark;{block(DARK)}}}}}
+:root[data-theme="dark"]{{color-scheme:dark;{block(DARK)}}}
+*{{box-sizing:border-box}}
+body{{margin:0;background:var(--page);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}}
+main{{max-width:880px;margin:0 auto;padding:24px 16px 48px}}
+h1{{font-size:22px;margin:0 0 4px}} h2{{font-size:16px;margin:32px 0 12px;color:var(--ink)}}
+h3{{font-size:14px;margin:0;font-weight:600}}
+.lede,.sub,footer{{color:var(--ink2);font-size:13px;margin:2px 0 8px}}
+.tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}}
+.tile,.chart{{background:var(--surface);border:1px solid var(--ring);border-radius:8px;padding:14px 16px;margin:0 0 12px}}
+.tile .label{{color:var(--ink2);font-size:13px}} .tile .value{{font-size:28px;font-weight:600;margin:2px 0}}
+.tile .delta{{color:var(--ink2);font-size:12px}}
+svg{{width:100%;height:auto;display:block}}
+.grid{{stroke:var(--grid);stroke-width:1}} .tick,.endlabel{{fill:var(--muted);font-size:11px}} .endlabel{{fill:var(--ink2)}}
+.s1{{fill:var(--s1);background:var(--s1)}} .s2{{fill:var(--s2);background:var(--s2)}} .s3{{fill:var(--s3);background:var(--s3)}}
+.s4{{fill:var(--s4);background:var(--s4)}} .s5{{fill:var(--other);background:var(--other)}}
+.l1,.l2,.l3,.l4{{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}}
+.l1{{stroke:var(--s1)}} .l2{{stroke:var(--s2)}} .l3{{stroke:var(--s3)}} .l4{{stroke:var(--s4)}}
+.d1{{fill:var(--s1)}} .d2{{fill:var(--s2)}} .d3{{fill:var(--s3)}} .d4{{fill:var(--s4)}}
+.d1,.d2,.d3,.d4{{stroke:var(--surface);stroke-width:2}}
+.hit{{fill:transparent}} .hit:hover{{fill:var(--grid);fill-opacity:.5}}
+.legend{{list-style:none;display:flex;flex-wrap:wrap;gap:4px 16px;padding:0;margin:4px 0;font-size:13px;color:var(--ink2)}}
+.k{{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}}
+.empty{{color:var(--ink2);margin:6px 0 0}} .muted{{color:var(--muted)}}
+.bar{{display:inline-block;width:96px;height:8px;border-radius:4px;background:var(--grid);vertical-align:middle;margin-right:6px;overflow:hidden}}
+.bar i{{display:block;height:100%;background:var(--s3)}} .bar.warm i{{background:var(--s4)}} .bar.hot i{{background:var(--s2)}}
+details{{margin-top:8px;font-size:13px}} summary{{cursor:pointer;color:var(--ink2)}}
+.scroll{{overflow-x:auto;max-height:320px;overflow-y:auto}}
+table{{border-collapse:collapse;width:100%;font-size:13px}}
+th,td{{text-align:left;padding:4px 10px 4px 0;border-bottom:1px solid var(--grid);font-variant-numeric:tabular-nums;white-space:nowrap}}
+th{{color:var(--ink2);font-weight:600}}
+a{{color:var(--s1)}} p,ul{{margin:8px 0}} ul{{padding-left:20px}} ul.links{{list-style:none;padding:0;margin:6px 0 0;max-height:240px;overflow-y:auto}}
+code,pre{{font:12px ui-monospace,monospace}} pre{{overflow-x:auto}}
+.cols{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}}
+#tip{{position:fixed;z-index:9;pointer-events:none;background:var(--surface);color:var(--ink);border:1px solid var(--axis);
+border-radius:6px;padding:6px 8px;font-size:12px;max-width:320px}}
+@media (forced-colors: active){{.s1,.s2,.s3,.s4,.s5{{forced-color-adjust:none}}}}
+"""
+
+
+SCRIPT = """(function(){var t=document.getElementById('tip');
+document.addEventListener('mouseover',function(e){var n=e.target.closest&&e.target.closest('[data-tip]');
+if(!n){t.hidden=true;return;}t.textContent=n.getAttribute('data-tip');t.hidden=false;});
+document.addEventListener('mousemove',function(e){t.style.left=Math.min(e.clientX+12,window.innerWidth-200)+'px';t.style.top=(e.clientY+14)+'px';});
+document.addEventListener('mouseleave',function(){t.hidden=true;});})();"""
+
+
+def tile(label, value, delta):
+    return (f'<div class="tile"><div class="label">{esc(label)}</div><div class="value">{esc(value)}</div>'
+            f'<div class="delta">{esc(delta)}</div></div>')
+
+
+def render(sessions, quota, providers, reports, report_pages, days, now):
+    now_ts = now.timestamp()
+    today = now.date()
+    day_list = [today - dt.timedelta(days=i) for i in range(days - 1, -1, -1)]
+    monday = today - dt.timedelta(days=today.weekday())
+    weeks = [monday - dt.timedelta(weeks=i) for i in range(math.ceil(days / 7) - 1, -1, -1)]
+    in_days = [s for s in sessions if day_list[0] <= s["date"] <= today]
+    cur, prev = window_sums(sessions, now_ts)
+    sec = []
+
+    # Tiles
+    seven_peak = lambda lo, hi: max((q["seven"] for q in quota if lo < q["ts"] <= hi and q["seven"] is not None), default=None)
+    qc, qp = seven_peak(now_ts - 7 * DAY, now_ts), seven_peak(now_ts - 14 * DAY, now_ts - 7 * DAY)
+    sec.append('<div class="tiles">'
+               + tile("Estimated spend, 7 days", money(cur["spend"]), tile_change(cur["spend"], prev["spend"]) if prev["sessions"] else "no prior figure")
+               + tile("Sessions, 7 days", f"{cur['sessions']}", tile_change(cur["sessions"], prev["sessions"]))
+               + tile("Estimated cost per linked PR", money(cur["per_pr"]) if cur["per_pr"] is not None else "n/a",
+                      f"{cur['prs']} PRs linked" + (f", before: {money(prev['per_pr'])}" if prev["per_pr"] is not None else ""))
+               + tile("Weekly quota peak", f"{qc:g}%" if qc is not None else "n/a",
+                      f"before: {qp:g}%" if qp is not None else "no readings in either week")
+               + "</div>")
+
+
+    # Provider limits
+    sec.append("<h2>Provider limits</h2>")
+    sec.append(providers_section(providers, day_list, today, now_ts, days))
+
+    # Daily spend by population
+    sec.append("<h2>Spend</h2>")
+    if not in_days:
+        sec.append(empty("Estimated spend per day", f"No sessions in the last {days} days."))
+    else:
+        by = {(d, p): 0.0 for d in day_list for p in POPULATIONS}
+        for s in in_days:
+            by[(s["date"], s["pop"])] += s["cost"]
+        matrix = [[by[(d, p)] for d in day_list] for p in POPULATIONS]
+        labels = [d.strftime("%b %d") for d in day_list]
+        tips = [f"{d.isoformat()}: " + " · ".join(f"{p} {money(by[(d, p)])}" for p in POPULATIONS)
+                + f" · total {money(sum(by[(d, p)] for p in POPULATIONS))}" for d in day_list]
+        series = [("Interactive", 1), ("Scripted", 2)]
+        rows = [[d.isoformat()] + [money(by[(d, p)]) for p in POPULATIONS] + [money(sum(by[(d, p)] for p in POPULATIONS))] for d in day_list]
+        sec.append(figure("Estimated spend per day", f"Last {days} days, UTC, list-price estimate, by population", series,
+                          stacked_bars(labels, series, matrix, tips, lambda v: "$" + f"{v:,.0f}" if v >= 10 else "$" + plain(v)),
+                          ["Date", "Interactive", "Scripted", "Total"], rows))
+
+    # Weekly spend by model family
+    in_weeks = [s for s in sessions if weeks[0] <= s["date"] <= today]
+    if not any(m["cost"] for s in in_weeks for m in s["models"]):
+        sec.append(empty("Estimated spend per week by model family", "No priced model usage in this range."))
+    else:
+        fam = {(w, f): 0.0 for w in weeks for f in FAMILIES}
+        for s in in_weeks:
+            w = s["date"] - dt.timedelta(days=s["date"].weekday())
+            for m in s["models"]:
+                fam[(w, m["family"])] += m["cost"]
+        matrix = [[fam[(w, f)] for w in weeks] for f in FAMILIES]
+        series = [(f.capitalize(), i + 1) for i, f in enumerate(FAMILIES)]
+        labels = [w.strftime("%b %d") for w in weeks]
+        tips = [f"Week of {w.isoformat()}: " + " · ".join(f"{f} {money(fam[(w, f)])}" for f in FAMILIES) for w in weeks]
+        rows = [[w.isoformat()] + [money(fam[(w, f)]) for f in FAMILIES] for w in weeks]
+        sec.append(figure("Estimated spend per week by model family", "Weeks start on Monday (UTC); the last week is partial", series,
+                          stacked_bars(labels, series, matrix, tips, lambda v: "$" + f"{v:,.0f}"),
+                          ["Week of"] + [f.capitalize() for f in FAMILIES], rows))
+
+    # Cache read share
+    sec.append("<h2>Cache</h2>")
+    share = []
+    for w in weeks:
+        ms = [m for s in in_weeks if s["date"] - dt.timedelta(days=s["date"].weekday()) == w for m in s["models"]]
+        total = sum(m["input"] + m["cache_read"] + m["cw"] for m in ms)
+        share.append(sum(m["cache_read"] for m in ms) / total if total else None)
+    if all(v is None for v in share):
+        sec.append(empty("Cache read share per week", "No token counts in this range."))
+    else:
+        labels = [w.strftime("%b %d") for w in weeks]
+        tips = [f"Week of {w.isoformat()}: " + (pct(v) if v is not None else "no tokens") for w, v in zip(weeks, share)]
+        sec.append(figure("Cache read share per week", "Share of input tokens served from the prompt cache", [("Cache read share", 1)],
+                          line_chart(labels, [("Cache read share", 1, share)], 1.0, 0.25, lambda v: f"{v * 100:.0f}%", tips,
+                                     end_label=pct),
+                          ["Week of", "Cache read share"], [[w.isoformat(), pct(v) if v is not None else "n/a"] for w, v in zip(weeks, share)]))
+
+    # Plan quota
+    sec.append("<h2>Plan quota</h2>")
+    qdays = {}
+    for q in quota:
+        d = dt.datetime.fromtimestamp(q["ts"], dt.timezone.utc).date()
+        if day_list[0] <= d <= today:
+            slot = qdays.setdefault(d, {"five": None, "seven": None})
+            for k in ("five", "seven"):
+                if q[k] is not None:
+                    slot[k] = max(q[k], slot[k] if slot[k] is not None else 0)
+    if not qdays:
+        sec.append(empty("Plan quota used", "No quota readings in this range; they are logged while an interactive session is open."))
+    else:
+        five = [qdays.get(d, {}).get("five") for d in day_list]
+        seven = [qdays.get(d, {}).get("seven") for d in day_list]
+        top = max(v for v in five + seven if v is not None)
+        ymax, step = nice_ceiling(max(top, 10))
+        ymax = min(ymax, 100.0) if top <= 100 else ymax
+        step = min(step, ymax / 2) if ymax < 100 else step
+        labels = [d.strftime("%b %d") for d in day_list]
+        f = lambda v: "no reading" if v is None else f"{v:g}%"
+        tips = [f"{d.isoformat()}: 5-hour peak {f(a)} · 7-day peak {f(b)}" for d, a, b in zip(day_list, five, seven)]
+        series = [("5-hour window", 1), ("7-day window", 2)]
+        sec.append(figure("Plan quota used", "Highest reading each day (UTC), percent of the plan limit", series,
+                          line_chart(labels, [("5-hour window", 1, five), ("7-day window", 2, seven)], ymax, step, lambda v: f"{v:g}%", tips),
+                          ["Date", "5-hour peak", "7-day peak"], [[d.isoformat(), f(a), f(b)] for d, a, b in zip(day_list, five, seven)]))
+
+    # Delivery from weekly reports
+    sec.append("<h2>Delivery</h2>")
+    names = ["Follow-up fix rate, 7 days", "Follow-up fix rate, 14 days", "Failed-check share",
+             "No-mistakes first-pass rate"]
+
+    def dig(obj, *path):
+        for key in path:
+            obj = obj.get(key) if isinstance(obj, dict) else None
+        return number(obj)
+
+    by_week = {}
+    for r in sorted((r for r in reports if r["window"] == "weekly"), key=lambda r: r["date"]):
+        delivery = r["data"].get("delivery")
+        vals = by_week.setdefault(r["date"], [None] * len(names))
+        for i, path in enumerate((("github", "followup", "d7", "rate"), ("github", "followup", "d14", "rate"),
+                                  ("github", "failed_check_share"), ("no_mistakes", "first_pass_rate"))):
+            found = dig(delivery, *path)
+            if found is not None:
+                vals[i] = found
+        # A report run right after its week ends has had no time to see
+        # follow-ups; the next report carries that week's settled figures.
+        week_before = (dt.date.fromisoformat(r["date"]) - dt.timedelta(days=7)).isoformat()
+        earlier = by_week.setdefault(week_before, [None] * len(names))
+        for i, key in enumerate(("d7", "d14")):
+            settled = dig(delivery, "github", "followup_previous", key, "rate")
+            if settled is not None:
+                earlier[i] = settled
+    weekly = [(day, vals) for day, vals in sorted(by_week.items()) if any(v is not None for v in vals)]
+    if not weekly:
+        sec.append(empty("Delivery rates by week", "No weekly reports carry delivery numbers yet."))
+    else:
+        labels = [d for d, _ in weekly]
+        series = [(n, i + 1) for i, n in enumerate(names)]
+        lines = [(n, i + 1, [v[i] for _d, v in weekly]) for i, n in enumerate(names)]
+        top = max(v for _n, _c, vs in lines for v in vs if v is not None)
+        ymax, step = nice_ceiling(max(top * 1.1, 0.1))
+        tips = [f"Week of {d}: " + " · ".join(f"{n} {pct(v) if v is not None else 'n/a'}" for (n, _c, vs) in lines for v in [vs[i]]) for i, (d, _v) in enumerate(weekly)]
+        sec.append(figure("Delivery rates by week", "From the stored weekly reports; follow-up rates settle a week later, so the newest week is provisional", series,
+                          line_chart(labels, lines, ymax, step, lambda v: f"{v * 100:.0f}%", tips),
+                          ["Week of"] + [n for n, _c in series], [[d] + [pct(x) if x is not None else "n/a" for x in v] for d, v in weekly]))
+
+    # Flagged days
+    sec.append("<h2>Flagged days</h2>")
+    flagged = []
+    for r in sorted((r for r in reports if r["window"] == "daily"), key=lambda r: r["date"], reverse=True):
+        flags = r["data"].get("flags")
+        for fl in flags if isinstance(flags, list) else []:
+            if isinstance(fl, dict):
+                flagged.append((r["date"], fl))
+    flagged = [x for x in flagged if x[0] >= day_list[0].isoformat()][:MAX_FLAG_ROWS]
+    if not flagged:
+        sec.append(empty("Flagged days", "No daily report in this range raised a flag."))
+    else:
+        show = lambda v: plain(number(v)) if number(v) is not None else "n/a"
+        rows = "".join(f"<tr><td>{esc(d)}</td><td>{esc(str(fl.get('severity'))[:ID_SHOW])}</td><td>{esc(str(fl.get('id'))[:ID_SHOW])}</td>"
+                       f"<td>{esc(str(fl.get('metric'))[:ID_SHOW])}</td><td>{esc(show(fl.get('value')))}</td><td>{esc(show(fl.get('baseline')))}</td></tr>"
+                       for d, fl in flagged)
+        sec.append('<section class="chart"><h3>Flagged days</h3><p class="sub">Most recent first; the full text is in the daily report</p>'
+                   '<div class="scroll"><table><thead><tr><th>Date</th><th>Severity</th><th>Flag</th><th>Metric</th><th>Value</th><th>Baseline</th></tr></thead>'
+                   f"<tbody>{rows}</tbody></table></div></section>")
+
+    # Where the spend went
+    sec.append("<h2>Where the spend went</h2>")
+    recent = [s for s in sessions if now_ts - 30 * DAY < s["ts"] <= now_ts]
+
+    def top_table(title, key, none_label):
+        agg = {}
+        for s in recent:
+            if key == "model":
+                # A session counts once per model it used; its spend is that model's share.
+                per = {}
+                for m in s["models"]:
+                    per[m["id"]] = per.get(m["id"], 0.0) + m["cost"]
+                items = per.items()
+            else:
+                items = [(s[key] or none_label, s["cost"])]
+            for name, cost in items:
+                a = agg.setdefault(name, [0, 0.0])
+                a[0] += 1
+                a[1] += cost
+        ranked = sorted(agg.items(), key=lambda kv: (-kv[1][1], kv[0]))[:TOP_N]
+        body = "".join(f"<tr><td>{esc(str(n)[:ID_SHOW])}</td><td>{c}</td><td>{esc(money(v))}</td></tr>" for n, (c, v) in ranked)
+        return f'<div class="chart"><h3>{esc(title)}</h3><table><thead><tr><th>Name</th><th>Sessions</th><th>Spend</th></tr></thead><tbody>{body}</tbody></table></div>'
+    if not recent:
+        sec.append(empty("Repos and pipelines", "No sessions in the last 30 days."))
+    else:
+        sec.append('<div class="cols">' + top_table("Repos, last 30 days", "repo", "(no repo)") + top_table("Pipelines, last 30 days", "pipeline", "(interactive or other)")
+                   + top_table("Models, last 30 days", "model", "") + "</div>")
+
+    sec.append("<h2>Reports</h2>")
+    sec.append(reports_section(report_pages))
+
+    generated = am.iso(now_ts)
+    return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>Agent metrics trends</title><style>" + css() + "</style></head><body><main>"
+            "<h1>Agent metrics trends</h1>"
+            f'<p class="lede">Last 7 days against the 7 before, then trends over the last {days} days. <a href="delivery.html">Delivery page</a>.</p>'
+            + "".join(sec)
+            + f"<footer>Dollar figures are list-price estimates, not a bill; on a subscription they are an index of relative use. Generated {esc(generated)}.</footer>"
+            "</main><div id=\"tip\" hidden></div><script>" + SCRIPT + "</script></body></html>\n"), len(in_days)
+
+
+# ── Delivery page ────────────────────────────────────────────────────────────
+
+DELIVERY_KINDS = ("captain-log", "captain-reviews", "captain-approvals", "captain-rollouts", "eval-outcomes", "eval-assignments")
+MAX_REASON_ROWS = 12
+REASON_ACTIONS = ("blocked", "waiting", "needs-human")
+TIER_SERIES = (("R0", 1), ("R1", 2), ("R2", 3), ("R3", 4), ("Unknown", 5))
+APPROVAL_SERIES = (("Attempted", 1), ("Confirmed", 3), ("Withdrawn", 2), ("Other", 5))
+
+
+def load_delivery(lo_month):
+    """The mirrored ledgers by kind, each row with a `ts`. A malformed row fails the build.
+    The captain log is read whole: a pull request's first sighting may predate the chart range."""
+    out = {}
+    for kind in DELIVERY_KINDS:
+        rows = []
+        for path in month_files(f"delivery/{kind}", "" if kind == "captain-log" else lo_month):
+            for r in load_json_lines(path):
+                ts = am.parse_ts(r.get("at"))
+                if ts is None:
+                    unreadable(path, f"a row has at {r.get('at')!r}")
+                rows.append({**r, "ts": ts, "date": dt.datetime.fromtimestamp(ts, dt.timezone.utc).date()})
+        out[kind] = rows
+    return out
+
+
+def median(values):
+    v = sorted(values)
+    if not v:
+        return None
+    mid = len(v) // 2
+    return v[mid] if len(v) % 2 else (v[mid - 1] + v[mid]) / 2
+
+
+def hours(v):
+    return "n/a" if v is None else f"{v:.1f} h"
+
+
+def merges_of(log):
+    """One merge per pull request: the first live `merged` decision."""
+    seen = {}
+    for r in sorted((r for r in log if r.get("action") == "merged" and r.get("mode") == "live"), key=lambda r: r["ts"]):
+        seen.setdefault((r.get("repo"), r.get("pr")), r)
+    return list(seen.values())
+
+
+def time_to_merge(log, merged):
+    """Hours from the captain first seeing a pull request to its merge. This is not the PR's age:
+    the ledger starts when the captain did."""
+    first = {}
+    for r in log:
+        k = (r.get("repo"), r.get("pr"))
+        first[k] = min(first.get(k, r["ts"]), r["ts"])
+    out = []
+    for m in merged:
+        h = (m["ts"] - first[(m.get("repo"), m.get("pr"))]) / 3600
+        out.append((m, h))
+    return out
+
+
+def reason_label(r):
+    extra = f" ({r['detail']})" if r.get("detail") else f" ({r['n']})" if r.get("n") is not None else ""
+    return f"{r.get('reason', 'other')}{extra}"
+
+
+def share(n, d):
+    return "n/a" if not d else pct(n / d)
+
+
+def scoreboard(outcomes):
+    groups = {}
+    for o in outcomes:
+        groups.setdefault((o.get("lane") or "(none)", o.get("model") or "(none)"), []).append(o)
+    rows = []
+    for (lane, model), g in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        done = [o for o in g if o.get("status") == "completed"]
+        ci = [o["ci_first_pass"] for o in g if isinstance(o.get("ci_first_pass"), bool)]
+        merged = [o for o in g if o.get("merged") is True]
+        found = [o["review_findings"] for o in g if am.is_amount(o.get("review_findings"))]
+        dur = [o["duration_s"] for o in g if am.is_amount(o.get("duration_s"))]
+        rows.append([lane, model, len(g), share(len(done), len(g)), share(sum(ci), len(ci)), len(merged),
+                     f"{sum(found) / len(found):.1f}" if found else "n/a",
+                     f"{median(dur) / 60:.1f} min" if dur else "n/a"])
+    return rows
+
+
+def table(header, rows):
+    return ('<div class="scroll"><table><thead><tr>' + "".join(f"<th>{esc(h)}</th>" for h in header) + "</tr></thead><tbody>"
+            + "".join("<tr>" + "".join(f"<td>{esc(c)}</td>" for c in r) + "</tr>" for r in rows) + "</tbody></table></div>")
+
+
+def render_delivery(data, quota, days, now):
+    now_ts = now.timestamp()
+    today = now.date()
+    day_list = [today - dt.timedelta(days=i) for i in range(days - 1, -1, -1)]
+    monday = today - dt.timedelta(days=today.weekday())
+    first_week = day_list[0] - dt.timedelta(days=day_list[0].weekday())
+    weeks = [first_week + dt.timedelta(weeks=i) for i in range((monday - first_week).days // 7 + 1)]
+    labels = [d.strftime("%b %d") for d in day_list]
+    in_range = lambda r: day_list[0] <= r["date"] <= today
+    log = [r for r in data["captain-log"] if r["ts"] <= now_ts]
+    every_merge = merges_of(log)
+    merged = [m for m in every_merge if in_range(m)]
+    sec = []
+
+    # Tiles compare two fixed 7-day windows, whatever the chart range.
+    cur = [m for m in every_merge if now_ts - 7 * DAY < m["ts"]]
+    prev = [m for m in every_merge if now_ts - 14 * DAY < m["ts"] <= now_ts - 7 * DAY]
+    ttm_all = time_to_merge(log, every_merge)
+    ttm = lambda lo, hi: median([h for m, h in ttm_all if lo < m["ts"] <= hi])
+    approvals = [a for a in data["captain-approvals"] if a.get("status") == "confirmed"]
+    appr = lambda lo, hi: sum(1 for a in approvals if lo < a["ts"] <= hi)
+    sec.append('<div class="tiles">'
+               + tile("Merges, 7 days", str(len(cur)), tile_change(len(cur), len(prev)))
+               + tile("Median time to merge, 7 days", hours(ttm(now_ts - 7 * DAY, now_ts)),
+                      f"before: {hours(ttm(now_ts - 14 * DAY, now_ts - 7 * DAY))}")
+               + tile("Approvals, 7 days", str(appr(now_ts - 7 * DAY, now_ts)), f"before: {appr(now_ts - 14 * DAY, now_ts - 7 * DAY)}")
+               + "</div>")
+
+    sec.append("<h2>Merges</h2>")
+    if not merged:
+        sec.append(empty("Merges per day, by tier", f"The merge captain merged nothing in the last {days} days."))
+    else:
+        tiers = [name for name, _ in TIER_SERIES[:4]]
+        by = {(d, t): 0 for d in day_list for t in tiers + ["Unknown"]}
+        for m in merged:
+            by[(m["date"], m["tier"] if m.get("tier") in tiers else "Unknown")] += 1
+        names = [s for s in TIER_SERIES if s[0] != "Unknown" or any(by[(d, "Unknown")] for d in day_list)]
+        matrix = [[by[(d, n)] for d in day_list] for n, _ in names]
+        tips = [f"{d.isoformat()}: " + " · ".join(f"{n} {by[(d, n)]}" for n, _ in names) for d in day_list]
+        sec.append(figure("Merges per day, by tier", f"Last {days} days, UTC, pull requests the merge captain merged, by risk tier",
+                          list(names), stacked_bars(labels, list(names), matrix, tips, lambda v: f"{v:g}"),
+                          ["Date"] + [n for n, _ in names], [[d.isoformat()] + [by[(d, n)] for n, _ in names] for d in day_list]))
+
+        week_h = {w: [] for w in weeks}
+        for m, h in ttm_all:
+            w = m["date"] - dt.timedelta(days=m["date"].weekday())
+            if w in week_h and in_range(m):
+                week_h[w].append(h)
+        vals = [median(week_h[w]) for w in weeks]
+        if any(v is not None for v in vals):
+            top = max(v for v in vals if v is not None)
+            ymax, step = nice_ceiling(max(top, 1))
+            tips = [f"Week of {w.isoformat()}: median {hours(v)} over {len(week_h[w])} merges" for w, v in zip(weeks, vals)]
+            sec.append(figure("Median time to merge per week", "Hours from the captain first seeing a pull request to its merge",
+                              [("Median hours", 1)], line_chart([w.strftime("%b %d") for w in weeks], [("Median hours", 1, vals)], ymax, step,
+                                                                lambda v: f"{v:g}", tips, end_label=hours),
+                              ["Week of", "Median", "Merges"], [[w.isoformat(), hours(v), len(week_h[w])] for w, v in zip(weeks, vals)]))
+
+    sec.append("<h2>Review</h2>")
+    outcomes = [o for o in data["eval-outcomes"] if in_range(o)]
+    rated = [o for o in outcomes if am.is_amount(o.get("review_findings"))]
+    if not rated:
+        sec.append(empty("Review findings per outcome", "No outcome in range records a finding count."))
+    else:
+        wk = {w: [] for w in weeks}
+        for o in rated:
+            w = o["date"] - dt.timedelta(days=o["date"].weekday())
+            if w in wk:
+                wk[w].append(o["review_findings"])
+        vals = [sum(wk[w]) / len(wk[w]) if wk[w] else None for w in weeks]
+        top = max(v for v in vals if v is not None)
+        ymax, step = nice_ceiling(max(top, 1))
+        tips = [f"Week of {w.isoformat()}: " + (f"{v:.1f} findings over {len(wk[w])} outcomes" if v is not None else "no outcomes") for w, v in zip(weeks, vals)]
+        sec.append(figure("Review findings per outcome", "Mean findings recorded on delegated outcomes, by week of the outcome",
+                          [("Mean findings", 1)], line_chart([w.strftime("%b %d") for w in weeks], [("Mean findings", 1, vals)], ymax, step,
+                                                             lambda v: f"{v:g}", tips),
+                          ["Week of", "Mean findings", "Outcomes"],
+                          [[w.isoformat(), "n/a" if v is None else f"{v:.1f}", len(wk[w])] for w, v in zip(weeks, vals)]))
+
+    ap = [a for a in data["captain-approvals"] if in_range(a)]
+    if not ap:
+        sec.append(empty("Approvals per day", "The merge captain recorded no approvals in range."))
+    else:
+        known = {"attempted": "Attempted", "confirmed": "Confirmed", "withdrawn": "Withdrawn"}
+        by = {(d, n): 0 for d in day_list for n, _ in APPROVAL_SERIES}
+        for a in ap:
+            by[(a["date"], known.get(a.get("status"), "Other"))] += 1
+        names = [s for s in APPROVAL_SERIES if s[0] != "Other" or any(by[(d, "Other")] for d in day_list)]
+        matrix = [[by[(d, n)] for d in day_list] for n, _ in names]
+        tips = [f"{d.isoformat()}: " + " · ".join(f"{n} {by[(d, n)]}" for n, _ in names) for d in day_list]
+        sec.append(figure("Approvals per day", "Approvals by state; a confirmed approval is the one that counts", list(names),
+                          stacked_bars(labels, list(names), matrix, tips, lambda v: f"{v:g}"),
+                          ["Date"] + [n for n, _ in names], [[d.isoformat()] + [by[(d, n)] for n, _ in names] for d in day_list]))
+
+    sec.append("<h2>Blocked reasons</h2>")
+    recent = [r for r in log if r.get("mode") == "live" and r.get("action") in REASON_ACTIONS and now_ts - 30 * DAY < r["ts"]]
+    if not recent:
+        sec.append(empty("Why pull requests wait", "No blocked, waiting or needs-human decisions in the last 30 days."))
+    else:
+        agg = {}
+        for r in recent:
+            a = agg.setdefault((r["action"], reason_label(r)), {"prs": set(), "last": 0})
+            a["prs"].add((r.get("repo"), r.get("pr")))
+            a["last"] = max(a["last"], r["ts"])
+        ranked = sorted(agg.items(), key=lambda kv: (-len(kv[1]["prs"]), kv[0]))[:MAX_REASON_ROWS]
+        sec.append('<div class="chart"><h3>Why pull requests wait</h3><p class="sub">Distinct pull requests per decision, last 30 days, live runs</p>'
+                   + table(["Decision", "Reason", "Pull requests", "Last seen"],
+                           [[a, label, len(v["prs"]), am.iso(v["last"])] for (a, label), v in ranked]) + "</div>")
+
+    rollouts = [r for r in data["captain-rollouts"] if in_range(r)]
+    if rollouts:
+        sec.append("<h2>Rollouts</h2>")
+        agg = {}
+        for r in rollouts:
+            a = agg.setdefault(r.get("state") or "unknown", [0, 0, 0, 0])
+            a[0] += 1
+            a[1] += 0 if r.get("closed") else 1
+            a[2] += r.get("failures") or 0
+            a[3] = max(a[3], am.parse_ts(r.get("checked")) or r["ts"])
+        sec.append('<div class="chart"><h3>Rollout states</h3><p class="sub">Latest state of each pull request merged in range</p>'
+                   + table(["State", "Pull requests", "Open", "Failure records", "Last checked"],
+                           [[st, n, o, f, am.iso(t)] for st, (n, o, f, t) in sorted(agg.items())]) + "</div>")
+
+    sec.append("<h2>Lanes and models</h2>")
+    if not outcomes:
+        sec.append(empty("Lane scoreboard", f"No delegated outcomes in the last {days} days."))
+    else:
+        sec.append('<div class="chart"><h3>Lane scoreboard</h3><p class="sub">Delegated outcomes in range; shares use only outcomes that report the field</p>'
+                   + table(["Lane", "Model", "Outcomes", "Completed", "CI first pass", "Merged", "Mean findings", "Median duration"],
+                           scoreboard(outcomes)) + "</div>")
+        verdicts = {}
+        for v in (r for r in data["captain-reviews"] if in_range(r)):
+            verdicts[(v.get("lane") or "(none)", v.get("verdict") or "(none)")] = verdicts.get((v.get("lane") or "(none)", v.get("verdict") or "(none)"), 0) + 1
+        if verdicts:
+            sec.append('<div class="chart"><h3>Captain reviews by lane</h3>'
+                       + table(["Lane", "Verdict", "Reviews"], [[l, v, n] for (l, v), n in sorted(verdicts.items())]) + "</div>")
+
+    sec.append("<h2>Quota burn</h2>")
+    qdays = {}
+    for q in quota:
+        d = dt.datetime.fromtimestamp(q["ts"], dt.timezone.utc).date()
+        if day_list[0] <= d <= today and q["seven"] is not None:
+            qdays[d] = max(q["seven"], qdays.get(d, 0))
+    given = {}
+    for a in data["eval-assignments"]:
+        if in_range(a):
+            given[a["date"]] = given.get(a["date"], 0) + 1
+    if not qdays:
+        sec.append(empty("Weekly plan quota and assignments", "No weekly quota readings in range."))
+    else:
+        seven = [qdays.get(d) for d in day_list]
+        top = max(v for v in seven if v is not None)
+        ymax, step = nice_ceiling(max(top, 10))
+        ymax = min(ymax, 100.0) if top <= 100 else ymax
+        step = min(step, ymax / 2) if ymax < 100 else step
+        f = lambda v: "no reading" if v is None else f"{v:g}%"
+        tips = [f"{d.isoformat()}: 7-day peak {f(v)} · {given.get(d, 0)} assignments" for d, v in zip(day_list, seven)]
+        sec.append(figure("Weekly plan quota and assignments", "Highest 7-day reading each day (UTC); the tooltip adds agent-pace assignments that day",
+                          [("7-day window", 2)], line_chart(labels, [("7-day window", 2, seven)], ymax, step, lambda v: f"{v:g}%", tips),
+                          ["Date", "7-day peak", "Assignments"], [[d.isoformat(), f(v), given.get(d, 0)] for d, v in zip(day_list, seven)]))
+
+    return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>Agent delivery</title><style>" + css() + "</style></head><body><main>"
+            '<p><a href="./">Back to trends</a></p><h1>Agent delivery</h1>'
+            f'<p class="lede">What the merge captain and the delegated lanes delivered over the last {days} days. '
+            "Only the captain's merges are counted; a pull request merged by hand is not here.</p>"
+            + "".join(sec)
+            + f"<footer>Mirrored from the merge-captain and agent-eval ledgers. Generated {esc(am.iso(now_ts))}.</footer>"
+            "</main><div id=\"tip\" hidden></div><script>" + SCRIPT + "</script></body></html>\n")
+
+
+# ── Commands ─────────────────────────────────────────────────────────────────
+
+def cmd_home(_args):
+    site = am.STORE / "site" / "index.html"
+    out = {"store": am.tilde(am.STORE) if am.store_exists() else f"{am.tilde(am.STORE)} (missing)"}
+    out["page"] = am.tilde(site) if site.exists() else "not built yet"
+    if site.exists():
+        out["built_at"] = am.iso(site.stat().st_mtime)
+    out["help"] = ["agent-trends build --dry-run: render to a temp dir and print the path",
+                   "agent-trends build: write site/index.html in the store, commit and push"]
+    am.emit(out)
+
+
+def write_atomic(target, text):
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(target)
+    except BaseException:
+        # A leftover .tmp is outside the stale-page sweep and would be committed by a later publish.
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def write_site(directory, page, report_pages, delivery_page=None):
+    """index.html, delivery.html and one page per stored report. Pages whose report is gone
+    are removed so the site never links or serves a stale report."""
+    directory.mkdir(parents=True, exist_ok=True)
+    write_atomic(directory / "index.html", page)
+    if delivery_page is not None:
+        write_atomic(directory / "delivery.html", delivery_page)
+    reports = directory / "reports"
+    wanted = {f"{d}-{w}.html": t for d, w, t in report_pages}
+    if wanted:
+        reports.mkdir(exist_ok=True)
+        for name, text in wanted.items():
+            write_atomic(reports / name, report_page(name[:10], name[11:-5], text))
+    if reports.is_dir():
+        for old in reports.glob("*.html.tmp"):
+            if REPORT_MD.fullmatch(old.name[:-9] + ".md"):
+                old.unlink()
+        for old in reports.glob("*.html"):
+            if REPORT_MD.fullmatch(old.name[:-5] + ".md") and old.name not in wanted:
+                old.unlink()
+        if not any(reports.iterdir()):
+            reports.rmdir()
+    return directory / "index.html"
+
+
+def month_floor(days):
+    return (am.now().date() - dt.timedelta(days=max(days, 30) + 7)).strftime("%Y-%m")
+
+
+def build_delivery(days):
+    lo_month = month_floor(days)
+    return render_delivery(load_delivery(lo_month), load_quota(lo_month), days, am.now())
+
+
+def build_page(days):
+    now = am.now()
+    lo_month = month_floor(days)
+    report_pages = load_report_markdown()
+    page, count = render(load_sessions(lo_month), load_quota(lo_month), load_providers(lo_month), load_reports(), report_pages, days, now)
+    return page, count, report_pages, build_delivery(days)
+
+
+def cmd_build(args):
+    if not 1 <= args.days <= MAX_DAYS:
+        usage_error(f"--days must be between 1 and {MAX_DAYS}")
+    if args.out and args.dry_run:
+        usage_error("--out and --dry-run both pick the destination; use one")
+    am.require_store()
+    only = args.delivery_only
+    if args.out or args.dry_run:
+        directory = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="agent-trends-"))
+        if only:
+            directory.mkdir(parents=True, exist_ok=True)
+            write_atomic(directory / "delivery.html", build_delivery(args.days))
+            am.emit({"path": str(directory / "delivery.html"), "published": False})
+            return 0
+        page, count, report_pages, delivery = build_page(args.days)
+        am.emit({"path": str(write_site(directory, page, report_pages, delivery)), "sessions_charted": count, "published": False})
+        return 0
+    with am.Lock():
+        if am.has_upstream():
+            pulled = am.git("pull", "--ff-only", "--quiet", check=False)
+            if pulled.returncode != 0:
+                detail = (pulled.stderr or pulled.stdout).strip().splitlines()
+                am.die(am.EXIT_FAIL, f"git pull failed: {detail[-1] if detail else pulled.returncode}",
+                       f"Resolve it in {am.tilde(am.STORE)} and re-run")
+        site = am.STORE / "site"
+        if only:
+            site.mkdir(exist_ok=True)
+            write_atomic(site / "delivery.html", build_delivery(args.days))
+            target, count = site / "delivery.html", None
+            # File scope: another tool's unfinished index or report page under site/ is not ours to commit.
+            scope = ("site/delivery.html",)
+        else:
+            page, count, report_pages, delivery = build_page(args.days)
+            target = write_site(site, page, report_pages, delivery)
+            scope = ("site",)
+        result = am.publish(f"site: {am.now().strftime('%Y-%m-%d')}", dirs=scope)
+    am.emit({"path": am.tilde(target), **({} if count is None else {"sessions_charted": count}), **result})
+    return 1 if "error" in result else 0
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        usage_error(message, f"Run `{self.prog} --help`")
+
+
+def build_parser():
+    p = Parser(prog="agent-trends", description=__doc__.split("\n\n")[0])
+    p.set_defaults(func=cmd_home)
+    p.add_argument("-v", "--version", action="version", version=VERSION)
+    sub = p.add_subparsers(metavar="command", parser_class=Parser)
+    b = sub.add_parser("build", help="render the trends page; publish it unless --out or --dry-run")
+    b.set_defaults(func=cmd_build)
+    b.add_argument("--days", type=int, default=DEFAULT_DAYS, metavar="N", help=f"chart range in days, 1 to {MAX_DAYS} (default 90)")
+    b.add_argument("--delivery-only", action="store_true",
+                   help="render only delivery.html (reads the delivery mirror and quota, not sessions or reports): cheap enough for a short timer")
+    b.add_argument("--dry-run", action="store_true", help="write to a temp dir, print the path, publish nothing")
+    b.add_argument("--out", metavar="DIR", help="write DIR/index.html and DIR/reports/ instead of the store; publish nothing")
+    return p
+
+
+def main(argv):
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except (ArithmeticError, TypeError, ValueError, KeyError, AttributeError) as e:
+        # A store value the checks above did not foresee: report it, no traceback, no page.
+        am.die(am.EXIT_USAGE, f"the store holds a value agent-trends cannot render: {type(e).__name__}: {e}",
+               "Run with a different --out to inspect, or check the newest session, quota and report files")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

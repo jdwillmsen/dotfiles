@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# CLIs the agent skills drive. Each row declares the version this repo wants,
+# so an upgrade is a reviewable one-line edit to .chezmoidata.yaml rather than
+# an invisible "whatever landed on the box first" — and because the declared
+# version is rendered into this script, bumping it is also what re-triggers
+# the run. run_onchange_ rather than run_once_ for the reverse direction:
+# run_once_ keys on the content hash it has *ever* run, so rolling a pin back
+# to a version this machine already applied is silently a no-op, which is the
+# one thing a pin must not be.
+
+# Bare digits from a tool's own `--version`, or empty when it is absent or
+# answers nothing version-shaped. Declared versions carry whatever prefix the
+# vendor tags with, so comparisons strip a leading `v` from both sides.
+installed_version() {
+    local name=$1 out
+    command -v "$name" &>/dev/null || return 0
+    out="$("$name" --version 2>/dev/null | head -n1)" || true
+    printf '%s' "$out" | grep -oE '[0-9]+\.[0-9]+[0-9A-Za-z.+-]*' | head -n1 || true
+}
+
+# The vendor installers resolve their own version from a "latest" endpoint and
+# accept no version input, so a declared pin can only be checked after the
+# fact, never handed to them. Saying so out loud is what stops the declared
+# value from quietly becoming fiction on a machine that overshot it.
+confirm_version() {
+    local name=$1 want=$2 got
+    got="$(installed_version "$name")"
+    if [ -z "$got" ]; then
+        echo "$name: installed, but its version could not be read"
+    elif [ "${got#v}" != "${want#v}" ]; then
+        echo "$name: now at $got, but $want is declared — reconcile .chezmoidata.yaml"
+    else
+        echo "$name: now at $want"
+    fi
+}
+{{ range .agentClis }}
+want={{ .version | quote }}
+have="$(installed_version {{ .name | quote }})"
+echo "{{ .name }}: installed ${have:-none}, declared $want"
+if [ -n "$have" ] && [ "${have#v}" = "${want#v}" ]; then
+    echo "{{ .name }} is at the declared version — nothing to do"
+{{- if eq .kind "npm" }}
+elif command -v npm &>/dev/null; then
+    pkg={{ .package | quote }}
+{{- if hasKey . "replaces" }}
+    # Another package owns this binary name, so npm would fail with EEXIST;
+    # removing it first is a no-op when it is already gone.
+    npm uninstall -g {{ .replaces | quote }} || echo "{{ .name }}: could not remove {{ .replaces }}"
+{{- end }}
+    if npm install -g{{ if hasKey . "allowScripts" }} --allow-scripts="$pkg"{{ end }} "$pkg@${want#v}"; then
+        confirm_version {{ .name | quote }} "$want"
+    else
+        echo "{{ .name }} npm install failed"
+{{- if hasKey . "replaces" }}
+        # The replaced package was already removed; put it back so callers that
+        # spawn the binary by bare name are not left without one.
+        npm install -g {{ .replaces | quote }} || echo "{{ .name }}: could not restore {{ .replaces }}"
+{{- end }}
+    fi
+else
+    echo "{{ .name }} requires npm — install node first"
+{{- else if eq .kind "script" }}
+{{- if eq $.chezmoi.os "windows" }}
+elif command -v powershell &>/dev/null; then
+    # The vendor ships separate POSIX and Windows installers; the .ps1 places a
+    # native binary that Git Bash then sees on PATH.
+    if powershell -NoProfile -Command "irm {{ .windowsUrl }} | iex"; then
+        confirm_version {{ .name | quote }} "$want"
+    else
+        echo "{{ .name }} install failed"
+    fi
+else
+    echo "{{ .name }} requires powershell on Windows"
+{{- else }}
+elif command -v curl &>/dev/null; then
+    if curl -fsSL {{ .posixUrl | quote }} | {{ if hasKey . "shell" }}{{ .shell }}{{ else }}sh{{ end }}; then
+        confirm_version {{ .name | quote }} "$want"
+    else
+        echo "{{ .name }} install failed"
+    fi
+else
+    echo "{{ .name }} requires curl"
+{{- end }}
+{{- end }}
+fi
+{{- if hasKey . "selfUpdate" }}
+# The installer above lands on the latest stable release; a pin past it is
+# reached through the tool's own updater, which also restarts its daemon and
+# refuses to while a pipeline run is active.
+have="$(installed_version {{ .name | quote }})"
+if [ -n "$have" ] && [ "${have#v}" != "${want#v}" ]; then
+    if {{ .name }} {{ .selfUpdate }}; then
+        got="$(installed_version {{ .name | quote }})"
+        # The updater reports success when nothing newer is out yet, so a pin
+        # ahead of the newest release is still short here. This script will
+        # not re-run until the data changes, so say how to finish by hand.
+        if [ -n "$got" ] && [ "$(printf '%s\n%s\n' "${got#v}" "${want#v}" | sort -V | head -n1)" = "${got#v}" ] &&
+            [ "${got#v}" != "${want#v}" ]; then
+            echo "{{ .name }}: now at $got, below the declared $want — run '{{ .name }} {{ .selfUpdate }}' once $want is published; the next chezmoi apply then finishes the setup"
+        else
+            confirm_version {{ .name | quote }} "$want"
+        fi
+    else
+        echo "{{ .name }} {{ .selfUpdate }} failed — run it once no pipeline run is active; the next chezmoi apply then finishes the setup"
+    fi
+fi
+{{- end }}
+{{ end }}
+# no-mistakes gates a repo, not a machine: `no-mistakes init` must be run inside
+# each repo you want routed through it, and that is also what installs the
+# /no-mistakes skill at user level. Deliberately not automated here — gating a
+# repo changes how its pushes work and is a per-repo decision.
+if command -v no-mistakes &>/dev/null; then
+    echo "note: run 'no-mistakes init' inside a repo to gate it (also installs the /no-mistakes skill)"
+fi
+
+echo "agent CLIs reconciled"

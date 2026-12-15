@@ -129,11 +129,13 @@ def sandboxed(cmd, wt, repo):
     other contents (ssh keys, gh and cloud credentials, .secret files) are not visible.
     The network stays open: the model API needs it."""
     home = Path.home()
-    # ~/.claude is read-only as a whole, so a setting, hook, skill or instruction that does
-    # not exist yet cannot be planted; only runtime state and the login stay writable.
-    state = [".credentials.json", "projects", "session-env", "shell-snapshots", "sessions",
-             "cache", "telemetry", "file-history", "plans", "state", "paste-cache", "history.jsonl"]
-    rw = [wt, repo / ".git"] + [home / ".claude" / n for n in state]
+    # ~/.claude is read-only as a whole, so nothing absent can be planted. Directories a host
+    # session later loads or sources (shell snapshots, memory under projects, session env)
+    # get a private tmpfs, so nothing written there outlives the run. Only the login file,
+    # which the CLI refreshes in place, is writable.
+    scratch = ["projects", "session-env", "shell-snapshots", "sessions", "cache", "telemetry",
+               "file-history", "plans", "state", "paste-cache"]
+    rw = [wt, repo / ".git", home / ".claude/.credentials.json"]
     # A later, narrower read-only bind wins: no hook or alias planted in the git dir.
     pinned = [repo / ".git/hooks", repo / ".git/config"]
     ro = [home / ".claude", home / "go", home / ".local", home / ".claude.json",
@@ -155,6 +157,9 @@ def sandboxed(cmd, wt, repo):
     for p in pinned:
         if p.exists():
             args += ["--ro-bind", str(p), str(p)]
+    for n in scratch:
+        if (home / ".claude" / n).is_dir():
+            args += ["--tmpfs", str(home / ".claude" / n)]
     return args + ["--chdir", str(wt), *cmd]
 
 

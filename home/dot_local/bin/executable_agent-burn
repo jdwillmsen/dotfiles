@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""agent-burn — spend plan quota that would otherwise expire unused.
+
+When the weekly Claude plan window is well behind its linear pace line and the
+five-hour window has room, take one task from a local queue and run it with
+`claude -p` in a fresh worktree on its own branch. The run may edit, test and
+commit. It never pushes and never opens a PR: the branch waits for a human or
+the ship pipeline. Calls no model unless a task is actually started.
+
+Queue: ~/.local/state/agent-burn/queue/<name>.md. The first line is
+`repo: <absolute path of a git checkout>`; an optional second line
+`base: <ref>` starts the branch from that ref instead of the default branch.
+The rest is the brief.
+
+  agent-burn status          the decision, with every gate's value
+  agent-burn run [--dry-run] run one queued task if the gates allow
+"""
+import argparse
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STATE = Path(os.environ.get("AGENT_BURN_STATE", Path.home() / ".local/state/agent-burn"))
+USAGE_LOG = Path(os.environ.get(
+    "AGENT_BURN_USAGE", Path.home() / ".local/state/agent-metrics/claudeai.jsonl"))
+WORKTREES = Path(os.environ.get("WT_BASE", Path.home() / "worktrees"))
+MIN_GAP_PCT = 10        # weekly used must trail the pace line by this many points
+MAX_FIVE_HOUR_PCT = 60  # leave the interactive session its room
+MAX_WEEKLY_PCT = 90
+MAX_READING_AGE_MIN = 90
+MAX_RUNS_PER_DAY = 4
+TASK_TIMEOUT_S = 75 * 60
+WEEK_H = 168.0
+
+# Denied even though Bash is otherwise allowed: nothing leaves the machine and
+# nothing outlives the worktree.
+DENY = ["Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(ssh:*)",
+        "Bash(scp:*)", "Bash(sudo:*)", "Bash(kubectl:*)", "Bash(rm -rf:*)"]
+
+RULES = """You are running unattended overnight. Rules:
+- Work only inside the current directory, a dedicated git worktree on its own branch.
+- Do not push, open PRs, call gh, or touch anything outside this directory.
+- Make small, logical commits with Conventional Commit messages, each ending with the trailers:
+  Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+  Assisted-by: claude:claude-sonnet-5-5
+- Run the project's own tests/linters before committing. If you cannot make them pass, say so.
+- Never guess at secrets or credentials. If the task is blocked or ambiguous, stop and explain.
+- Finish with a short summary: what changed, what you verified, what remains.
+
+TASK:
+"""
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def parse(ts):
+    return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def reading():
+    """Newest usage reading as (age_minutes, five_hour_pct, weekly_pct, hours_left)."""
+    last = None
+    with USAGE_LOG.open() as f:
+        for line in f:
+            if line.strip():
+                last = line
+    row = json.loads(last)
+    wins = {w["name"]: w for w in row["windows"]}
+    wk, five = wins["weekly"], wins["session_5h"]
+    age = (now() - parse(row["at"])).total_seconds() / 60
+    left = (parse(wk["resets_at"]) - now()).total_seconds() / 3600
+    return age, five["used_pct"], wk["used_pct"], left
+
+
+def runs_today():
+    log = STATE / "runs.jsonl"
+    if not log.exists():
+        return 0
+    today = now().date().isoformat()
+    return sum(1 for ln in log.read_text().splitlines() if f'"day": "{today}"' in ln)
+
+
+def decide():
+    d = {"now": now().isoformat(timespec="seconds")}
+    try:
+        age, five, weekly, left = reading()
+    except (OSError, ValueError, KeyError, TypeError):
+        d.update(go=False, reason="no usable usage reading")
+        return d
+    elapsed = max(0.0, min(100.0, (WEEK_H - left) / WEEK_H * 100))
+    queue = sorted((STATE / "queue").glob("*.md"))
+    d.update(reading_age_min=round(age), five_hour_pct=five, weekly_pct=weekly,
+             pace_line_pct=round(elapsed, 1), gap_pct=round(elapsed - weekly, 1),
+             hours_left=round(left, 1), queued=len(queue), runs_today=runs_today())
+    reasons = []
+    if age > MAX_READING_AGE_MIN:
+        reasons.append("usage reading is stale")
+    if elapsed - weekly < MIN_GAP_PCT:
+        reasons.append("weekly usage is not behind pace")
+    if five >= MAX_FIVE_HOUR_PCT:
+        reasons.append("five-hour window is busy")
+    if weekly >= MAX_WEEKLY_PCT:
+        reasons.append("weekly usage is near the cap")
+    if d["runs_today"] >= MAX_RUNS_PER_DAY:
+        reasons.append("daily run cap reached")
+    if not queue:
+        reasons.append("queue is empty")
+    d["go"] = not reasons
+    d["reason"] = "; ".join(reasons) or "go"
+    d["task"] = queue[0].name if queue else None
+    return d
+
+
+def sh(*cmd, cwd=None):
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def run_task(task: Path):
+    text = task.read_text()
+    m = re.match(r"repo:\s*(\S+)\s*\n(?:base:\s*(\S+)\s*\n)?", text)
+    if not m or not (Path(m[1]) / ".git").exists():
+        raise SystemExit(f"agent-burn: {task.name}: first line must be 'repo: <git checkout>'")
+    repo, brief = Path(m[1]), text[m.end():].strip()
+    owner = repo.parent.name
+    slug = re.sub(r"[^a-z0-9]+", "-", task.stem.lower()).strip("-")
+    stamp = now().strftime("%Y%m%d%H%M")
+    branch = f"chore/burn-{slug}-{stamp}"
+    wt = WORKTREES / owner / repo.name / f"burn-{slug}-{stamp}"
+    sh("git", "fetch", "-q", "origin", cwd=repo)
+    base = m[2] or sh("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo)
+    sh("git", "worktree", "add", "-q", str(wt), "-b", branch, base, cwd=repo)
+    running = STATE / "running"
+    running.mkdir(parents=True, exist_ok=True)
+    shutil.move(task, running / task.name)
+    logdir = STATE / "logs"
+    logdir.mkdir(parents=True, exist_ok=True)
+    log = logdir / f"{stamp}-{slug}.log"
+    cmd = ["claude", "-p", RULES + brief, "--model", "sonnet",
+           "--permission-mode", "acceptEdits", "--allowedTools", "Bash",
+           "--disallowedTools", *DENY, "--no-session-persistence"]
+    t0 = time.time()
+    try:
+        with log.open("w") as out:
+            rc = subprocess.run(cmd, cwd=wt, stdout=out, stderr=subprocess.STDOUT,
+                                timeout=TASK_TIMEOUT_S).returncode
+    except subprocess.TimeoutExpired:
+        rc = 124
+    commits = int(sh("git", "rev-list", "--count", f"{base}..HEAD", cwd=wt))
+    dest = STATE / ("done" if rc == 0 else "failed")
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.move(running / task.name, dest / task.name)
+    row = {"day": now().date().isoformat(), "task": task.name, "branch": branch,
+           "worktree": str(wt), "rc": rc, "commits": commits,
+           "minutes": round((time.time() - t0) / 60, 1), "log": str(log)}
+    with (STATE / "runs.jsonl").open("a") as f:
+        f.write(json.dumps(row) + "\n")
+    return row
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("status")
+    r = sub.add_parser("run")
+    r.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    if a.cmd is None:
+        ap.print_help()
+        return 0
+    (STATE / "queue").mkdir(parents=True, exist_ok=True)
+    d = decide()
+    if a.cmd == "status" or a.dry_run or not d["go"]:
+        print(json.dumps(d, indent=1))
+        return 0
+    with (STATE / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(json.dumps({"go": False, "reason": "another run holds the lock"}))
+            return 0
+        print(json.dumps(run_task(STATE / "queue" / d["task"]), indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

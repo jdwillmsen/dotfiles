@@ -1,0 +1,13 @@
+[Unit]
+Description=Check whether idle plan quota can run a queued task
+
+[Timer]
+# Every 30 minutes; the gates inside agent-burn decide whether anything runs.
+OnCalendar=*:0/30
+RandomizedDelaySec=120
+Unit=agent-burn.service
+# A missed slot is not caught up: the pace gap is re-read at the next one.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

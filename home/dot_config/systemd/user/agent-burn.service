@@ -1,0 +1,16 @@
+[Unit]
+Description=Spend idle plan quota on one queued task
+Documentation=file://%h/.local/share/chezmoi/docs/agent-burn.md
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/agent-burn run
+# A user manager starts with a bare PATH; claude lives in ~/.local/bin and the
+# managed Node under ~/.local/npm-bin, gh and git in /usr/bin.
+Environment=PATH=%h/.local/npm-bin:%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin:/bin
+# One task is capped at 75 minutes by the tool; this bounds fetch and cleanup too.
+TimeoutStartSec=90min
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=15
+IOSchedulingClass=idle

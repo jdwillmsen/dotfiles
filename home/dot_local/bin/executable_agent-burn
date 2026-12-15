@@ -129,13 +129,19 @@ def sandboxed(cmd, wt, repo):
     other contents (ssh keys, gh and cloud credentials, .secret files) are not visible.
     The network stays open: the model API needs it."""
     home = Path.home()
-    rw = [wt, repo / ".git", home / ".claude", home / ".cache", home / "go"]
-    ro = [home / ".local", home / ".claude.json", home / ".config/claude", home / ".gitconfig",
+    rw = [wt, repo / ".git", home / ".claude"]
+    # Later, narrower read-only binds win: a task cannot plant a git hook or alias, or
+    # rewrite the instructions, settings, hooks and skills that later sessions load.
+    pinned = [repo / ".git/hooks", repo / ".git/config"] + [
+        home / ".claude" / n for n in ("settings.json", "settings.local.json", "CLAUDE.md",
+                                       "hooks", "skills", "agents", "commands", "plugins")]
+    ro = [home / "go", home / ".local", home / ".claude.json", home / ".config/claude", home / ".gitconfig",
           home / ".config/git", home / "bin", home / ".nvm", home / ".cargo", home / ".rustup"]
     args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--tmpfs", "/tmp", "--tmpfs", str(home), "--unshare-pid", "--die-with-parent",
             # The signing key is not visible inside; the branch is unpublished and
             # gets signed when it is rebased for shipping.
+            "--setenv", "XDG_CACHE_HOME", "/tmp/cache", "--setenv", "GOCACHE", "/tmp/cache/go-build",
             "--setenv", "GIT_CONFIG_COUNT", "1", "--setenv", "GIT_CONFIG_KEY_0", "commit.gpgsign",
             "--setenv", "GIT_CONFIG_VALUE_0", "false"]
     for p in ro:
@@ -144,6 +150,9 @@ def sandboxed(cmd, wt, repo):
     for p in rw:
         if p.exists():
             args += ["--bind", str(p), str(p)]
+    for p in pinned:
+        if p.exists():
+            args += ["--ro-bind", str(p), str(p)]
     return args + ["--chdir", str(wt), *cmd]
 
 

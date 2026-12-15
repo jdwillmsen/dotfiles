@@ -133,7 +133,7 @@ def sh(*cmd, cwd=None):
 # on the host. Without this it could ssh to tailnet machines (Tailscale SSH trusts the devbox)
 # or talk to loopback services.
 ALLOWED_HOSTS = {"api.anthropic.com", "platform.claude.com", "console.anthropic.com",
-                 "claude.ai", "statsig.anthropic.com", "mcp-proxy.anthropic.com"}
+                 "claude.ai", "statsig.anthropic.com"}
 BRIDGE_PORT = 3128
 # Runs inside the sandbox: loopback TCP in, the host's proxy socket out.
 BRIDGE = (
@@ -225,20 +225,25 @@ def sandboxed(cmd, wt, repo, sock=None):
                "file-history", "plans", "state", "paste-cache"]
     # The clone borrows the source repo's objects through an alternate; read-only, so the
     # shared repo's refs, config and hooks are out of reach.
-    ro = [home / ".claude", home / "go", home / ".local", home / ".claude.json",
+    ro = [home / ".claude", home / "go", home / ".local/bin", home / ".local/npm-bin", home / ".local/opt",
+          home / ".local/share/claude", home / ".local/share/pnpm", home / ".local/share/uv",
+          home / ".claude.json",
           home / ".config/claude", home / ".gitconfig", home / ".config/git", home / "bin",
           home / ".nvm", home / ".cargo", home / ".rustup", repo / ".git/objects"]
     rw = [wt, home / ".claude/.credentials.json"]
     # --clearenv drops the session bus address, the ssh and gpg agent sockets and every
     # token in the environment; the sockets themselves are hidden below as well.
+    # An empty /run hides every daemon socket (tailscaled, resolved, docker, snapd, the buses):
+    # a read-only mount does not stop connecting to a world-writable socket on it, and the
+    # tailscaled one would give the task the tailnet and the open internet.
     env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8",
            "TERM": "dumb", "XDG_CACHE_HOME": "/tmp/cache", "GOCACHE": "/tmp/cache/go-build",
            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign",
-           "GIT_CONFIG_VALUE_0": "false"}
+           "GIT_CONFIG_VALUE_0": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
     if sock:
         env["HTTPS_PROXY"] = env["https_proxy"] = f"http://127.0.0.1:{BRIDGE_PORT}"
     args = ["bwrap", "--clearenv", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            "--tmpfs", "/tmp", "--tmpfs", str(home), "--tmpfs", "/run/user",
+            "--tmpfs", "/tmp", "--tmpfs", str(home), "--tmpfs", "/run",
             "--unshare-pid", "--die-with-parent"] + (["--unshare-net"] if sock else [])
     for k, v in env.items():
         args += ["--setenv", k, v]
@@ -251,10 +256,6 @@ def sandboxed(cmd, wt, repo, sock=None):
     for n in scratch:
         if (home / ".claude" / n).is_dir():
             args += ["--tmpfs", str(home / ".claude" / n)]
-    for masked in ("/run/docker.sock", "/run/containerd/containerd.sock", "/run/podman/podman.sock",
-                 "/run/dbus/system_bus_socket"):
-        if Path(masked).exists():
-            args += ["--ro-bind", "/dev/null", masked]
     if sock:
         args += ["--ro-bind", str(sock), str(sock)]
         # Start the bridge, wait until it listens, then replace the shell with the task.
@@ -326,7 +327,7 @@ def run_task(task: Path):
         row["minutes"] = round((time.time() - t0) / 60, 1)
         # The task could have repointed the alternate to another repo's objects.
         alt = wt / ".git/objects/info/alternates"
-        if alt.is_symlink() or alt.read_text().split() != [str(repo / ".git/objects")]:
+        if not alt.is_file() or alt.read_text().split() != [str(repo / ".git/objects")]:
             raise RuntimeError("clone alternates were changed")
         # Fetch the branch back as data; git never runs inside the untrusted clone from here.
         sh("git", "fetch", "-q", "--no-tags", "--", str(wt), f"+refs/heads/{branch}:refs/heads/{branch}",
@@ -339,8 +340,12 @@ def run_task(task: Path):
     finally:
         # The clone's .git is task-controlled and would run planted config and hooks on the
         # next host git command, so only the fetched branch in the source repo survives.
-        if row.get("worktree"):
+        if row.get("worktree") and Path(row["worktree"]).exists():
+            subprocess.run(["chmod", "-R", "u+rwX", "--", row["worktree"]], check=False,
+                           capture_output=True)
             shutil.rmtree(row["worktree"], ignore_errors=True)
+            if Path(row["worktree"]).exists():
+                row.setdefault("error", "clone could not be deleted")
         shutil.move(running / task.name, (STATE / "done") if row["rc"] == 0 and "error" not in row
                     else dest / task.name)
         record(row)

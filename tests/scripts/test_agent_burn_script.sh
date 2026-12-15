@@ -79,6 +79,14 @@ if command -v bwrap >/dev/null 2>&1; then
     printf 'repo: %s\nbrief\n' "$repo" >"$AGENT_BURN_STATE/queue/net.md"
     out="$(python3 "$tool" run)"
     grep -q '^000$' "$(echo "$out" | field log)" || fail "an off-list host must be unreachable" "$(cat "$(echo "$out" | field log)")"
+    # shellcheck disable=SC2016
+    export AGENT_BURN_CMD='["bash","-c","ls /run | wc -l; test -e /run/tailscale/tailscaled.sock && echo TS || echo no-ts; mkdir ../x && chmod 000 ../x; true"]'
+    rm -f "$AGENT_BURN_STATE/runs.jsonl"
+    printf 'repo: %s\nbrief\n' "$repo" >"$AGENT_BURN_STATE/queue/run.md"
+    out="$(python3 "$tool" run)"
+    grep -q '^0$' "$(echo "$out" | field log)" || fail "/run must be empty inside" "$out"
+    grep -q 'no-ts' "$(echo "$out" | field log)" || fail "the tailscaled socket must be hidden"
+    [ ! -d "$(echo "$out" | field worktree)" ] || fail "a clone with an unreadable dir must still be deleted"
     unset AGENT_BURN_CMD
 else
     echo "agent-burn: bwrap missing, skipping sandbox run test"

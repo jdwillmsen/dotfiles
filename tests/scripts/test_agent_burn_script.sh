@@ -91,4 +91,34 @@ if command -v bwrap >/dev/null 2>&1; then
 else
     echo "agent-burn: bwrap missing, skipping sandbox run test"
 fi
+# ── The enable script (home/run_onchange_59-enable-agent-burn.sh.tmpl) against a stubbed systemctl ──
+trigger="$here/home/run_onchange_59-enable-agent-burn.sh.tmpl"
+for u in agent-burn.service agent-burn.timer; do
+    grep -qF "include \"dot_config/systemd/user/$u\" | sha256sum" "$trigger" || fail "the trigger does not re-run when $u changes"
+done
+if command -v chezmoi >/dev/null 2>&1; then
+    : >"$tmp/empty.toml"
+    chezmoi execute-template --source "$here" --config "$tmp/empty.toml" <"$trigger" >"$tmp/run.sh" ||
+        fail "the enable script does not render"
+    bash -n "$tmp/run.sh" || fail "the rendered enable script is not valid bash"
+    trig="$tmp/trig"
+    mkdir -p "$trig/bin" "$trig/home/.config/systemd/user"
+    cp "$units/agent-burn.service" "$trig/home/.config/systemd/user/"
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nif [ "$2" = "show-environment" ]; then echo "HOME=$STUB_MANAGER_HOME"; exit 0; fi\necho "$*" >>"$CALL_LOG"\n' >"$trig/bin/systemctl"
+    chmod +x "$trig/bin/systemctl"
+    run_trigger() { # $1 manager home
+        : >"$trig/calls"
+        trig_out="$(PATH="$trig/bin:/usr/bin:/bin" HOME="$trig/home" BASH_ENV=/dev/null \
+            XDG_CONFIG_HOME="$trig/home/.config" CALL_LOG="$trig/calls" STUB_MANAGER_HOME="$1" bash "$tmp/run.sh" 2>&1)"
+    }
+    run_trigger /elsewhere
+    { grep -q "skipping enable" <<<"$trig_out" && [ ! -s "$trig/calls" ]; } || fail "trigger must skip a scratch-dest apply" "$trig_out"
+    run_trigger "$trig/home"
+    grep -qx -- "--user daemon-reload" "$trig/calls" || fail "trigger never reloads systemd"
+    grep -qx -- "--user enable --now agent-burn.timer" "$trig/calls" || fail "trigger must enable only the timer" "$(cat "$trig/calls")"
+    rm "$trig/home/.config/systemd/user/agent-burn.service"
+    run_trigger "$trig/home"
+    { grep -q "not a home apply" <<<"$trig_out" && [ ! -s "$trig/calls" ]; } || fail "trigger must skip when the unit is absent" "$trig_out"
+fi
 echo "agent-burn: ok"

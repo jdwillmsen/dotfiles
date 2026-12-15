@@ -124,6 +124,29 @@ def sh(*cmd, cwd=None):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def sandboxed(cmd, wt, repo):
+    """Wrap cmd so only the worktree and the repo's git dir are writable and $HOME's
+    other contents (ssh keys, gh and cloud credentials, .secret files) are not visible.
+    The network stays open: the model API needs it."""
+    home = Path.home()
+    rw = [wt, repo / ".git", home / ".claude", home / ".cache", home / "go"]
+    ro = [home / ".local", home / ".claude.json", home / ".config/claude", home / ".gitconfig",
+          home / ".config/git", home / "bin", home / ".nvm", home / ".cargo", home / ".rustup"]
+    args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--tmpfs", "/tmp", "--tmpfs", str(home), "--unshare-pid", "--die-with-parent",
+            # The signing key is not visible inside; the branch is unpublished and
+            # gets signed when it is rebased for shipping.
+            "--setenv", "GIT_CONFIG_COUNT", "1", "--setenv", "GIT_CONFIG_KEY_0", "commit.gpgsign",
+            "--setenv", "GIT_CONFIG_VALUE_0", "false"]
+    for p in ro:
+        if p.exists():
+            args += ["--ro-bind", str(p), str(p)]
+    for p in rw:
+        if p.exists():
+            args += ["--bind", str(p), str(p)]
+    return args + ["--chdir", str(wt), *cmd]
+
+
 def run_task(task: Path):
     text = task.read_text()
     m = re.match(r"repo:\s*(\S+)\s*\n(?:base:\s*(\S+)\s*\n)?", text)
@@ -147,6 +170,7 @@ def run_task(task: Path):
     cmd = ["claude", "-p", RULES + brief, "--model", "sonnet",
            "--permission-mode", "acceptEdits", "--allowedTools", "Bash",
            "--disallowedTools", *DENY, "--no-session-persistence"]
+    cmd = sandboxed(cmd, wt, repo)
     t0 = time.time()
     try:
         with log.open("w") as out:

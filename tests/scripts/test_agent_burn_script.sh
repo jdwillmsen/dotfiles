@@ -73,6 +73,12 @@ if command -v bwrap >/dev/null 2>&1; then
     [ -e "$AGENT_BURN_STATE/failed/bad.md" ] || fail "a task with a missing repo must move to failed/"
     [ -e "$AGENT_BURN_STATE/failed/bad2.md" ] || fail "a task with an option-like base must move to failed/"
     [ "$(wc -l <"$AGENT_BURN_STATE/runs.jsonl")" -ge 3 ] || fail "every attempt must leave a run record"
+    [ ! -d "$(echo "$out" | field worktree)" ] || fail "the clone must be deleted after the fetch-back"
+    # shellcheck disable=SC2016
+    export AGENT_BURN_CMD='["bash","-c","curl -s -m6 -o /dev/null -w \"%{http_code}\" https://example.com; echo; ip -brief addr 2>/dev/null | grep -vc \"^lo\"; true"]'
+    printf 'repo: %s\nbrief\n' "$repo" >"$AGENT_BURN_STATE/queue/net.md"
+    out="$(python3 "$tool" run)"
+    grep -q '^000$' "$(echo "$out" | field log)" || fail "an off-list host must be unreachable" "$(cat "$(echo "$out" | field log)")"
     unset AGENT_BURN_CMD
 else
     echo "agent-burn: bwrap missing, skipping sandbox run test"

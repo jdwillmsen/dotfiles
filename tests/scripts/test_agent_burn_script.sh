@@ -46,4 +46,35 @@ grep -qx 'Type=oneshot' "$units/agent-burn.service" || fail "service must be one
 grep -qx 'ExecStart=%h/.local/bin/agent-burn run' "$units/agent-burn.service" || fail "ExecStart"
 grep -qx 'Persistent=false' "$units/agent-burn.timer" || fail "missed slots must not be caught up"
 grep -qx 'Unit=agent-burn.service' "$units/agent-burn.timer" || fail "timer target"
+if command -v bwrap >/dev/null 2>&1; then
+    export WT_BASE="$tmp/wt" HOME_REAL="$HOME"
+    repo="$tmp/owner/r"; mkdir -p "$repo"
+    git -C "$repo" init -q -b main && git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+    git -C "$repo" remote add origin "$repo" && git -C "$repo" fetch -q origin
+    git -C "$repo" remote set-head origin main >/dev/null
+    cfg_before="$(sha256sum "$repo/.git/config")"
+    reading 5 24 60 5
+    rm -f "$AGENT_BURN_STATE"/queue/* "$AGENT_BURN_STATE/runs.jsonl"
+    printf 'repo: %s\nbrief\n' "$repo" >"$AGENT_BURN_STATE/queue/ok.md"
+    # shellcheck disable=SC2016  # the command string must reach bash unexpanded
+    export AGENT_BURN_CMD='["bash","-c","git -c user.name=t -c user.email=t@t commit -q --allow-empty -m work; echo x > ../r/.git/commondir; ls /run/user | wc -l; env | grep -c -E \"SSH_AUTH|DBUS\" || true; ls $HOME/.ssh 2>&1 | head -1; test -e /run/docker.sock && ! head -c1 /run/docker.sock 2>/dev/null; true"]'
+    out="$(python3 "$tool" run)"
+    [ "$(echo "$out" | field commits)" = "1" ] || fail "the task's commit must come back as a branch" "$out"
+    git -C "$repo" rev-parse --verify -q "$(echo "$out" | field branch)" >/dev/null || fail "branch missing in the source repo"
+    [ "$cfg_before" = "$(sha256sum "$repo/.git/config")" ] || fail "source git config changed"
+    [ ! -e "$repo/.git/commondir" ] || fail "the sandbox planted a commondir in the source repo"
+    [ -e "$AGENT_BURN_STATE/done/ok.md" ] || fail "a finished task must move to done/"
+    grep -q '^0$' "$(echo "$out" | field log)" || fail "/run/user must be empty inside"
+    grep -q 'No such file' "$(echo "$out" | field log)" || fail "the ssh dir must not exist inside"
+    # A malformed task is moved aside and counted, not retried forever.
+    printf 'repo: /nonexistent\nbrief\n' >"$AGENT_BURN_STATE/queue/bad.md"
+    printf 'repo: %s\nbase: --evil\nbrief\n' "$repo" >"$AGENT_BURN_STATE/queue/bad2.md"
+    python3 "$tool" run >/dev/null; python3 "$tool" run >/dev/null
+    [ -e "$AGENT_BURN_STATE/failed/bad.md" ] || fail "a task with a missing repo must move to failed/"
+    [ -e "$AGENT_BURN_STATE/failed/bad2.md" ] || fail "a task with an option-like base must move to failed/"
+    [ "$(wc -l <"$AGENT_BURN_STATE/runs.jsonl")" -ge 3 ] || fail "every attempt must leave a run record"
+    unset AGENT_BURN_CMD
+else
+    echo "agent-burn: bwrap missing, skipping sandbox run test"
+fi
 echo "agent-burn: ok"

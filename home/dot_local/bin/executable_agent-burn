@@ -45,7 +45,7 @@ DENY = ["Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)", "Bash(wget:*)", "Bash(
         "Bash(scp:*)", "Bash(sudo:*)", "Bash(kubectl:*)", "Bash(rm -rf:*)"]
 
 RULES = """You are running unattended overnight. Rules:
-- Work only inside the current directory, a dedicated git worktree on its own branch.
+- Work only inside the current directory, a dedicated git clone on its own branch.
 - Do not push, open PRs, call gh, or touch anything outside this directory.
 - Make small, logical commits with Conventional Commit messages, each ending with the trailers:
   Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
@@ -125,9 +125,9 @@ def sh(*cmd, cwd=None):
 
 
 def sandboxed(cmd, wt, repo):
-    """Wrap cmd so only the worktree and the repo's git dir are writable and $HOME's
-    other contents (ssh keys, gh and cloud credentials, .secret files) are not visible.
-    The network stays open: the model API needs it."""
+    """Wrap cmd so only the clone at wt is writable, and nothing of $HOME's credentials,
+    the session bus, the agent sockets or the container socket is reachable. The network
+    stays open: the model API needs it."""
     home = Path.home()
     # ~/.claude is read-only as a whole, so nothing absent can be planted. Directories a host
     # session later loads or sources (shell snapshots, memory under projects, session env)
@@ -135,75 +135,104 @@ def sandboxed(cmd, wt, repo):
     # which the CLI refreshes in place, is writable.
     scratch = ["projects", "session-env", "shell-snapshots", "sessions", "cache", "telemetry",
                "file-history", "plans", "state", "paste-cache"]
-    rw = [wt, repo / ".git", home / ".claude/.credentials.json"]
-    # A later, narrower read-only bind wins: no hook or alias planted in the git dir.
-    pinned = [repo / ".git/hooks", repo / ".git/config"]
+    # The clone borrows the source repo's objects through an alternate; read-only, so the
+    # shared repo's refs, config and hooks are out of reach.
     ro = [home / ".claude", home / "go", home / ".local", home / ".claude.json",
           home / ".config/claude", home / ".gitconfig", home / ".config/git", home / "bin",
-          home / ".nvm", home / ".cargo", home / ".rustup"]
-    args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            "--tmpfs", "/tmp", "--tmpfs", str(home), "--unshare-pid", "--die-with-parent",
-            # The signing key is not visible inside; the branch is unpublished and
-            # gets signed when it is rebased for shipping.
-            "--setenv", "XDG_CACHE_HOME", "/tmp/cache", "--setenv", "GOCACHE", "/tmp/cache/go-build",
-            "--setenv", "GIT_CONFIG_COUNT", "1", "--setenv", "GIT_CONFIG_KEY_0", "commit.gpgsign",
-            "--setenv", "GIT_CONFIG_VALUE_0", "false"]
+          home / ".nvm", home / ".cargo", home / ".rustup", repo / ".git/objects"]
+    rw = [wt, home / ".claude/.credentials.json"]
+    # --clearenv drops the session bus address, the ssh and gpg agent sockets and every
+    # token in the environment; the sockets themselves are hidden below as well.
+    env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8",
+           "TERM": "dumb", "XDG_CACHE_HOME": "/tmp/cache", "GOCACHE": "/tmp/cache/go-build",
+           "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign",
+           "GIT_CONFIG_VALUE_0": "false"}
+    for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"):
+        if k in os.environ:
+            env[k] = os.environ[k]
+    args = ["bwrap", "--clearenv", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--tmpfs", "/tmp", "--tmpfs", str(home), "--tmpfs", "/run/user",
+            "--unshare-pid", "--die-with-parent"]
+    for k, v in env.items():
+        args += ["--setenv", k, v]
     for p in ro:
         if p.exists():
             args += ["--ro-bind", str(p), str(p)]
     for p in rw:
         if p.exists():
             args += ["--bind", str(p), str(p)]
-    for p in pinned:
-        if p.exists():
-            args += ["--ro-bind", str(p), str(p)]
     for n in scratch:
         if (home / ".claude" / n).is_dir():
             args += ["--tmpfs", str(home / ".claude" / n)]
+    for sock in ("/run/docker.sock", "/run/containerd/containerd.sock", "/run/podman/podman.sock",
+                 "/run/dbus/system_bus_socket"):
+        if Path(sock).exists():
+            args += ["--ro-bind", "/dev/null", sock]
     return args + ["--chdir", str(wt), *cmd]
 
 
+def record(row):
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / "runs.jsonl").open("a") as f:
+        f.write(json.dumps({"day": now().date().isoformat(), **row}) + "\n")
+
+
 def run_task(task: Path):
+    """Run one task. Every outcome, including a malformed task or a crash, moves the task out
+    of the queue and writes a run record, so one bad task cannot block the rest or dodge the cap."""
     text = task.read_text()
     m = re.match(r"repo:\s*(\S+)\s*\n(?:base:\s*(\S+)\s*\n)?", text)
-    if not m or not (Path(m[1]) / ".git").exists():
-        raise SystemExit(f"agent-burn: {task.name}: first line must be 'repo: <git checkout>'")
-    repo, brief = Path(m[1]), text[m.end():].strip()
-    owner = repo.parent.name
-    slug = re.sub(r"[^a-z0-9]+", "-", task.stem.lower()).strip("-")
-    stamp = now().strftime("%Y%m%d%H%M")
-    branch = f"chore/burn-{slug}-{stamp}"
-    wt = WORKTREES / owner / repo.name / f"burn-{slug}-{stamp}"
-    sh("git", "fetch", "-q", "origin", cwd=repo)
-    base = m[2] or sh("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo)
-    sh("git", "worktree", "add", "-q", str(wt), "-b", branch, base, cwd=repo)
-    running = STATE / "running"
-    running.mkdir(parents=True, exist_ok=True)
+    repo = Path(m[1]) if m else None
+    bad = (None if m and (repo / ".git").is_dir() and not (m[2] or "").startswith("-")
+           else "first line must be 'repo: <git checkout>'; base must not start with '-'")
+    running, dest = STATE / "running", STATE / "failed"
+    for d in (running, dest, STATE / "done", STATE / "logs"):
+        d.mkdir(parents=True, exist_ok=True)
     shutil.move(task, running / task.name)
-    logdir = STATE / "logs"
-    logdir.mkdir(parents=True, exist_ok=True)
-    log = logdir / f"{stamp}-{slug}.log"
-    cmd = ["claude", "-p", RULES + brief, "--model", "sonnet",
-           "--permission-mode", "acceptEdits", "--allowedTools", "Bash",
-           "--disallowedTools", *DENY, "--no-session-persistence"]
-    cmd = sandboxed(cmd, wt, repo)
-    t0 = time.time()
+    row = {"task": task.name, "rc": 1}
     try:
-        with log.open("w") as out:
-            rc = subprocess.run(cmd, cwd=wt, stdout=out, stderr=subprocess.STDOUT,
-                                timeout=TASK_TIMEOUT_S).returncode
-    except subprocess.TimeoutExpired:
-        rc = 124
-    commits = int(sh("git", "rev-list", "--count", f"{base}..HEAD", cwd=wt))
-    dest = STATE / ("done" if rc == 0 else "failed")
-    dest.mkdir(parents=True, exist_ok=True)
-    shutil.move(running / task.name, dest / task.name)
-    row = {"day": now().date().isoformat(), "task": task.name, "branch": branch,
-           "worktree": str(wt), "rc": rc, "commits": commits,
-           "minutes": round((time.time() - t0) / 60, 1), "log": str(log)}
-    with (STATE / "runs.jsonl").open("a") as f:
-        f.write(json.dumps(row) + "\n")
-    return row
+        if bad:
+            row["error"] = bad
+            return row
+        brief = text[m.end():].strip()
+        slug = re.sub(r"[^a-z0-9]+", "-", task.stem.lower()).strip("-")
+        stamp = now().strftime("%Y%m%d%H%M")
+        branch = f"chore/burn-{slug}-{stamp}"
+        wt = WORKTREES / repo.parent.name / repo.name / f"burn-{slug}-{stamp}"
+        log = STATE / "logs" / f"{stamp}-{slug}.log"
+        row.update(branch=branch, worktree=str(wt), log=str(log))
+        sh("git", "fetch", "-q", "origin", cwd=repo)
+        base = m[2] or sh("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo)
+        sha = sh("git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}", cwd=repo)
+        # A clone, not `git worktree add`: the task gets no write access to the shared git dir,
+        # where a planted commondir, hook or config would run on the host later.
+        wt.parent.mkdir(parents=True, exist_ok=True)
+        sh("git", "clone", "-q", "--shared", "--no-checkout", "--", str(repo), str(wt))
+        sh("git", "checkout", "-q", "-b", branch, sha, cwd=wt)
+        cmd = json.loads(os.environ["AGENT_BURN_CMD"]) if "AGENT_BURN_CMD" in os.environ else [
+            "claude", "-p", RULES + brief, "--model", "sonnet",
+            "--permission-mode", "acceptEdits", "--allowedTools", "Bash",
+            "--disallowedTools", *DENY, "--no-session-persistence"]
+        t0 = time.time()
+        try:
+            with log.open("w") as out:
+                row["rc"] = subprocess.run(sandboxed(cmd, wt, repo), cwd=wt, stdout=out,
+                                           stderr=subprocess.STDOUT, timeout=TASK_TIMEOUT_S).returncode
+        except subprocess.TimeoutExpired:
+            row["rc"] = 124
+        row["minutes"] = round((time.time() - t0) / 60, 1)
+        # Fetch the branch back as data; git never runs inside the untrusted clone from here.
+        sh("git", "fetch", "-q", "--no-tags", "--", str(wt), f"+refs/heads/{branch}:refs/heads/{branch}",
+           cwd=repo)
+        row["commits"] = int(sh("git", "rev-list", "--count", f"{sha}..{branch}", cwd=repo))
+        return row
+    except Exception as e:  # noqa: BLE001 - recorded, not swallowed
+        row["error"] = f"{type(e).__name__}: {e}"[:300]
+        return row
+    finally:
+        shutil.move(running / task.name, (STATE / "done") if row["rc"] == 0 and "error" not in row
+                    else dest / task.name)
+        record(row)
 
 
 def main():
@@ -227,7 +256,9 @@ def main():
         except BlockingIOError:
             print(json.dumps({"go": False, "reason": "another run holds the lock"}))
             return 0
-        print(json.dumps(run_task(STATE / "queue" / d["task"]), indent=1))
+        task = STATE / "queue" / d["task"]
+        if task.exists():
+            print(json.dumps(run_task(task), indent=1))
     return 0
 
 

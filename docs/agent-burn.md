@@ -3,7 +3,7 @@
 `~/.local/bin/agent-burn` spends Claude plan quota that would otherwise expire
 unused. Every 30 minutes `agent-burn.timer` runs `agent-burn run`; if every gate
 passes, it takes one task from a queue and runs it with `claude -p` (Sonnet) in a
-fresh worktree on its own branch. It never pushes and never opens a PR: the
+fresh clone on its own branch. It never pushes and never opens a PR: the
 branch waits for a human or the `/no-mistakes` pipeline.
 
 ```sh
@@ -35,10 +35,11 @@ then `done/` or `failed/`; `runs.jsonl` and `logs/` hold the record.
 
 ## Limits
 
+- The run is wrapped in bubblewrap: a cleared environment (no session bus, ssh or gpg agent, tokens), `/run/user` and the container sockets masked, `$HOME` replaced by an empty tmpfs with only `~/.claude` (read-only, private scratch for session state, writable login file), `~/.local` and toolchains read-only, and only the clone writable. The network stays open for the model API, so anything readable inside could be sent out; the login file is the main such secret.
 - Bash is allowed inside the run except `git push`, `gh`, `curl`, `wget`, `ssh`,
   `scp`, `sudo`, `kubectl` and `rm -rf`. The deny list is best-effort, so queue
   only R0/R1 work in repos you are content to have edited unattended.
 - A task is cut off after 75 minutes.
 - Output is a local branch in `~/worktrees/<owner>/<repo>/burn-*`; review it
-  and ship it by the usual route. Remove with `git worktree remove`.
+  and ship it by the usual route. The clone shares the source repo's objects read-only and the branch is fetched back into the source repo as data. Review it before running anything from it (Makefiles, `.envrc`, `.claude/settings.json` hooks); delete the clone directory when done.
 - `agent-burn.timer` is the kill switch: `systemctl --user disable --now agent-burn.timer`.

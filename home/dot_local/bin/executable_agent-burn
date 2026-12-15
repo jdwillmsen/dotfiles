@@ -129,14 +129,16 @@ def sandboxed(cmd, wt, repo):
     other contents (ssh keys, gh and cloud credentials, .secret files) are not visible.
     The network stays open: the model API needs it."""
     home = Path.home()
-    rw = [wt, repo / ".git", home / ".claude"]
-    # Later, narrower read-only binds win: a task cannot plant a git hook or alias, or
-    # rewrite the instructions, settings, hooks and skills that later sessions load.
-    pinned = [repo / ".git/hooks", repo / ".git/config"] + [
-        home / ".claude" / n for n in ("settings.json", "settings.local.json", "CLAUDE.md",
-                                       "hooks", "skills", "agents", "commands", "plugins")]
-    ro = [home / "go", home / ".local", home / ".claude.json", home / ".config/claude", home / ".gitconfig",
-          home / ".config/git", home / "bin", home / ".nvm", home / ".cargo", home / ".rustup"]
+    # ~/.claude is read-only as a whole, so a setting, hook, skill or instruction that does
+    # not exist yet cannot be planted; only runtime state and the login stay writable.
+    state = [".credentials.json", "projects", "session-env", "shell-snapshots", "sessions",
+             "cache", "telemetry", "file-history", "plans", "state", "paste-cache", "history.jsonl"]
+    rw = [wt, repo / ".git"] + [home / ".claude" / n for n in state]
+    # A later, narrower read-only bind wins: no hook or alias planted in the git dir.
+    pinned = [repo / ".git/hooks", repo / ".git/config"]
+    ro = [home / ".claude", home / "go", home / ".local", home / ".claude.json",
+          home / ".config/claude", home / ".gitconfig", home / ".config/git", home / "bin",
+          home / ".nvm", home / ".cargo", home / ".rustup"]
     args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--tmpfs", "/tmp", "--tmpfs", str(home), "--unshare-pid", "--die-with-parent",
             # The signing key is not visible inside; the branch is unpublished and

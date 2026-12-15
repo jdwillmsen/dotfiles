@@ -18,12 +18,16 @@ The rest is the brief.
 import argparse
 import datetime as dt
 import fcntl
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
+import socketserver
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -82,11 +86,12 @@ def reading():
 
 
 def runs_today():
-    log = STATE / "runs.jsonl"
-    if not log.exists():
-        return 0
     today = now().date().isoformat()
-    return sum(1 for ln in log.read_text().splitlines() if f'"day": "{today}"' in ln)
+    log = STATE / "runs.jsonl"
+    n = sum(1 for ln in log.read_text().splitlines() if f'"day": "{today}"' in ln) if log.exists() else 0
+    # A run killed by systemd leaves its task in running/ and no record; count it by file date.
+    since = dt.datetime.combine(now().date(), dt.time(), dt.timezone.utc).timestamp()
+    return n + sum(1 for f in (STATE / "running").glob("*.md") if f.stat().st_mtime >= since)
 
 
 def decide():
@@ -124,10 +129,93 @@ def sh(*cmd, cwd=None):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def sandboxed(cmd, wt, repo):
+# The task gets no network of its own: it can reach only these hosts, through a CONNECT proxy
+# on the host. Without this it could ssh to tailnet machines (Tailscale SSH trusts the devbox)
+# or talk to loopback services.
+ALLOWED_HOSTS = {"api.anthropic.com", "platform.claude.com", "console.anthropic.com",
+                 "claude.ai", "statsig.anthropic.com", "mcp-proxy.anthropic.com"}
+BRIDGE_PORT = 3128
+# Runs inside the sandbox: loopback TCP in, the host's proxy socket out.
+BRIDGE = (
+    "import socket,sys,threading\n"
+    "def pipe(a,b):\n"
+    " try:\n"
+    "  while (d:=a.recv(65536)): b.sendall(d)\n"
+    " except OSError: pass\n"
+    " finally:\n"
+    "  for x in (a,b):\n"
+    "   try: x.shutdown(socket.SHUT_RDWR)\n"
+    "   except OSError: pass\n"
+    "l=socket.socket(); l.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n"
+    f"l.bind(('127.0.0.1',{BRIDGE_PORT})); l.listen(64)\n"
+    "while True:\n"
+    " c,_=l.accept(); u=socket.socket(socket.AF_UNIX)\n"
+    " try: u.connect(sys.argv[1])\n"
+    " except OSError: c.close(); continue\n"
+    " threading.Thread(target=pipe,args=(c,u),daemon=True).start()\n"
+    " threading.Thread(target=pipe,args=(u,c),daemon=True).start()\n")
+
+
+class _Proxy(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            buf = b""
+            while b"\r\n\r\n" not in buf and len(buf) < 8192:
+                chunk = self.request.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            parts = buf.split(b"\r\n", 1)[0].decode("ascii", "replace").split()
+            host, _, port = parts[1].rpartition(":") if len(parts) == 3 and parts[0] == "CONNECT" else ("", "", "")
+            if host not in ALLOWED_HOSTS or port != "443":
+                self.request.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                return
+            infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            ip = infos[0][4][0]
+            if ipaddress.ip_address(ip).is_private or ipaddress.ip_address(ip).is_loopback \
+                    or ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10"):
+                self.request.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                return
+            up = socket.create_connection((ip, 443), timeout=20)
+            self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            up.settimeout(None)
+            t = threading.Thread(target=_pump, args=(up, self.request), daemon=True)
+            t.start()
+            _pump(self.request, up)
+            t.join(5)
+        except (OSError, ValueError, IndexError):
+            pass
+
+
+def _pump(a, b):
+    try:
+        while (d := a.recv(65536)):
+            b.sendall(d)
+    except OSError:
+        pass
+    finally:
+        for x in (a, b):
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def start_proxy(path: Path):
+    class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+    path.unlink(missing_ok=True)
+    srv = Server(str(path), _Proxy)
+    os.chmod(path, 0o600)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def sandboxed(cmd, wt, repo, sock=None):
     """Wrap cmd so only the clone at wt is writable, and nothing of $HOME's credentials,
-    the session bus, the agent sockets or the container socket is reachable. The network
-    stays open: the model API needs it."""
+    the session bus, the agent sockets or the container socket is reachable. With `sock`, the
+    network namespace is private and only the allow-listed API hosts are reachable through the
+    proxy at that unix socket."""
     home = Path.home()
     # ~/.claude is read-only as a whole, so nothing absent can be planted. Directories a host
     # session later loads or sources (shell snapshots, memory under projects, session env)
@@ -147,12 +235,11 @@ def sandboxed(cmd, wt, repo):
            "TERM": "dumb", "XDG_CACHE_HOME": "/tmp/cache", "GOCACHE": "/tmp/cache/go-build",
            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign",
            "GIT_CONFIG_VALUE_0": "false"}
-    for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy"):
-        if k in os.environ:
-            env[k] = os.environ[k]
+    if sock:
+        env["HTTPS_PROXY"] = env["https_proxy"] = f"http://127.0.0.1:{BRIDGE_PORT}"
     args = ["bwrap", "--clearenv", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--tmpfs", "/tmp", "--tmpfs", str(home), "--tmpfs", "/run/user",
-            "--unshare-pid", "--die-with-parent"]
+            "--unshare-pid", "--die-with-parent"] + (["--unshare-net"] if sock else [])
     for k, v in env.items():
         args += ["--setenv", k, v]
     for p in ro:
@@ -164,10 +251,18 @@ def sandboxed(cmd, wt, repo):
     for n in scratch:
         if (home / ".claude" / n).is_dir():
             args += ["--tmpfs", str(home / ".claude" / n)]
-    for sock in ("/run/docker.sock", "/run/containerd/containerd.sock", "/run/podman/podman.sock",
+    for masked in ("/run/docker.sock", "/run/containerd/containerd.sock", "/run/podman/podman.sock",
                  "/run/dbus/system_bus_socket"):
-        if Path(sock).exists():
-            args += ["--ro-bind", "/dev/null", sock]
+        if Path(masked).exists():
+            args += ["--ro-bind", "/dev/null", masked]
+    if sock:
+        args += ["--ro-bind", str(sock), str(sock)]
+        # Start the bridge, wait until it listens, then replace the shell with the task.
+        wrapper = (f'python3 -c "$BRIDGE" {sock} & '
+                   f'for i in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/{BRIDGE_PORT}) 2>/dev/null && break; sleep 0.1; done; '
+                   'exec "$@"')
+        args += ["--setenv", "BRIDGE", BRIDGE]
+        cmd = ["bash", "-c", wrapper, "burn", *cmd]
     return args + ["--chdir", str(wt), *cmd]
 
 
@@ -180,7 +275,10 @@ def record(row):
 def run_task(task: Path):
     """Run one task. Every outcome, including a malformed task or a crash, moves the task out
     of the queue and writes a run record, so one bad task cannot block the rest or dodge the cap."""
-    text = task.read_text()
+    try:
+        text = task.read_text()
+    except (OSError, UnicodeDecodeError):
+        text = ""
     m = re.match(r"repo:\s*(\S+)\s*\n(?:base:\s*(\S+)\s*\n)?", text)
     repo = Path(m[1]) if m else None
     bad = (None if m and (repo / ".git").is_dir() and not (m[2] or "").startswith("-")
@@ -213,14 +311,23 @@ def run_task(task: Path):
             "claude", "-p", RULES + brief, "--model", "sonnet",
             "--permission-mode", "acceptEdits", "--allowedTools", "Bash",
             "--disallowedTools", *DENY, "--no-session-persistence"]
+        sock = STATE / f"proxy-{stamp}.sock"
+        proxy = start_proxy(sock)
         t0 = time.time()
         try:
             with log.open("w") as out:
-                row["rc"] = subprocess.run(sandboxed(cmd, wt, repo), cwd=wt, stdout=out,
+                row["rc"] = subprocess.run(sandboxed(cmd, wt, repo, sock), cwd=wt, stdout=out,
                                            stderr=subprocess.STDOUT, timeout=TASK_TIMEOUT_S).returncode
         except subprocess.TimeoutExpired:
             row["rc"] = 124
+        finally:
+            proxy.shutdown()
+            sock.unlink(missing_ok=True)
         row["minutes"] = round((time.time() - t0) / 60, 1)
+        # The task could have repointed the alternate to another repo's objects.
+        alt = wt / ".git/objects/info/alternates"
+        if alt.is_symlink() or alt.read_text().split() != [str(repo / ".git/objects")]:
+            raise RuntimeError("clone alternates were changed")
         # Fetch the branch back as data; git never runs inside the untrusted clone from here.
         sh("git", "fetch", "-q", "--no-tags", "--", str(wt), f"+refs/heads/{branch}:refs/heads/{branch}",
            cwd=repo)
@@ -230,6 +337,10 @@ def run_task(task: Path):
         row["error"] = f"{type(e).__name__}: {e}"[:300]
         return row
     finally:
+        # The clone's .git is task-controlled and would run planted config and hooks on the
+        # next host git command, so only the fetched branch in the source repo survives.
+        if row.get("worktree"):
+            shutil.rmtree(row["worktree"], ignore_errors=True)
         shutil.move(running / task.name, (STATE / "done") if row["rc"] == 0 and "error" not in row
                     else dest / task.name)
         record(row)

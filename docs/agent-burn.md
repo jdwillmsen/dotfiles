@@ -35,11 +35,10 @@ then `done/` or `failed/`; `runs.jsonl` and `logs/` hold the record.
 
 ## Limits
 
-- The run is wrapped in bubblewrap: a cleared environment (no session bus, ssh or gpg agent, tokens), `/run/user` and the container sockets masked, `$HOME` replaced by an empty tmpfs with only `~/.claude` (read-only, private scratch for session state, writable login file), `~/.local` and toolchains read-only, and only the clone writable. The network stays open for the model API, so anything readable inside could be sent out; the login file is the main such secret.
+- The run is wrapped in bubblewrap: a cleared environment (no session bus, ssh or gpg agent, tokens), `/run/user` and the container sockets masked, `$HOME` replaced by an empty tmpfs with only `~/.claude` (read-only, private scratch for session state, writable login file), `~/.local` and toolchains read-only, and only the clone writable. The task has a private network namespace: its only route out is a CONNECT proxy on the host that allows the Anthropic API hosts on port 443, so tailnet machines, the LAN and loopback services are unreachable. Anything readable inside can still be sent to those hosts; the login file is the main such secret.
 - Bash is allowed inside the run except `git push`, `gh`, `curl`, `wget`, `ssh`,
   `scp`, `sudo`, `kubectl` and `rm -rf`. The deny list is best-effort, so queue
   only R0/R1 work in repos you are content to have edited unattended.
 - A task is cut off after 75 minutes.
-- Output is a local branch in `~/worktrees/<owner>/<repo>/burn-*`; review it
-  and ship it by the usual route. The clone shares the source repo's objects read-only and the branch is fetched back into the source repo as data. Review it before running anything from it (Makefiles, `.envrc`, `.claude/settings.json` hooks); delete the clone directory when done.
+- Output is a local branch in the source repo; ship it by the usual route. The task works in a clone that shares the source repo's objects read-only. The branch is fetched back into the source repo as data and the clone is deleted, so the result is the local branch `chore/burn-*` in the source repo. Review it before running anything from it (Makefiles, `.envrc`, `.claude/settings.json` hooks).
 - `agent-burn.timer` is the kill switch: `systemctl --user disable --now agent-burn.timer`.

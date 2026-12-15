@@ -55,18 +55,3 @@ agent session and the human, and a hook denies a direct connection to its CDP
 port. Take a lease with `agent-browser start <URL>`, drive only that tab via
 `agent-browser py <lease> script.py`, and release it with
 `agent-browser stop <lease>`. Details: the `agent-browser` skill.
-
-## Credential-minting commands — the human's terminal
-
-A command that mints, prints or exchanges a credential (pairing tokens, auth
-codes, QR codes, API keys, recovery codes, session tokens) never runs through
-an agent's shell: the output is kept in transcripts and logs, and a printed
-credential cannot be un-printed. Do the install and config up to that point,
-then give the human the exact command for a terminal outside the agent
-session (a separate SSH login, a tmux pane). Claude Code's `! <command>` is
-not outside it: its output lands in the transcript too, so a credential that
-went through it is revoked afterwards. Worked example: dotfiles
-`docs/t3code.md`. A website sign-in or `sudo` with a password or
-one-time code the owner typed into a private secret card is the one
-exception, on the terms in the shared rules (`~/.config/agents/AGENTS.md`,
-Devbox). No command-line login that creates or stores a token is covered.

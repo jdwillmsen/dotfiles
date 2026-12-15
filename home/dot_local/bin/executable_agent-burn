@@ -244,7 +244,7 @@ def sandboxed(cmd, wt, repo, sock=None):
         env["HTTPS_PROXY"] = env["https_proxy"] = f"http://127.0.0.1:{BRIDGE_PORT}"
     args = ["bwrap", "--clearenv", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--tmpfs", "/tmp", "--tmpfs", str(home), "--tmpfs", "/run",
-            "--unshare-pid", "--die-with-parent"] + (["--unshare-net"] if sock else [])
+            "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent"] + (["--unshare-net"] if sock else [])
     for k, v in env.items():
         args += ["--setenv", k, v]
     for p in ro:
@@ -317,7 +317,7 @@ def run_task(task: Path):
         t0 = time.time()
         try:
             with log.open("w") as out:
-                row["rc"] = subprocess.run(sandboxed(cmd, wt, repo, sock), cwd=wt, stdout=out,
+                row["rc"] = subprocess.run(sandboxed(cmd, wt, repo, sock), cwd=wt, stdout=out, stdin=subprocess.DEVNULL,
                                            stderr=subprocess.STDOUT, timeout=TASK_TIMEOUT_S).returncode
         except subprocess.TimeoutExpired:
             row["rc"] = 124

@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import socketserver
 import subprocess
@@ -98,7 +99,7 @@ def decide():
     d = {"now": now().isoformat(timespec="seconds")}
     try:
         age, five, weekly, left = reading()
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         d.update(go=False, reason="no usable usage reading")
         return d
     elapsed = max(0.0, min(100.0, (WEEK_H - left) / WEEK_H * 100))
@@ -346,12 +347,20 @@ def run_task(task: Path):
             shutil.rmtree(row["worktree"], ignore_errors=True)
             if Path(row["worktree"]).exists():
                 row.setdefault("error", "clone could not be deleted")
-        shutil.move(running / task.name, (STATE / "done") if row["rc"] == 0 and "error" not in row
-                    else dest / task.name)
+        final = STATE / ("done" if row["rc"] == 0 and "error" not in row else "failed")
+        # A same-named task finished before; keep both instead of failing the move.
+        shutil.move(running / task.name, final / f"{task.stem}-{now().strftime('%Y%m%d%H%M%S')}.md"
+                    if (final / task.name).exists() else final / task.name)
         record(row)
 
 
+def _term(*_):
+    # systemd stops a unit with SIGTERM; raising lets run_task's finally write the record.
+    sys.exit(143)
+
+
 def main():
+    signal.signal(signal.SIGTERM, _term)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("status")
@@ -372,8 +381,10 @@ def main():
         except BlockingIOError:
             print(json.dumps({"go": False, "reason": "another run holds the lock"}))
             return 0
-        task = STATE / "queue" / d["task"]
-        if task.exists():
+        # Another run may have used the last slot while this one waited for the lock.
+        d = decide()
+        task = STATE / "queue" / d["task"] if d["go"] else None
+        if task and task.exists():
             print(json.dumps(run_task(task), indent=1))
     return 0
 

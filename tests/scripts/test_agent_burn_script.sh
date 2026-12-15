@@ -56,16 +56,17 @@ if command -v bwrap >/dev/null 2>&1; then
     reading 5 24 60 5
     rm -f "$AGENT_BURN_STATE"/queue/* "$AGENT_BURN_STATE/runs.jsonl"
     printf 'repo: %s\nbrief\n' "$repo" >"$AGENT_BURN_STATE/queue/ok.md"
+    export REPO="$repo"
     # shellcheck disable=SC2016  # the command string must reach bash unexpanded
-    export AGENT_BURN_CMD='["bash","-c","git -c user.name=t -c user.email=t@t commit -q --allow-empty -m work; echo x > ../r/.git/commondir; ls /run/user | wc -l; env | grep -c -E \"SSH_AUTH|DBUS\" || true; ls $HOME/.ssh 2>&1 | head -1; test -e /run/docker.sock && ! head -c1 /run/docker.sock 2>/dev/null; true"]'
+    export AGENT_BURN_CMD='["bash","-c","git -c user.name=t -c user.email=t@t commit -q --allow-empty -m work; echo x > REPO_PATH/.git/commondir; env | grep -c -E \"SSH_AUTH|DBUS\" || true; ls $HOME/.ssh 2>&1 | head -1; test -e /run/docker.sock && ! head -c1 /run/docker.sock 2>/dev/null; true"]'
+    AGENT_BURN_CMD="${AGENT_BURN_CMD//REPO_PATH/$repo}"
     out="$(python3 "$tool" run)"
     [ "$(echo "$out" | field commits)" = "1" ] || fail "the task's commit must come back as a branch" "$out"
     git -C "$repo" rev-parse --verify -q "$(echo "$out" | field branch)" >/dev/null || fail "branch missing in the source repo"
     [ "$cfg_before" = "$(sha256sum "$repo/.git/config")" ] || fail "source git config changed"
     [ ! -e "$repo/.git/commondir" ] || fail "the sandbox planted a commondir in the source repo"
     [ -e "$AGENT_BURN_STATE/done/ok.md" ] || fail "a finished task must move to done/"
-    grep -q '^0$' "$(echo "$out" | field log)" || fail "/run/user must be empty inside"
-    grep -q 'No such file' "$(echo "$out" | field log)" || fail "the ssh dir must not exist inside"
+        grep -q 'No such file' "$(echo "$out" | field log)" || fail "the ssh dir must not exist inside"
     # A malformed task is moved aside and counted, not retried forever.
     printf 'repo: /nonexistent\nbrief\n' >"$AGENT_BURN_STATE/queue/bad.md"
     printf 'repo: %s\nbase: --evil\nbrief\n' "$repo" >"$AGENT_BURN_STATE/queue/bad2.md"

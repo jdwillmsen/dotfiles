@@ -42,4 +42,4 @@ then `done/` or `failed/`; `runs.jsonl` and `logs/` hold the record.
   only R0/R1 work in repos you are content to have edited unattended.
 - A task is cut off after 75 minutes.
 - Output is a local branch in the source repo; ship it by the usual route. The task works in a clone that shares the source repo's objects read-only. The branch is fetched back into the source repo as data and the clone is deleted, so the result is the local branch `chore/burn-*` in the source repo. Review it before running anything from it (Makefiles, `.envrc`, `.claude/settings.json` hooks).
-- `agent-burn.timer` is the kill switch: `systemctl --user disable --now agent-burn.timer`.
+- `agent-burn.timer` is the kill switch: `systemctl --user disable --now agent-burn.timer`, and `systemctl --user stop agent-burn.service` to end a run already in progress.

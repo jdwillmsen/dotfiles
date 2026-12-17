@@ -11,6 +11,7 @@ Environment=PATH=%h/.local/npm-bin:%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin:
 # One task is capped at 75 minutes by the tool; this bounds fetch and cleanup too.
 TimeoutStartSec=90min
 NoNewPrivileges=yes
-PrivateTmp=yes
+# No PrivateTmp: a private mount namespace makes bwrap fail to create its own
+# user namespace, and the sandbox already gives the task an empty /tmp.
 Nice=15
 IOSchedulingClass=idle

@@ -44,6 +44,7 @@ status | field reason | grep -q "daily run cap" || fail "the daily cap must stop
 units="$here/home/dot_config/systemd/user"
 grep -qx 'Type=oneshot' "$units/agent-burn.service" || fail "service must be oneshot"
 grep -qx 'ExecStart=%h/.local/bin/agent-burn run' "$units/agent-burn.service" || fail "ExecStart"
+! grep -q "^PrivateTmp" "$units/agent-burn.service" || fail "PrivateTmp breaks bwrap user namespaces"
 grep -qx 'Persistent=false' "$units/agent-burn.timer" || fail "missed slots must not be caught up"
 grep -qx 'Unit=agent-burn.service' "$units/agent-burn.timer" || fail "timer target"
 if command -v bwrap >/dev/null 2>&1; then

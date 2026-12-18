@@ -5,6 +5,7 @@ set -euo pipefail
 # {{ include "dot_config/systemd/user/t3-session-expiry.service" | sha256sum }}
 # {{ include "dot_config/systemd/user/t3-session-expiry.timer" | sha256sum }}
 # {{ include "dot_local/bin/executable_t3-session-expiry" | sha256sum }}
+# {{ include "dot_local/bin/executable_t3-live" | sha256sum }}
 if [ "$(uname -s)" != "Linux" ]; then
     echo "t3-session-expiry: not Linux — skipping"
     exit 0

@@ -28,31 +28,9 @@ esac
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}"
 marker="$state_dir/t3-session-expiry.warn"
 
-# nvm publishes node onto PATH from the interactive shell rc, which a systemd
-# user unit never reads. Without this recovery the timer would report a
-# missing t3 every day instead of ever checking a session.
-if ! command -v t3 >/dev/null 2>&1 && ! command -v npx >/dev/null 2>&1; then
-    # shellcheck disable=SC2012  # nvm version dirs are vN.N.N; no spaces to mishandle
-    newest="$(ls -1d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n 1 || true)"
-    if [ -n "$newest" ]; then
-        PATH="$newest:$PATH"
-        export PATH
-    fi
-fi
-
-if command -v t3 >/dev/null 2>&1; then
-    t3_cmd=(t3)
-elif command -v npx >/dev/null 2>&1; then
-    # T3 Code ships over npm and is not installed as a binary here, so the
-    # npx form is the normal path rather than the fallback.
-    t3_cmd=(npx t3@latest)
-else
-    echo "t3-session-expiry: neither t3 nor npx is available — cannot check session expiry" >&2
-    exit "$EXIT_UNKNOWN"
-fi
-
-if ! raw="$("${t3_cmd[@]}" auth session list 2>&1)"; then
-    echo "t3-session-expiry: '${t3_cmd[*]} auth session list' failed:" >&2
+t3_live="$HOME/.local/bin/t3-live"
+if ! raw="$("$t3_live" auth session list 2>&1)"; then
+    echo "t3-session-expiry: '$t3_live auth session list' failed:" >&2
     printf '%s\n' "$raw" >&2
     exit "$EXIT_UNKNOWN"
 fi

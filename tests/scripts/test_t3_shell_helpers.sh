@@ -56,24 +56,25 @@ err="$(HOME="$tmp/home" bash -c 'unset XDG_STATE_HOME; source "$1"; t3_expiry_no
 echo "$err" | grep -q 'abc-123' || fail "notice ignored the marker under ~/.local/state" "$err"
 
 # ── t3pair ──
-cat >"$tmp/bin/npx" <<'EOF'
+mkdir -p "$tmp/home/.local/bin"
+cat >"$tmp/home/.local/bin/t3-live" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@"
 EOF
-chmod +x "$tmp/bin/npx"
+chmod +x "$tmp/home/.local/bin/t3-live"
 
 run_fn "$tmp/quiet" t3pair iphone
 [ "$rc" -eq 0 ] || fail "t3pair failed" "$err"
-want="$(printf '%s\n' t3@latest pair --tailscale --label iphone --ttl 15m)"
+want="$(printf '%s\n' pair --tailscale --label iphone --ttl 15m)"
 [ "$out" = "$want" ] || fail "t3pair passed the wrong arguments" "$out"
 
 run_fn "$tmp/quiet" t3pair "work laptop" 5m
-want="$(printf '%s\n' t3@latest pair --tailscale --label "work laptop" --ttl 5m)"
+want="$(printf '%s\n' pair --tailscale --label "work laptop" --ttl 5m)"
 [ "$out" = "$want" ] || fail "t3pair mangled a spaced label or a custom ttl" "$out"
 
 run_fn "$tmp/quiet" t3pair
 [ "$rc" -ne 0 ] || fail "t3pair minted a token with no label"
-[ -z "$out" ] || fail "t3pair reached npx with no label" "$out"
+[ -z "$out" ] || fail "t3pair reached t3-live with no label" "$out"
 echo "$err" | grep -q 'Usage: t3pair' || fail "t3pair gave no usage on a missing label" "$err"
 
 # ── rc wiring ──

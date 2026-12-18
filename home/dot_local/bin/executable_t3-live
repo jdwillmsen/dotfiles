@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# t3-live — run the t3 CLI that matches this box's T3 Code server.
+#
+# A newer CLI refuses to open the server's database, and an older one may read
+# a database the server has since left behind, so neither `t3@latest` nor
+# whatever `t3` is on PATH is safe for auth or pairing.
+set -euo pipefail
+
+base="${T3CODE_HOME:-$HOME/.t3}"
+
+json_value() {  # $1 = file, $2 = key
+    [ -r "$1" ] || return 0
+    sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*"\{0,1\}\([0-9A-Za-z.+-]*\).*/\1/p' "$1" | head -n 1
+}
+
+# The live server's own record wins. It outlives the process, so once the pid
+# is gone the service's active version is the better answer.
+runtime="$base/userdata/server-runtime.json"
+pid="$(json_value "$runtime" pid)"
+version=""
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    version="$(json_value "$runtime" serverVersion)"
+fi
+if [ -z "$version" ]; then
+    version="$(json_value "$base/runtime/service-state.json" activeVersion)"
+fi
+
+if [ -n "$version" ] && [ -x "$base/runtime/versions/$version/t3" ]; then
+    exec "$base/runtime/versions/$version/t3" "$@"
+fi
+
+# nvm publishes node onto PATH from the interactive shell rc, which a systemd
+# user unit never reads.
+if ! command -v npx >/dev/null 2>&1; then
+    # shellcheck disable=SC2012  # nvm version dirs are vN.N.N; no spaces to mishandle
+    newest="$(ls -1d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n 1 || true)"
+    if [ -n "$newest" ]; then
+        PATH="$newest:$PATH"
+        export PATH
+    fi
+fi
+
+if [ -z "$version" ] && command -v t3 >/dev/null 2>&1; then
+    exec t3 "$@"
+fi
+if command -v npx >/dev/null 2>&1; then
+    exec npx --yes "t3@${version:-latest}" "$@"
+fi
+echo "t3-live: neither t3 nor npx is available" >&2
+exit 127

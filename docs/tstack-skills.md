@@ -11,9 +11,9 @@ the same text through `home/private_dot_codex/skills/<name>/SKILL.md.tmpl`.
 
 - Merging, attribution, force-pushing and asking before closing or commenting
   follow `delivery.md` and the shared rules instead of the skill granting its
-  own permissions. Rebasing this task's own branch and pushing it with
-  `--force-with-lease` pinned to the pre-rebase head SHA is allowed there; a
-  taken-over or someone else's branch still needs the owner's OK.
+  own permissions. A branch the thread
+  itself created may be rebased and pushed with `--force-with-lease` pinned to
+  the pre-rebase head SHA; any other force-push still needs the owner's OK.
 - No AI banner on comments, and no `leaving-pr-comments` skill.
 - `babysit-pr` drops the `pr-wait` script, whose `ready` mode waits for review
   bots; outside T3 it uses `gh pr checks --watch`.

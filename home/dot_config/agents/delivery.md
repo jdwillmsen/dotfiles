@@ -80,10 +80,10 @@ rules. Follow the repo's own rollout rules.
   but not a security finding or one from the tier's required review. File
   out-of-scope work worth doing as a follow-up ticket.
 - Before rebasing a stale PR, decide modernize, rework or close, and say
-  which on the PR; closing needs the owner's OK. This task's own branch may be
-  force-pushed after a rebase with `--force-with-lease` pinned to the pre-rebase
-  head SHA; never the default branch or someone else's branch or PR, and any
-  other force-push needs the owner's OK.
+  which on the PR; closing needs the owner's OK. Your own branch, meaning one this
+  thread created, may be force-pushed after a rebase with `--force-with-lease`
+  pinned to the pre-rebase head SHA. Every other force-push needs the owner's
+  OK, including a PR from an earlier thread or another agent.
 
 ## Tickets
 

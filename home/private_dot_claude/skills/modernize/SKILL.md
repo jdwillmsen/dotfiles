@@ -8,10 +8,10 @@ description: Decide whether a stale pull request still belongs, then modernize, 
 Modernize the idea, not just the branch: a clean rebase does not prove the PR
 still belongs.
 
-Work in a worktree of its own. This task's own PR branch may be rebased and
-pushed with `--force-with-lease` pinned to the pre-rebase head SHA, as the
-shared rules allow. Ask before doing that to a taken-over or someone else's
-branch. Never merge, close or retarget from this skill.
+Work in a worktree of its own. Your own branch (one this thread
+created) may be rebased and pushed with `--force-with-lease` pinned to the
+pre-rebase head SHA, as the shared rules allow. Ask before force-pushing any
+other, including a PR from an earlier thread. Never merge, close or retarget from this skill.
 
 ## Check intent and drift
 

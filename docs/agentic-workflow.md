@@ -39,6 +39,7 @@ manual step on a new machine.
 | **whisper-local** | Local voice input. The highest-leverage single change — dictation is roughly 3× typing throughput. | `run_onchange_after_50-install-whisper-local.sh.tmpl` |
 | **caveman** | Token-efficient output mode, off by default; `/caveman` turns it on for a session. | `claudePlugins` marketplace install; default mode `off` in `dot_config/caveman/config.json` (and the `AppData/Roaming` copy on Windows) |
 | **design-brief** | Product brief (`PRODUCT.md`) and design brief with tokens (`DESIGN.md`) before UI work, a mode per surface (persuade / operate / read / experience), a short banned AI-slop list, and before/after screenshots from a real browser on the PR. Ideas adapted from impeccable and T3 Code's verify rule; no scripts or hooks. | Hand-written and vendored in `private_dot_claude/skills/design-brief/` |
+| **babysit-pr, modernize, takeover, catch-up** | PR and old-work follow-through, adapted from Theo's tstack to the delivery rules; the other six tstack skills are left out. See [tstack-skills.md](tstack-skills.md). | Hand-maintained in `private_dot_claude/skills/`, rendered into `private_dot_codex/skills/` |
 
 ### Claude Code hooks
 
@@ -58,10 +59,6 @@ Advisory hooks print context for the agent; the guards deny the call. Every hook
   shell helpers already cover this. See `docs/shell-helpers.md`.
 - **firstmate** (orchestrator agent driving tmux tabs) — the tmux dependency is
   high-friction on Windows, and the `Agent` tool already covers parallel work.
-- **tstack** (Theo's PR-lifecycle skills) — duplicates `no-mistakes`, `/ship`,
-  `/steward`, `task-dispatch` and the PR rules, and conflicts with them:
-  attribution in PR bodies and comments, merges with no R3 stop, and review
-  models hardcoded instead of routed through `agent-pace`.
 - **impeccable** (design skill) — downloads a native binary on first run and
   adds SessionStart, Stop and per-Edit hooks that run it, ships ~1.7 MB of
   bundled assets, and has no measured win here. Its brief, mode and craft-floor
@@ -243,7 +240,8 @@ same skill ends up installed twice and loaded twice:
 1. **`agentSkills`** in `.chezmoidata.yaml` — one skill extracted from a repo
    that is mostly something else, via the vercel-labs `skills` CLI.
 2. **`claudeSkillsDir`** — a whole repo of skills cloned as a namespaced unit.
-3. **Vendored** in `private_dot_claude/skills/` — hand-written, no upstream.
+3. **Vendored** in `private_dot_claude/skills/` — hand-written or adapted by
+   hand, with no automatic upstream.
 
 A skill must appear in exactly one of these. `run_onchange_33-install-agent-skills.sh`
 reports anything installed but undeclared rather than deleting it, so drift is

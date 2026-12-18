@@ -94,7 +94,8 @@ if command -v chezmoi >/dev/null 2>&1; then
         <"$render_src/home/run_onchange_51-enable-t3-session-expiry.sh.tmpl")"
     for relpath in dot_config/systemd/user/t3-session-expiry.service \
         dot_config/systemd/user/t3-session-expiry.timer \
-        dot_local/bin/executable_t3-session-expiry; do
+        dot_local/bin/executable_t3-session-expiry \
+        dot_local/bin/executable_t3-live; do
         rm -rf "${render_src:?}/home"
         cp -a "$here/home" "$render_src/home"
         printf '\n# touched-for-test\n' >>"$render_src/home/$relpath"
@@ -197,13 +198,15 @@ tmp="$(mktemp -d)"
 # shellcheck disable=SC2064  # $tmp must expand now: the trap outlives its scope
 trap "rm -rf '$tmp'" EXIT
 mkdir -p "$tmp/bin" "$tmp/sys" "$tmp/home" "$tmp/state"
-for b in env bash sh cat date ls sort tail mkdir rm; do
+for b in env bash sh cat date ls sort tail mkdir rm sed head; do
     src="$(command -v "$b")" || fail "test host is missing $b"
     ln -s "$src" "$tmp/sys/$b"
 done
 sealed="$tmp/bin:$tmp/sys"
 bash_bin="$(command -v bash)"
 marker="$tmp/state/t3-session-expiry.warn"
+mkdir -p "$tmp/home/.local/bin"
+cp "$here/home/dot_local/bin/executable_t3-live" "$tmp/home/.local/bin/t3-live"
 
 stub_t3() {  # heredoc on stdin becomes the stub's stdout; $1 = exit code
     { echo '#!/bin/sh'
@@ -220,7 +223,7 @@ run_check() {  # $@ = args to the check; sets $out and $rc
     # See run_trigger's BASH_ENV comment above: bash re-sources it on every
     # non-interactive launch, which could reopen this sealed PATH and let the
     # check reach a real npx instead of the stub.
-    out="$(PATH="$sealed" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" BASH_ENV=/dev/null \
+    out="$(PATH="$sealed" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" BASH_ENV=/dev/null T3CODE_HOME='' \
         "$bash_bin" "$check" "$@" 2>&1)"
     rc=$?
     set -e

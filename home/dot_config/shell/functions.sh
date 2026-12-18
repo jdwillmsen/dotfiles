@@ -87,7 +87,7 @@ cj() {
 # the link points at the loopback origin, which no other device can open.
 t3pair() {
     local label="${1:?Usage: t3pair <device-label> [ttl]}"
-    npx t3@latest pair --tailscale --label "$label" --ttl "${2:-15m}"
+    "$HOME/.local/bin/t3-live" pair --tailscale --label "$label" --ttl "${2:-15m}"
 }
 
 # Surface the expiry timer's standing warning at shell start. The timer's own
@@ -102,7 +102,7 @@ t3_expiry_notice() {
         echo "  Re-pair each device with: t3pair <label>"
         # A re-paired device keeps its old session until that lapses, so the
         # warning outlives the fix unless the old session is revoked.
-        echo "  Then clear this: npx t3@latest auth session revoke <id> && t3-session-expiry"
+        echo "  Then clear this: t3-live auth session revoke <id> && t3-session-expiry"
     } >&2
 }
 

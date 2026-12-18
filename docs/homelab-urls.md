@@ -28,7 +28,7 @@ and whether a given UI answers there has not been checked.
 | DB UI | `https://dbui.jdwlabs.com/` | **Unconfirmed** | LAN |
 | Crew console | `https://crew.prd.jdwlabs.com/` | none: a public, view-only console | public |
 | FWB map | `https://fwb.prd.jdwlabs.com/` | an in-game login code, no stored credential | public |
-| T3 Code, devbox | `https://devbox.tail5bbd6f.ts.net/` | device pairing: run `npx t3@latest pair --tailscale` on the box, in your own terminal ([t3code.md](t3code.md#3-pairing-a-device)) | tailnet |
+| T3 Code, devbox | `https://devbox.tail5bbd6f.ts.net/` | device pairing: run `t3-live pair --tailscale` on the box, in your own terminal ([t3code.md](t3code.md#3-pairing-a-device)) | tailnet |
 | T3 Code, devbox2 | `https://devbox2.tail5bbd6f.ts.net/` | as devbox, run on devbox2 | tailnet |
 
 Proxmox is also on each host's LAN address, but that path serves the cluster's

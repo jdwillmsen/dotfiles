@@ -80,7 +80,7 @@ are single-digit milliseconds.
 ### 3. Pairing a device
 
 ```bash
-npx t3@latest pair --tailscale --label iphone --ttl 15m
+t3-live pair --tailscale --label iphone --ttl 15m
 ```
 
 `--tailscale` pairs through the tailnet HTTPS URL rather than the loopback
@@ -103,7 +103,11 @@ credential and there is no reason to widen where it has been.
 `t3pair <label> [ttl]` is the same command as a shell function, with
 `--tailscale` fixed and a 15 minute default TTL — `t3pair iphone`.
 
-`npx t3@latest auth` lists and revokes credentials and sessions.
+`t3-live auth` lists and revokes credentials and sessions.
+
+Use `t3-live` for anything that reads the server's state. It runs the CLI that
+matches the running server; a newer `t3@latest` fails with
+`ServerOwnsDatabaseError`.
 
 ### 4. Expiry warning
 
@@ -138,7 +142,7 @@ rc files) along with the re-pair command. The notice lasts exactly as long as
 the marker does, which has two consequences:
 
 - Re-pairing a device does not clear it. The old session stays listed until it
-  lapses, so revoke it — `npx t3@latest auth session revoke <id>`, the id is in
+  lapses, so revoke it — `t3-live auth session revoke <id>`, the id is in
   the notice — and run `t3-session-expiry` to re-check now rather than at the
   next daily run.
 - A lapsed session drops out of `auth session list`, so the first run after

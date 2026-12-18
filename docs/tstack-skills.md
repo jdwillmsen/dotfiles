@@ -9,9 +9,11 @@ the same text through `home/private_dot_codex/skills/<name>/SKILL.md.tmpl`.
 
 ## What changed
 
-- Merging, attribution and asking before closing or commenting follow
-  `delivery.md` and the shared rules instead of the skill granting its own
-  permissions.
+- Merging, attribution, force-pushing and asking before closing or commenting
+  follow `delivery.md` and the shared rules instead of the skill granting its
+  own permissions. Rebasing this task's own branch and pushing it with
+  `--force-with-lease` pinned to the pre-rebase head SHA is allowed there; a
+  taken-over or someone else's branch still needs the owner's OK.
 - No AI banner on comments, and no `leaving-pr-comments` skill.
 - `babysit-pr` drops the `pr-wait` script, whose `ready` mode waits for review
   bots; outside T3 it uses `gh pr checks --watch`.
@@ -33,9 +35,10 @@ Read the diff, port what is wanted by hand, and update the commit above.
 
 ## Removing
 
-Delete the eight source files and add `.claude/skills/<name>` and
-`.codex/skills/<name>` to `home/.chezmoiremove`; chezmoi does not delete a
-deployed file on its own.
+Delete the eight source files, add `.claude/skills/<name>` and
+`.codex/skills/<name>` to `home/.chezmoiremove`, and drop the four names from
+the `declared` list in `home/run_onchange_33-install-agent-skills.sh.tmpl`;
+chezmoi does not delete a deployed file on its own.
 
 ## Upstream license
 

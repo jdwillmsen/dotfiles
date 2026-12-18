@@ -29,10 +29,13 @@ used up, read through REST (`gh api repos/<owner>/<repo>/pulls/<n>` and
 - Verify every bot or reviewer finding against the code before changing
   anything, and tell a real break from a flake.
 - Fix real findings with the smallest change and prove each one. Dismiss a
-  false positive with a written reason on its thread, then resolve it.
+  false positive with a written reason on its thread, then resolve it — never
+  a security finding or one from the tier's required review.
 - If review fixes start growing the PR, stop and check with the user.
 - `git fetch`, then rebase if the branch is `BEHIND` or `DIRTY`, or new base
-  commits touch this PR's files. A watcher may not report `BEHIND`.
+  commits touch this PR's files, pushing this task's own branch with
+  `--force-with-lease` pinned to the pre-rebase head SHA; ask first for a
+  taken-over or someone else's branch. A watcher may not report `BEHIND`.
 - If another change made this PR obsolete, stop watching and ask before closing
   it.
 

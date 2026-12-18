@@ -8,10 +8,10 @@ description: Decide whether a stale pull request still belongs, then modernize, 
 Modernize the idea, not just the branch: a clean rebase does not prove the PR
 still belongs.
 
-Work in a worktree of its own. This authorizes rebasing this task's PR branch
-and pushing it with `--force-with-lease` against the pre-rebase head SHA.
-Ask before doing that to someone else's branch. Never merge, close or retarget
-from this skill.
+Work in a worktree of its own. This task's own PR branch may be rebased and
+pushed with `--force-with-lease` pinned to the pre-rebase head SHA, as the
+shared rules allow. Ask before doing that to a taken-over or someone else's
+branch. Never merge, close or retarget from this skill.
 
 ## Check intent and drift
 
@@ -28,7 +28,8 @@ branch diverged:
 
 - **MODERNIZE:** goal and shape still fit. Rebase, resolve conflicts to keep
   both the intent and the newer invariants, inspect `git range-diff` and the
-  final diff, run focused checks, push.
+  final diff, run focused checks, push with `--force-with-lease` pinned to the
+  recorded pre-rebase head SHA.
 - **REWORK:** the goal holds but a mechanical rebase keeps the wrong design.
   Describe the smallest rewrite and stop unless rework was asked for.
 - **CLOSE:** superseded, obsolete or not worth its cost. Cite the evidence and

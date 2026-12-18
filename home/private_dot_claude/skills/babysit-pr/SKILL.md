@@ -16,8 +16,8 @@ One watcher per PR, never your own `sleep` or polling loop.
 - **In T3 Code:** handle the current checks and comments, call
   `watch_pull_request`, and end your turn. Call `unwatch_pull_request` before
   handing off, blocking or asking a question.
-- **Outside T3 Code:** run `gh pr checks <pr> --watch` as a background command,
-  then read the review threads once it exits.
+- **Outside T3 Code:** run `gh pr checks <pr> --watch` in the background where
+  the agent can, then read the review threads once it exits.
 
 If a wake needs no action, end the turn silently. If GitHub's GraphQL limit is
 used up, read through REST (`gh api repos/<owner>/<repo>/pulls/<n>` and
@@ -33,9 +33,9 @@ used up, read through REST (`gh api repos/<owner>/<repo>/pulls/<n>` and
   a security finding or one from the tier's required review.
 - If review fixes start growing the PR, stop and check with the user.
 - `git fetch`, then rebase if the branch is `BEHIND` or `DIRTY`, or new base
-  commits touch this PR's files, pushing this task's own branch with
-  `--force-with-lease` pinned to the pre-rebase head SHA; ask first for a
-  taken-over or someone else's branch. A watcher may not report `BEHIND`.
+  commits touch this PR's files, then push with `--force-with-lease`
+  pinned to the pre-rebase head SHA if this thread created the branch, and ask
+  first if not. A watcher may not report `BEHIND`.
 - If another change made this PR obsolete, stop watching and ask before closing
   it.
 

@@ -18,7 +18,7 @@ because someone already built it.
    contributors and link their PR in yours. Use verified identities, never
    guessed emails. Model attribution does not replace contributor credit.
 4. **Update** against the current base with the `modernize` skill, asking
-   before force-pushing a taken-over or someone else's branch. Finish the same
+   before force-pushing any branch this thread did not create. Finish the same
    goal without adding unrelated features or dropping intended behavior.
    Recheck the source PR before you finish; it may have moved.
 5. **Verify** the original failure and realistic workflows yourself. Green

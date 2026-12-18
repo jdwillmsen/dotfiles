@@ -18,13 +18,13 @@ or hand work to another agent. Devbox layout: `~/AGENTS.md`.
 - A requested change is done when it runs in production, not when its PR is
   open. Carry it through merge and rollout without asking, except where Risk
   Tiers or the next rule says to stop.
-- Ask before anything hard to reverse: force-pushing (except this task's own
-  branch after a rebase, with `--force-with-lease` pinned to the pre-rebase
-  head SHA; never the default branch or someone else's branch or PR), deleting
-  branches or data, sending messages, closing or deleting issues, PRs or
-  releases, and a rollout that would cut people off mid-use (restarting a game
-  server with players on), rewrite or delete existing data, or cannot be rolled
-  back.
+- Ask before anything hard to reverse: force-pushing (except a branch this
+  thread created, after a rebase, with `--force-with-lease` pinned to the
+  pre-rebase head SHA; any older, taken-over or other person's branch still
+  needs the ask), deleting branches or data, sending messages, closing or
+  deleting issues, PRs or releases, and a rollout that would cut people off
+  mid-use (restarting a game server with players on), rewrite or delete
+  existing data, or cannot be rolled back.
 - Bundle every ask into one decision with your recommendation, say what can
   wait, and give the full URL of anything the owner must open. R3 approvals
   are the exception: ask for one message per PR.

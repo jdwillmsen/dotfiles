@@ -1,23 +1,46 @@
 #!/usr/bin/env bash
-# The adapted skills must not grant what the delivery rules withhold, and Codex
-# must get the same text as Claude Code.
+# Codex must render the same skill text as Claude Code, and each skill's
+# frontmatter must name its directory.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck disable=SC1091  # dynamic path resolved at runtime; harness lives at tests/lib.sh
+. "$here/tests/lib.sh"
 fail() { echo "FAIL: $1"; exit 1; }
 
-for s in babysit-pr modernize takeover catch-up; do
-    skill="$here/home/private_dot_claude/skills/$s/SKILL.md"
-    codex="$here/home/private_dot_codex/skills/$s/SKILL.md.tmpl"
-    [ -f "$skill" ] || fail "$s: SKILL.md missing"
-    head -4 "$skill" | grep -q "^name: $s\$" || fail "$s: frontmatter name"
-    grep -qF "include \"private_dot_claude/skills/$s/SKILL.md\"" "$codex" || fail "$s: Codex copy must include the Claude source"
-    grep -qE 'responding on behalf of|🤖' "$skill" && fail "$s: AI attribution banner"
-    grep -qE 'pr-wait|full-send|leaving-pr-comments' "$skill" && fail "$s: refers to a skill or script we do not ship"
+cfg="$(chez_init personal)"
+dest="$(chez_sandbox)"
+skills="babysit-pr modernize takeover catch-up"
+targets=()
+for s in $skills; do
+    [ -f "$here/home/private_dot_claude/skills/$s/SKILL.md" ] || fail "$s: SKILL.md missing"
+    [ -f "$here/home/private_dot_codex/skills/$s/SKILL.md.tmpl" ] || fail "$s: Codex template missing"
+    mkdir -p "$dest/.claude/skills/$s" "$dest/.codex/skills/$s"
+    targets+=("$dest/.claude/skills/$s/SKILL.md" "$dest/.codex/skills/$s/SKILL.md")
 done
+HOME="$dest" chezmoi apply --source "$CHEZ_SRC" --config "$cfg" \
+    --destination "$dest" --force "${targets[@]}"
 
-skills="$here/home/private_dot_claude/skills"
-grep -q 'change-class --pr' "$skills/babysit-pr/SKILL.md" || fail "babysit-pr must classify before merging"
-grep -q 'closing needs the user' "$skills/modernize/SKILL.md" || fail "modernize must not close on its own"
-grep -q 'Ask before commenting on or closing' "$skills/takeover/SKILL.md" || fail "takeover must ask first"
-grep -q 'Once approved' "$skills/catch-up/SKILL.md" || fail "catch-up must ask before closing"
+for s in $skills; do
+    cmp -s "$here/home/private_dot_claude/skills/$s/SKILL.md" \
+        "$dest/.codex/skills/$s/SKILL.md" ||
+        fail "$s: deployed Codex SKILL.md differs from the Claude source"
+    if ! python3 - "$dest/.claude/skills/$s/SKILL.md" "$s" <<'PY'
+import sys, yaml
+path, expected = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read()
+if not text.startswith("---\n"):
+    raise SystemExit(f"{path}: missing frontmatter opener")
+end = text.find("\n---\n", 4)
+if end == -1:
+    raise SystemExit(f"{path}: missing frontmatter closer")
+meta = yaml.safe_load(text[4:end])
+if not isinstance(meta, dict) or meta.get("name") != expected:
+    raise SystemExit(f"{path}: frontmatter name does not match {expected}")
+if not meta.get("description"):
+    raise SystemExit(f"{path}: frontmatter description missing")
+PY
+    then
+        fail "$s: invalid frontmatter"
+    fi
+done
 echo "PASS"

@@ -31,8 +31,9 @@ user's uncommitted files alone. Settle the thread only if every step succeeded.
 
 ## CONTINUE
 
-Bring it up to date with the `modernize` skill, then leave the thread unsettled
-and answer in plain English, readable in 15 seconds:
+Bring it up to date with the `modernize` skill (ask before force-pushing a
+taken-over or someone else's branch), then leave the thread unsettled and
+answer in plain English, readable in 15 seconds:
 
 - **What this is:** one sentence on the problem and why it still matters.
 - **Where it is:** PR or ticket link, what is built, CI and review state.

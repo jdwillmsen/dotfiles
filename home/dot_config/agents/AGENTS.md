@@ -20,7 +20,7 @@ or hand work to another agent. Devbox layout: `~/AGENTS.md`.
   Tiers or the next rule says to stop.
 - Ask before anything hard to reverse: force-pushing (except a branch this
   thread created, after a rebase, with `--force-with-lease` pinned to the
-  pre-rebase head SHA; any older, taken-over or other person's branch still
+  pre-rebase head SHA; never the default branch, and any older, taken-over or other person's branch still
   needs the ask), deleting branches or data, sending messages, closing or
   deleting issues, PRs or releases, and a rollout that would cut people off
   mid-use (restarting a game server with players on), rewrite or delete

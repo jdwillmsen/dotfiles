@@ -82,7 +82,8 @@ rules. Follow the repo's own rollout rules.
 - Before rebasing a stale PR, decide modernize, rework or close, and say
   which on the PR; closing needs the owner's OK. Your own branch, meaning one this
   thread created, may be force-pushed after a rebase with `--force-with-lease`
-  pinned to the pre-rebase head SHA. Every other force-push needs the owner's
+  pinned to the pre-rebase head SHA, never the default branch. Every other
+  force-push needs the owner's
   OK, including a PR from an earlier thread or another agent.
 
 ## Tickets

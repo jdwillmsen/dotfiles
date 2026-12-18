@@ -25,16 +25,25 @@ for s in $skills; do
         "$dest/.codex/skills/$s/SKILL.md" ||
         fail "$s: deployed Codex SKILL.md differs from the Claude source"
     if ! python3 - "$dest/.claude/skills/$s/SKILL.md" "$s" <<'PY'
-import sys, yaml
+import sys
+
 path, expected = sys.argv[1], sys.argv[2]
-text = open(path, encoding="utf-8").read()
+with open(path, encoding="utf-8") as fh:
+    text = fh.read()
 if not text.startswith("---\n"):
     raise SystemExit(f"{path}: missing frontmatter opener")
 end = text.find("\n---\n", 4)
 if end == -1:
     raise SystemExit(f"{path}: missing frontmatter closer")
-meta = yaml.safe_load(text[4:end])
-if not isinstance(meta, dict) or meta.get("name") != expected:
+meta = {}
+for line in text[4:end].splitlines():
+    if not line.strip() or line.lstrip().startswith("#"):
+        continue
+    key, sep, value = line.partition(":")
+    if not sep or not key.strip():
+        raise SystemExit(f"{path}: malformed frontmatter line {line!r}")
+    meta[key.strip()] = value.strip().strip("\"'")
+if meta.get("name") != expected:
     raise SystemExit(f"{path}: frontmatter name does not match {expected}")
 if not meta.get("description"):
     raise SystemExit(f"{path}: frontmatter description missing")

@@ -91,11 +91,12 @@ defaults to a 5 minute TTL. Scan it on the phone with Tailscale connected.
 After pairing, access is session-based for 30 days. That TTL is hard — nothing
 in T3 Code's environment-auth path renews, refreshes, or extends a live
 session, so it does not slide forward with use and day 31 is a re-pair rather
-than a prompt. Re-pairing means running `t3 pair` again, which needs a shell on
-the devbox. If the phone that just expired is the only device to hand, the
-terminal-free way back in is Tailscale's browser SSH console from the admin
-console — which is the reason the provisioner enables `--ssh` at all. It keeps
-"T3 Code is wedged" and "I cannot reach the box" from being the same failure.
+than a prompt. Re-pairing means running `t3-live pair` again, which needs a
+shell on the devbox. If the phone that just expired is the only device to
+hand, the terminal-free way back in is Tailscale's browser SSH console from the
+admin console — which is the reason the provisioner enables `--ssh` at all. It
+keeps "T3 Code is wedged" and "I cannot reach the box" from being the same
+failure.
 
 Run this in your own terminal rather than through an agent — the token is a
 credential and there is no reason to widen where it has been.
@@ -105,9 +106,16 @@ credential and there is no reason to widen where it has been.
 
 `t3-live auth` lists and revokes credentials and sessions.
 
-Use `t3-live` for anything that reads the server's state. It runs the CLI that
-matches the running server; a newer `t3@latest` fails with
-`ServerOwnsDatabaseError`.
+Use `t3-live` for anything that touches the server's state. It runs the CLI
+that matches the running server — `serverVersion` from
+`~/.t3/userdata/server-runtime.json` while that server's pid is alive,
+otherwise `activeVersion` from `~/.t3/runtime/service-state.json` — at
+`~/.t3/runtime/versions/<version>/t3`, or via `npx t3@<version>` when that
+binary is absent. With no recorded version it uses `t3` on `PATH`, then
+`npx t3@latest`. A newer `t3@latest` fails against an older server with
+`ServerOwnsDatabaseError`, and a stale `t3` on `PATH` is no safer. When `PATH`
+has no `npx`, it re-derives nvm's node path, since a systemd user unit
+inherits no interactive `PATH`.
 
 ### 4. Expiry warning
 
@@ -133,8 +141,8 @@ systemctl --user status t3-session-expiry.service
 
 A due run also drops `~/.local/state/t3-session-expiry.warn` naming the
 affected sessions; only a conclusive all-clear clears it, so an inconclusive
-run leaves a standing warning alone. The check re-derives nvm's node path
-because a systemd user unit inherits no interactive `PATH`.
+run leaves a standing warning alone. The check runs through `t3-live`, so it
+uses the same server-matched CLI and nvm fallback as pairing.
 
 A failed unit is only a verdict for someone who asks, so every interactive
 shell also prints the marker at startup (`t3_expiry_notice`, called from the
@@ -194,12 +202,12 @@ made. `stream key` resolves the Jira project from the grouping folder
 ([`streams.md`](streams.md)).
 
 ```bash
-t3 project add ~/projects/<owner> --title <KEY>
-t3 project rename <project> <title>
+t3-live project add ~/projects/<owner> --title <KEY>
+t3-live project rename <project> <title>
 ```
 
-Both go through the running server. `t3 project remove --force` deletes the
-project's threads with it, and a thread cannot be moved to another project.
+Both go through the running server. `t3-live project remove --force` deletes
+the project's threads with it, and a thread cannot be moved to another project.
 
 ## Providers
 

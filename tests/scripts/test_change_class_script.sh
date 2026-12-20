@@ -1256,6 +1256,25 @@ commit_all "$lab_repo" template
 grep -qx 'tier: R2' "$out" || fail "a plain crew-lab template change was not R2" "$(cat "$out")"
 exc_diff jdwillmsen/jdw-deployments R2 charts/crew-lab/templates/crew-control-db-externalsecret.yaml
 
+# Dotfiles tooling drops to R2; whatever gates an agent stays R3.
+d=jdwillmsen/dotfiles
+exc_diff $d R2 home/private_dot_claude/skills/tmux-keys/SKILL.md home/run_once_47-install-go.sh
+exc_diff $d R2 home/private_dot_claude/mods/skill-trim/hooks/register.js \
+    home/private_dot_claude/hooks/executable_verify-jira-transition.sh
+for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
+    home/private_dot_claude/skills/discord-browser/SKILL.md \
+    home/private_dot_claude/hooks/executable_guard-shared-browser.sh \
+    home/private_dot_claude/mods/other/hooks/register.js \
+    home/dot_config/agents/AGENTS.md home/dot_config/agents/change-risk.toml \
+    home/dot_local/bin/executable_change-class home/dot_local/bin/executable_merge-captain \
+    home/dot_local/bin/executable_agent-pace home/dot_local/bin/executable_agent-burn \
+    home/run_before_00-write-ci-age-key.sh home/run_onchange_58-enable-agent-delivery.sh.tmpl \
+    home/run_onchange_59-enable-agent-burn.sh.tmpl; do
+    exc_diff $d R3 "$p"
+done
+exc_diff $d R3 home/private_dot_claude/skills/tmux-keys/SKILL.md home/AGENTS.md
+exc_diff someone/else R3 home/run_once_47-install-go.sh
+
 # The policy file guards its own exceptions.
 exc_rules() {
     sed -n '1,/^# --- path rules/p' "$rules" >"$tmp/exc.toml"

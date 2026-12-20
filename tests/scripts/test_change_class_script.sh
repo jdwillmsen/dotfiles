@@ -1259,8 +1259,6 @@ exc_diff jdwillmsen/jdw-deployments R2 charts/crew-lab/templates/crew-control-db
 # Named dotfiles tooling drops to R2; anything gating an agent, or new, stays R3.
 d=jdwillmsen/dotfiles
 exc_diff $d R2 home/private_dot_claude/skills/tmux-keys/SKILL.md home/run_once_47-install-go.sh
-exc_diff $d R2 home/private_dot_claude/mods/skill-trim/hooks/register.js \
-    home/private_dot_claude/hooks/executable_verify-jira-transition.sh
 for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     home/private_dot_claude/skills/discord-browser/SKILL.md \
     home/private_dot_claude/skills/babysit-pr/SKILL.md \
@@ -1270,7 +1268,8 @@ for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     home/private_dot_claude/skills/new-skill/SKILL.md \
     home/private_dot_claude/hooks/executable_guard-shared-browser.sh \
     home/private_dot_claude/mods/other/hooks/register.js \
-    home/private_dot_claude/mods/skill-trim/hooks/new.js \
+    home/private_dot_claude/mods/skill-trim/hooks/register.js \
+    home/private_dot_claude/hooks/executable_verify-jira-transition.sh \
     home/run_onchange_43-install-agent-clis.sh.tmpl \
     home/dot_config/agents/AGENTS.md home/dot_config/agents/change-risk.toml \
     home/dot_local/bin/executable_change-class home/dot_local/bin/executable_merge-captain \

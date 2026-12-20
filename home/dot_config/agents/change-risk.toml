@@ -289,7 +289,7 @@ id = "skill-permissions"
 tag = "agent-rules"
 tier = "R3"
 repos = ["jdwillmsen/dotfiles"]
-content = ['(?i)allowed[-_]tools', '(?i)^\s*["\x27]?hooks["\x27]?\s*:', '!`', '^\s*```+\s*!']
+content = ['(?i)allowed[-_]tools', '(?i)(^|[{,])\s*["\x27]?hooks["\x27]?\s*:', '!`', '^\s*```+\s*!']
 exclude = ["tests/**", "docs/**", "**/*.sh", "**/*.py", "**/*.toml", "**/executable_*"]
 
 # --- plan rules --------------------------------------------------------------
@@ -394,7 +394,8 @@ paths = ["charts/crew-lab/**", "charts/proving-grounds/**", "tools/crew-lab-*", 
 # Dotfiles tooling that does not decide what an agent may do. Every entry is
 # named, so a new script or skill stays R3 until it is added here. Left off on
 # purpose: hooks and mods, which can intercept tool calls, skills that carry sign-in, merge or dispatch rules, and
-# scripts that add agent tools, enable agent services or handle keys.
+# scripts that set up agents and their tools, enable services, add apt signing
+# keys or handle other keys. Adding a CLI to a listed installer is R2.
 [[exception]]
 id = "dotfiles-tooling"
 tier = "R2"
@@ -413,7 +414,6 @@ paths = ["home/private_dot_claude/skills/axi-quickref/SKILL.md",
          "home/run_once_45-install-python-tools.sh",
          "home/run_once_46-install-cloud-clis.sh",
          "home/run_once_47-install-go.sh",
-         "home/run_once_49-install-dev-tools.sh.tmpl",
          "home/run_onchange_11-install-tmux-plugins.sh.tmpl",
          "home/run_onchange_after_20-build-claude-status.sh.tmpl",
          "home/run_onchange_after_21-build-opencode-status.sh.tmpl",

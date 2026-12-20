@@ -1274,7 +1274,7 @@ for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     home/dot_config/agents/AGENTS.md home/dot_config/agents/change-risk.toml \
     home/dot_local/bin/executable_change-class home/dot_local/bin/executable_merge-captain \
     home/dot_local/bin/executable_agent-pace home/dot_local/bin/executable_agent-burn \
-    home/run_once_99-new-script.sh home/run_before_00-write-ci-age-key.sh \
+    home/run_once_49-install-dev-tools.sh.tmpl home/run_once_99-new-script.sh home/run_before_00-write-ci-age-key.sh \
     home/run_onchange_30-install-claude-mcp.sh.tmpl \
     home/run_onchange_51-enable-t3-session-expiry.sh.tmpl \
     home/run_onchange_58-enable-agent-delivery.sh.tmpl \
@@ -1294,14 +1294,14 @@ for e in tomllib.load(open(sys.argv[1],"rb"))["exception"]:
 for p in "${listed[@]}"; do
     [ -f "$root/$p" ] || fail "listed path does not exist: $p" ""
     case "$p" in
-        *SKILL.md) ! grep -qiE 'allowed[-_]tools|^[[:space:]]*hooks[[:space:]]*:' "$root/$p" \
+        *SKILL.md) ! grep -qiE "allowed[-_]tools|(^|[{,])[[:space:]]*[\"']?hooks[\"']?[[:space:]]*:" "$root/$p" \
             || fail "listed skill grants permissions: $p" "" ;;
     esac
     exc_diff $d R2 "$p"
 done
 
 # A skill edit that grants permissions stays R3.
-for line in 'allowed-tools: Bash' 'hooks:' 'Now: !`id`' '```!'; do
+for line in 'allowed-tools: Bash' 'hooks:' '"hooks":' '{name: x, hooks: {}}' 'Now: !`id`' '```!'; do
     exc_n=$((exc_n + 1))
     dir="$tmp/exc-diff-$exc_n"
     new_repo "$dir"

@@ -292,6 +292,20 @@ repos = ["jdwillmsen/dotfiles"]
 content = ['(?i)allowed[-_]tools', '(?i)(^|[{,])\s*["\x27]?hooks["\x27]?\s*:', '!`', '^\s*```+\s*!']
 exclude = ["tests/**", "docs/**", "**/*.sh", "**/*.py", "**/*.toml", "**/executable_*"]
 
+# An install script runs as the user on apply, so a line that reaches agent
+# config, services, apt trust or keys is critical even in a listed script. The
+# exclude globs leave only home/r*, since content rules cannot list paths.
+[[rule]]
+id = "install-script-reach"
+tag = "host"
+tier = "R3"
+repos = ["jdwillmsen/dotfiles"]
+content = ['\bsystemctl\b.*\b(enable|link|edit)\b', '\benable-linger\b', '\bcrontab\b',
+           'signed-by|/etc/apt/|\bapt-key\b|add-apt-repository', '/etc/sudoers|/etc/systemd/',
+           '\.claude\b|\.codex\b|\.config/(agents|opencode|merge-captain|systemd|chezmoi)',
+           '\.ssh\b|authorized_keys|\.age\b|\b(claude|codex) mcp\b']
+exclude = ["[!h]*", "[!h]*/**", "home/[!r]*", "home/[!r]*/**"]
+
 # --- plan rules --------------------------------------------------------------
 # Tried against the plan text (or a ticket body or PR description). A hit
 # classifies the whole piece of work before any agent starts, and an R3 plan

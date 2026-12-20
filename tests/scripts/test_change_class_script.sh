@@ -1315,6 +1315,23 @@ for line in 'allowed-tools: Bash' 'hooks:' '"hooks":' '{name: x, hooks: {}}' 'No
     grep -qx 'tier: R3' "$out" || fail "a skill adding '$line' was lowered" "$(cat "$out")"
 done
 
+# A listed install script that starts reaching further stays R3.
+for line in 'systemctl --user enable x.timer' 'echo x >/etc/apt/sources.list.d/x.list' \
+    'cp s ~/.claude/settings.json' 'cp h "$HOME/.config/agents/change-risk.toml"' \
+    'cat k >>~/.ssh/authorized_keys' 'loginctl enable-linger' 'claude mcp add x'; do
+    exc_n=$((exc_n + 1))
+    dir="$tmp/exc-diff-$exc_n"
+    new_repo "$dir"
+    printf '# base\n' >"$dir/README.md"
+    commit_all "$dir" base
+    git -C "$dir" update-ref refs/remotes/origin/main HEAD
+    mkdir -p "$dir/home"
+    printf '%s\n' "$line" >"$dir/home/run_once_47-install-go.sh"
+    commit_all "$dir" change
+    ( cd "$dir" && "$cc" --rules "$rules" --repo "$d" ) >"$out" 2>"$err"
+    grep -qx 'tier: R3' "$out" || fail "an install script adding '$line' was lowered" "$(cat "$out")"
+done
+
 # The policy file guards its own exceptions.
 exc_rules() {
     sed -n '1,/^# --- path rules/p' "$rules" >"$tmp/exc.toml"

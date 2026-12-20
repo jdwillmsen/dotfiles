@@ -1284,6 +1284,37 @@ done
 exc_diff $d R3 home/private_dot_claude/skills/tmux-keys/SKILL.md home/AGENTS.md
 exc_diff someone/else R3 home/run_once_47-install-go.sh
 
+# Every listed path must exist, drop to R2, and hold nothing that grants a skill
+# permissions: a list item added under an existing key would slip past the rule.
+root="$(cd "$(dirname "$rules")/../../.." && pwd)"
+mapfile -t listed < <(python3 -c 'import sys,tomllib
+for e in tomllib.load(open(sys.argv[1],"rb"))["exception"]:
+    if e["id"]=="dotfiles-tooling": print(*e["paths"],sep="\n")' "$rules")
+[ "${#listed[@]}" -gt 0 ] || fail "dotfiles-tooling lists nothing" ""
+for p in "${listed[@]}"; do
+    [ -f "$root/$p" ] || fail "listed path does not exist: $p" ""
+    case "$p" in
+        *SKILL.md) ! grep -qiE 'allowed[-_]tools|^[[:space:]]*hooks[[:space:]]*:' "$root/$p" \
+            || fail "listed skill grants permissions: $p" "" ;;
+    esac
+    exc_diff $d R2 "$p"
+done
+
+# A skill edit that grants permissions stays R3.
+for line in 'allowed-tools: Bash' 'hooks:' 'Now: !`id`' '```!'; do
+    exc_n=$((exc_n + 1))
+    dir="$tmp/exc-diff-$exc_n"
+    new_repo "$dir"
+    printf '# base\n' >"$dir/README.md"
+    commit_all "$dir" base
+    git -C "$dir" update-ref refs/remotes/origin/main HEAD
+    mkdir -p "$dir/home/private_dot_claude/skills/tmux-keys"
+    printf '%s\n' "$line" >"$dir/home/private_dot_claude/skills/tmux-keys/SKILL.md"
+    commit_all "$dir" change
+    ( cd "$dir" && "$cc" --rules "$rules" --repo "$d" ) >"$out" 2>"$err"
+    grep -qx 'tier: R3' "$out" || fail "a skill adding '$line' was lowered" "$(cat "$out")"
+done
+
 # The policy file guards its own exceptions.
 exc_rules() {
     sed -n '1,/^# --- path rules/p' "$rules" >"$tmp/exc.toml"

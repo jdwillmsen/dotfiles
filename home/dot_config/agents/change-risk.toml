@@ -382,8 +382,8 @@ paths = ["charts/crew-lab/**", "charts/proving-grounds/**", "tools/crew-lab-*", 
          "minecraft/crew/**", "minecraft/crew-control/**", "minecraft/lab-packs/**", "packs/lab-mods-*/**"]
 
 # Dotfiles tooling that does not decide what an agent may do. Every entry is
-# named, so a new script, skill, hook or mod stays R3 until it is added here.
-# Left off on purpose: skills that carry sign-in, merge or dispatch rules, and
+# named, so a new script or skill stays R3 until it is added here. Left off on
+# purpose: hooks and mods, which can intercept tool calls, skills that carry sign-in, merge or dispatch rules, and
 # scripts that add agent tools, enable agent services or handle keys.
 [[exception]]
 id = "dotfiles-tooling"
@@ -397,11 +397,6 @@ paths = ["home/private_dot_claude/skills/axi-quickref/SKILL.md",
          "home/private_dot_claude/skills/jira-create/SKILL.md",
          "home/private_dot_claude/skills/jira-followup/SKILL.md",
          "home/private_dot_claude/skills/tmux-keys/SKILL.md",
-         "home/private_dot_claude/mods/skill-trim/dot_claude-plugin/plugin.json",
-         "home/private_dot_claude/mods/skill-trim/hooks/hooks.json",
-         "home/private_dot_claude/mods/skill-trim/hooks/register.js",
-         "home/private_dot_claude/mods/skill-trim/register.test.ts",
-         "home/private_dot_claude/hooks/executable_verify-jira-transition.sh",
          "home/run_once_10-install-tpm.sh",
          "home/run_once_42-install-cli-tools.sh",
          "home/run_once_44-install-nerd-font.sh",

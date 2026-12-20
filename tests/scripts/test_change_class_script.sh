@@ -1270,6 +1270,8 @@ for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     home/private_dot_claude/skills/new-skill/SKILL.md \
     home/private_dot_claude/hooks/executable_guard-shared-browser.sh \
     home/private_dot_claude/mods/other/hooks/register.js \
+    home/private_dot_claude/mods/skill-trim/hooks/new.js \
+    home/run_onchange_43-install-agent-clis.sh.tmpl \
     home/dot_config/agents/AGENTS.md home/dot_config/agents/change-risk.toml \
     home/dot_local/bin/executable_change-class home/dot_local/bin/executable_merge-captain \
     home/dot_local/bin/executable_agent-pace home/dot_local/bin/executable_agent-burn \

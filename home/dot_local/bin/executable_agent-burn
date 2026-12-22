@@ -53,8 +53,8 @@ RULES = """You are running unattended overnight. Rules:
 - Work only inside the current directory, a dedicated git clone on its own branch.
 - Do not push, open PRs, call gh, or touch anything outside this directory.
 - Make small, logical commits with Conventional Commit messages, each ending with the trailers:
-  Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
-  Assisted-by: claude:claude-sonnet-5-5
+  Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+  Assisted-by: claude:claude-sonnet-5-6
 - Run the project's own tests/linters before committing. If you cannot make them pass, say so.
 - Never guess at secrets or credentials. If the task is blocked or ambiguous, stop and explain.
 - Finish with a short summary: what changed, what you verified, what remains.

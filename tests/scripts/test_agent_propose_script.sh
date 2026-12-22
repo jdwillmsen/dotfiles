@@ -762,14 +762,14 @@ for c in calls[:4]:
     # Built from numbers, identifiers and fixed rules: nothing from the files it will read.
     assert "rule 1" not in c["prompt"] and "anywhere you like" not in c["prompt"], c["prompt"]
     assert val(a, "--tools") == "Read,Glob,Grep,Edit" and val(a, "--permission-mode") == "acceptEdits", a
-    assert val(a, "--model") == "claude-sonnet-5-5" and val(a, "--max-budget-usd") == "0.50", a
+    assert val(a, "--model") == "claude-sonnet-5-6" and val(a, "--max-budget-usd") == "0.50", a
     assert "--json-schema" not in a
 r = calls[4]["argv"]
 # The reviewer gets the diff as data and nothing else: no tools, and an empty
 # directory outside the worktree, so no file the author edited can address it.
 assert val(r, "--tools") == "" and val(r, "--permission-mode") == "dontAsk", r
 assert calls[4]["cwd"] == review_dir and calls[4]["listing"] == [], (calls[4]["cwd"], calls[4]["listing"])
-assert val(r, "--model") == "claude-opus-5-5" and val(r, "--max-budget-usd") == "3.00", r
+assert val(r, "--model") == "claude-opus-5-6" and val(r, "--max-budget-usd") == "3.00", r
 schema = json.loads(val(r, "--json-schema"))
 item = schema["properties"]["reviews"]["items"]
 assert item["properties"]["verdict"] == {"enum": ["approve", "reject"]} and item["additionalProperties"] is False, schema
@@ -783,8 +783,8 @@ chore(agent-audit): disable unused plugin caveman" ] || fail "commits on the pus
 [ "$(rb log -1 --format='%(trailers)' "$branch~2")" = "Finding: unused-plugin:caveman
 Expected-effect: hook_injected_bytes down 30.0%
 Evidence: weekly 2026-10-04
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
-Assisted-by: Claude Code:claude-sonnet-5-5" ] || fail "caveman commit trailers" "$(rb log -1 --format=%B "$branch~2")"
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Assisted-by: Claude Code:claude-sonnet-5-6" ] || fail "caveman commit trailers" "$(rb log -1 --format=%B "$branch~2")"
 rb log -1 --format=%b "$branch~2" | tr '\n' ' ' | grep -q "injected 300 bytes of context, 30.0% of the 1000 bytes" || fail "the rationale lacks the finding's numbers" "$(rb log -1 --format=%B "$branch~2")"
 [ "$(rb log -1 --format='%(trailers:key=Expected-effect,valueonly)' "$branch~1" | head -1)" = "instruction_lines down 50 lines" ] || fail "trim effect trailer" "$(rb log -1 --format=%B "$branch~1")"
 [ "$(rb log -1 --format='%(trailers:key=Expected-effect,valueonly)' "$branch" | head -1)" = "interactive_unattributed_share down 16.67 points" ] || fail "steer effect trailer" "$(rb log -1 --format=%B "$branch")"

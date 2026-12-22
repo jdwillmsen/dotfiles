@@ -85,7 +85,7 @@ import json, sys
 last = [json.loads(l) for l in open(sys.argv[1])][-1]
 assert last["status"] == "failed" and last["failure_kind"] == "quality" and last["ci_first_pass"] is False, last
 assert last["lane"] == "claude-sonnet" and last["ticket"] == "JDW-1" and last["duration_s"] == 120, last
-assert last["provider"] == "claudeAgent" and last["model"] == "claude-sonnet-5-5", last
+assert last["provider"] == "claudeAgent" and last["model"] == "claude-sonnet-5-6", last
 assert last["note"] == "reviewer found a regression"
 for k in ("id", "at", "lane", "provider", "model", "class", "class_source", "risk", "ticket", "status",
           "failure_kind", "duration_s", "items", "attempt", "escalated_from", "pr", "ci_first_pass",
@@ -221,7 +221,7 @@ db.execute("insert into orchestration_v2_projection_threads values (?,?,?)",
            ("thread:plain-chat", "Chat", "2026-10-23T08:00:00.000Z"))
 db.execute("insert into orchestration_v2_projection_runs values (?,?,?,?,?,?,?,?)",
            ("run:plain", "thread:plain-chat", 1, "claudeAgent", "completed", "2026-10-23T08:00:00.000Z",
-            "2026-10-23T08:10:00.000Z", json.dumps({"modelSelection": {"model": "claude-sonnet-5-5"}})))
+            "2026-10-23T08:10:00.000Z", json.dumps({"modelSelection": {"model": "claude-sonnet-5-6"}})))
 db.commit()
 PY
 }
@@ -434,8 +434,8 @@ grep -q "^added: 13$" "$out" || fail "a locked database was not read through a c
 AID=a-20261023-1100-abc
 AID_REC=a-20261023-1105-def
 AID_OLD=a-20261023-1110-123
-OPUS=claude-opus-5-5
-SONNET=claude-sonnet-5-5
+OPUS=claude-opus-5-6
+SONNET=claude-sonnet-5-6
 add_dispatched() { # slug title status end [model] [created] [origin] : a delegated claudeAgent task with one finished run
     python3 -I - "$AGENT_EVAL_T3_DB" "$1" "$2" "$3" "$4" "${5:-$SONNET}" "${6:-2026-10-23T10:00:00.000Z}" "${7:-abc}" <<'PY'
 import json, sqlite3, sys
@@ -454,11 +454,11 @@ write_assignments() {
 import json, sys
 rows = [
     {"id": "a-20261023-1100-abc", "at": "2026-10-23T09:00:00Z", "lane": "claude-opus", "provider": "claudeAgent",
-     "model": "claude-opus-5-5", "class": "review", "risk": "R3", "ticket": "JDW-77"},
+     "model": "claude-opus-5-6", "class": "review", "risk": "R3", "ticket": "JDW-77"},
     {"id": "a-20261023-1105-def", "at": "2026-10-23T09:05:00Z", "lane": "claude-sonnet", "provider": "claudeAgent",
-     "model": "claude-sonnet-5-5", "class": "impl", "risk": "R1", "ticket": "JDW-78"},
+     "model": "claude-sonnet-5-6", "class": "impl", "risk": "R1", "ticket": "JDW-78"},
     {"id": "a-20261023-1110-123", "at": "2026-10-23T09:10:00Z", "lane": "claude-sonnet", "provider": "claudeAgent",
-     "model": "claude-sonnet-5-5", "class": "docs", "risk": "R0", "ticket": "JDW-79"},
+     "model": "claude-sonnet-5-6", "class": "docs", "risk": "R0", "ticket": "JDW-79"},
 ]
 open(sys.argv[1], "w").write("".join(json.dumps(r) + "\n" for r in rows))
 PY
@@ -500,7 +500,7 @@ old_hash="$(hash_of "$AID_OLD")"
 python3 -I - "$AGENT_EVAL_STATE/outcomes.jsonl" "$old_hash" "$rec_hash" <<'PY'
 import json, sys
 def row(i, at):
-    return {"id": i, "at": at, "lane": "claude-sonnet", "provider": "claudeAgent", "model": "claude-sonnet-5-5",
+    return {"id": i, "at": at, "lane": "claude-sonnet", "provider": "claudeAgent", "model": "claude-sonnet-5-6",
             "class": "impl", "class_source": "heuristic", "risk": None, "ticket": None, "status": "completed",
             "failure_kind": "none", "duration_s": 600, "items": 7, "attempt": 1,
             "pr": "https://github.com/o/r/pull/9", "merged": True, "source": "t3"}
@@ -514,7 +514,7 @@ python3 - "$(outcome_of "$AID")" "$(outcome_of "$AID_REC")" "$(outcome_of "$AID_
 import json, sys
 a, rec, old, gone, kept = sys.argv[1:6]
 a = json.loads(a)
-assert a["lane"] == "claude-opus" and a["provider"] == "claudeAgent" and a["model"] == "claude-opus-5-5", a
+assert a["lane"] == "claude-opus" and a["provider"] == "claudeAgent" and a["model"] == "claude-opus-5-6", a
 assert a["class"] == "review" and a["class_source"] == "assigned" and a["risk"] == "R3", a
 assert a["ticket"] == "JDW-77" and a["status"] == "completed" and a["duration_s"] == 1800 and a["source"] == "t3", a
 rec = json.loads(rec)
@@ -576,7 +576,7 @@ grep -q "$old_hash" "$AGENT_EVAL_STATE/outcomes.jsonl.bak" && ! grep -q stale "$
 # A later change of the lane's model in lanes.toml must not stop an existing link from matching, or the
 # same task would be counted again under its hash.
 changed_lanes="$tmp/lanes-changed.toml"
-sed 's/claude-opus-5-5/claude-opus-5-6/' "$lanes_real" >"$changed_lanes"
+sed 's/claude-opus-5-6/claude-opus-5-7/' "$lanes_real" >"$changed_lanes"
 AGENT_EVAL_LANES="$changed_lanes" run 0 collect
 [ "$(rows_of "$AID")" = 1 ] || fail "the linked assignment lost its row after a lane edit"
 [ -z "$(outcome_of "$(hash_of "$AID")")" ] || fail "a lane edit made the linked task count twice"

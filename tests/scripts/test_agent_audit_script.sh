@@ -293,6 +293,20 @@ js2="$fx/.local/share/agent-audit/reports/2026-10-04-weekly.json"
 [ "$(jget "$js2" 'j["previous_source"]')" = "history (2026-09-27)" ] || fail "previous window should come from history"
 [ "$(jget "$js2" '[t["label_date"] for t in j["trend"]]')" = "['2026-09-27']" ] || fail "trend should list earlier runs"
 
+# Costs saved under other rates are not compared. These windows are older than
+# transcript retention, so the saved counts stay and only the costs are dropped.
+for f in "$fx"/.local/share/agent-audit/reports/*-weekly.json; do
+    jq '.coverage.pricing_date = "2000-01-01"' "$f" >"$f.new" && mv "$f.new" "$f"
+done
+run --window weekly --end 2026-10-05 --no-jira --no-insights
+[ "$(jget "$js2" 'j["previous"]["cost_usd"]')" = "None" ] || fail "a cost saved under old rates was compared"
+[ "$(jget "$js2" 'all(m["cost_usd"] is None for m in j["previous"]["models"])')" = "True" ] \
+    || fail "a per-model cost saved under old rates was compared"
+[ "$(jget "$js2" 'j["trend"]')" = "[]" ] || fail "the trend mixed two sets of rates"
+grep -qF 'prev None' <<<"$out" && fail "CLI summary printed a missing previous cost as None" "$out"
+grep -q '^| Est. cost at API rates (USD) | [^|]* | n/a | – |$' "$fx/.local/share/agent-audit/reports/2026-10-04-weekly.md" \
+    || fail "cost delta should be unavailable when the previous cost was dropped"
+
 # ── Insights: one capped call; failure or timeout still yields a report ──
 run --window weekly --end 2026-09-28 --dry-run --no-jira
 grep -q "^insights: included" <<<"$out" || fail "insights not included" "$out"

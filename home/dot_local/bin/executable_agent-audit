@@ -1379,7 +1379,9 @@ def main(argv):
             # Costs saved under other rates would read as a change in spend: rescan the
             # window when its transcripts survive, else keep the counts and drop the costs.
             if (h.get("coverage") or {}).get("pricing_date") != PRICING_DATE:
-                if not prev_partial:
+                # A longer retention setting does not bring back transcripts already deleted.
+                scanned = prev["calls_main"] + prev["calls_subagent"]
+                if not prev_partial and scanned >= saved.get("calls_main", 0) + saved.get("calls_subagent", 0):
                     continue
                 saved = {**saved, "cost_usd": None, "cost_per_session_usd": None,
                          "models": [{**x, "cost_usd": None} for x in saved.get("models") or []]}

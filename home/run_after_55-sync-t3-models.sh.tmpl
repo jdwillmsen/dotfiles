@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# T3 owns ~/.t3/userdata/settings.json, so only the model keys are merged into
+# it. This runs on every apply, not on change, because the drift it corrects
+# comes from T3's picker and never from this repo.
+{{ if ne .chezmoi.destDir .chezmoi.homeDir -}}
+echo "t3 models: applying to {{ .chezmoi.destDir }}, not the live home — skipping"
+exit 0
+{{ end -}}
+
+settings="${T3CODE_HOME:-$HOME/.t3}/userdata/settings.json"
+[ -f "$settings" ] || exit 0
+if ! command -v jq >/dev/null 2>&1; then
+    echo "t3 models: jq not found — cannot merge $settings safely"
+    exit 0
+fi
+if ! jq -e 'type == "object"' "$settings" >/dev/null 2>&1; then
+    echo "t3 models: $settings is not a JSON object — left alone until T3 rewrites it"
+    exit 0
+fi
+
+# An older runtime cannot decode a custom model object, and the cost of one it
+# cannot read is the whole Claude provider configuration.
+active="$(jq -r '.activeVersion // empty' "${T3CODE_HOME:-$HOME/.t3}/runtime/service-state.json" 2>/dev/null || true)"
+if [ -z "$active" ] || [ "$(printf '0.1.0\n%s\n' "$active" | sort -V | head -n1)" != 0.1.0 ]; then
+    echo "t3 models: needs T3 >= 0.1.0, found ${active:-none} — left alone"
+    exit 0
+fi
+
+wanted={{ .t3Models | toJson | squote }}
+
+merged="$(jq --argjson want "$wanted" '
+    (.providers.claudeAgent // {}) as $legacy
+    | .favorites = $want.favorites
+    | .defaultModelSelection = $want.defaultModelSelection
+    | .textGenerationModelSelection = $want.textGenerationModelSelection
+    | .providerInstances.claudeAgent |= (
+        # T3 migrates its older per-provider block only into an instance without a
+        # config, so writing the first config has to carry that block over itself.
+        (. // {driver: "claudeAgent", enabled: ($legacy.enabled != false)})
+        | .config //= ($legacy | del(.enabled))
+        | (.config.customModels // []) as $have
+        | .config.customModels = $have + [
+            $want.claudeCustomModels[]
+            | select(.slug as $s | $have | map(.slug? // .) | index($s) | not)
+          ]
+      )
+' "$settings")"
+
+printf '%s' "$merged" | jq -e --slurpfile before "$settings" '. != $before[0]' >/dev/null || exit 0
+
+# Same-directory temp plus mv: a running server reads this file, and a partial
+# write is a parse error that costs the whole configuration. mktemp's 0600 is
+# the mode T3 itself uses.
+tmp="$(mktemp "${settings}.XXXXXX")"
+printf '%s\n' "$merged" >"$tmp"
+mv "$tmp" "$settings"
+echo "t3 models: reconciled $settings"

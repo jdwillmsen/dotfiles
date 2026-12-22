@@ -72,21 +72,27 @@ CRED_ENV = re.compile(r"^JIRA_|TOKEN|SECRET|PASSW|API_KEY|PRIVATE_KEY|CREDENTIAL
 
 # API list prices in USD per million tokens: (input, output, cache read).
 # Cache writes are priced from input: 1.25x for the 5-minute TTL, 2x for 1-hour.
-# Prices as of 2026-11-11. Longest prefix wins, so dated ids resolve too.
+# Prices as of 2026-12-22. Longest prefix wins, so dated ids resolve too.
+# Haiku 5.5 is priced at its rate for prompts up to 100K tokens.
 PRICING = {
+    "claude-mythos-5-2": (8.0, 40.0, 0.20),
     "claude-fable-5-2": (8.0, 40.0, 0.20),
     "claude-fable-5-1": (10.0, 50.0, 0.25),
     "claude-fable-5": (10.0, 50.0, 1.0),
     "claude-mythos-5-1": (10.0, 50.0, 0.25),
+    "claude-opus-5-6": (4.0, 20.0, 0.20),
     "claude-opus-5-5": (4.0, 20.0, 0.20),
     "claude-opus-5": (5.0, 25.0, 0.50),
     "claude-opus-4": (5.0, 25.0, 0.50),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.20),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10),
     "claude-sonnet-5": (2.0, 10.0, 0.20),
     "claude-sonnet-4": (3.0, 15.0, 0.30),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
     "claude-haiku-4": (1.0, 5.0, 0.10),
 }
 CACHE_W5M, CACHE_W1H = 1.25, 2.0
+PRICING_DATE = "2026-12-22"
 
 # Dependency bots open PRs under these logins; their bodies say nothing about
 # how the humans and agents here write PRs, so they would only dilute it.
@@ -185,7 +191,7 @@ state: {DATA_DIR}/reports/<date>-<window>.md|.json, epic key in {EPIC_FILE.name}
 examples:
   agent-audit --window weekly --dry-run --no-jira
   agent-audit --window monthly --no-insights
-  agent-audit --window quarterly --end 2026-11-11"""
+  agent-audit --window quarterly --end 2026-12-22"""
 
 
 def parse_args(argv):
@@ -971,11 +977,13 @@ def render(m):
                        ("Cache read tokens", "cache_read"), ("Output tokens", "output")]:
         c, p = cur["tokens"][key], (prev.get("tokens") or {}).get(key)
         rows.append((label, fmt_n(c), fmt_n(p), delta(c, p)))
+    prev_cost, prev_per_session = prev.get("cost_usd"), prev.get("cost_per_session_usd")
     rows.append(("Est. cost at API rates (USD)", fmt_n(float(cur["cost_usd"])),
-                 fmt_n(float(prev.get("cost_usd") or 0)), delta(cur["cost_usd"], prev.get("cost_usd"))))
+                 "n/a" if prev_cost is None else fmt_n(float(prev_cost)),
+                 "–" if prev_cost is None else delta(cur["cost_usd"], prev_cost)))
     rows.append(("Est. cost per session (USD)", fmt_n(float(cur["cost_per_session_usd"])),
-                 fmt_n(float(prev.get("cost_per_session_usd") or 0)),
-                 delta(cur["cost_per_session_usd"], prev.get("cost_per_session_usd"))))
+                 "n/a" if prev_per_session is None else fmt_n(float(prev_per_session)),
+                 "–" if prev_per_session is None else delta(cur["cost_per_session_usd"], prev_per_session)))
     L += table(["Metric", "Current", "Previous", "Δ"], rows) + [""]
     if m["trend"]:
         L += ["Trend (earlier runs of this window, oldest first): " +
@@ -1367,7 +1375,15 @@ def main(argv):
     prev_source = "transcripts"
     for h in hist:
         if h.get("window_range", {}).get("start") == ps.isoformat() and h.get("current"):
-            prev = h["current"]
+            saved = h["current"]
+            # Costs saved under other rates would read as a change in spend: rescan the
+            # window when its transcripts survive, else keep the counts and drop the costs.
+            if (h.get("coverage") or {}).get("pricing_date") != PRICING_DATE:
+                if not prev_partial:
+                    continue
+                saved = {**saved, "cost_usd": None, "cost_per_session_usd": None,
+                         "models": [{**x, "cost_usd": None} for x in saved.get("models") or []]}
+            prev = saved
             prev_source = f"history ({h.get('label_date')})"
             break
 
@@ -1384,14 +1400,15 @@ def main(argv):
         "current": cur, "previous": prev,
         "trend": [{"label_date": h.get("label_date"), "cost_usd": (h.get("current") or {}).get("cost_usd", 0),
                    "sessions": (h.get("current") or {}).get("sessions", 0)}
-                  for h in hist if h.get("label_date") != label.isoformat()][-6:],
+                  for h in hist if h.get("label_date") != label.isoformat()
+                  and (h.get("coverage") or {}).get("pricing_date") == PRICING_DATE][-6:],
         "disable_candidates": disable_candidates(cur, inv),
         "instructions": instruction_health(),
         "prs": prs,
         "coverage": {**{k: v for k, v in stats.items() if k != "unpriced_models"},
                      "unpriced_models": dict(stats["unpriced_models"]), "retention_days": retention,
                      "previous_partial": prev_partial and prev_source == "transcripts",
-                     "pricing_date": "2026-11-11"},
+                     "pricing_date": PRICING_DATE},
     }
 
     prior = load_json(stored_json) if not dry else None
@@ -1413,10 +1430,12 @@ def main(argv):
     json_path.write_text(json.dumps(metrics, indent=1, default=list))
 
     summary_title = f"Agent usage audit — {window} ending {label.isoformat()}"
+    prev_cost = prev.get("cost_usd")
     result = {"report": str(md_path), "metrics": str(json_path),
               "window": f"{cs} → {label} (prev {ps} → {pe - dt.timedelta(days=1)}, from {prev_source})",
               "sessions": f"{cur['sessions']} (prev {prev.get('sessions', 0)})",
-              "cost_usd": f"{cur['cost_usd']} (prev {prev.get('cost_usd', 0)}, {delta(cur['cost_usd'], prev.get('cost_usd'))})",
+              "cost_usd": f"{cur['cost_usd']} (prev {'n/a' if prev_cost is None else prev_cost}, "
+                          f"{'–' if prev_cost is None else delta(cur['cost_usd'], prev_cost)})",
               "output_tokens": cur["tokens"]["output"],
               "disable_candidates": f"{len(metrics['disable_candidates']['plugins'])} plugins, "
                                     f"{len(metrics['disable_candidates']['mcp_servers'])} MCP servers, "

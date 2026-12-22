@@ -328,6 +328,15 @@ https://integrate.api.nvidia.com/v1/models -H "Authorization: Bearer
 $PLATFORMCTL_JDWLABS_NVIDIA_API_KEY"`), not `opencode models`, which lists
 OpenCode's own catalog.
 
+### Models
+
+Favorites, the default model and the text-generation model are declared under
+`t3Models` in `home/.chezmoidata.yaml` and merged into T3's settings by
+`run_after_55-sync-t3-models.sh.tmpl` on every apply. A choice changed in T3's
+picker lasts until the next apply, so change it in the data file. Project
+defaults stay per box. Claude Code's own `opus`, `sonnet` and `haiku` aliases
+follow new releases and need no edit.
+
 ## Voice input
 
 Voice input exists on the **iOS app only**, and it needs nothing from this box.

@@ -100,12 +100,18 @@ previous window, its numbers are used instead of the partly deleted
 transcripts. The report says which source it used. The JSON history also feeds
 the trend line (up to six earlier runs of the same window).
 
+Costs saved under a different `PRICING_DATE` are never compared. The previous
+window is rescanned from transcripts at current prices while they still exist;
+past retention, the stored counts are kept and its costs show as `n/a`. The
+trend line leaves out runs priced under another date.
+
 ## Reading the numbers
 
 - **Cost** is an estimate at API list prices from the `PRICING` table at the
-  top of the script, which carries a date. It is not a bill. Update the table
-  when prices change. A model missing from it is listed under "Unpriced
-  models" and left out of the total.
+  top of the script. It is not a bill. When prices change, update the table and
+  `PRICING_DATE` together, and `pricing.json` for
+  [`agent-metrics`](agent-metrics.md). A model missing from the table is listed
+  under "Unpriced models" and left out of the total.
 - **Output split**: the visible text and tool-call JSON are measured in
   characters and divided by 4. Transcripts store thinking blocks empty, so
   thinking shows up only as the remainder of `output_tokens`.

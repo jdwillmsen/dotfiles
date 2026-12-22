@@ -303,6 +303,17 @@ run --window weekly --end 2026-10-05 --no-jira --no-insights
 [ "$(jget "$js2" 'all(m["cost_usd"] is None for m in j["previous"]["models"])')" = "True" ] \
     || fail "a per-model cost saved under old rates was compared"
 [ "$(jget "$js2" 'j["trend"]')" = "[]" ] || fail "the trend mixed two sets of rates"
+
+# Retention long enough to call the window complete, but its transcripts are gone:
+# the saved counts survive.
+saved="$fx/.local/share/agent-audit/reports/2026-09-27-weekly.json"
+jq '.current.calls_main = 999 | .coverage.pricing_date = "2000-01-01"' "$saved" >"$saved.new" && mv "$saved.new" "$saved"
+settings="$fx/.claude/settings.json"
+cp "$settings" "$settings.orig"
+jq '.cleanupPeriodDays = 100000' "$settings.orig" >"$settings"
+run --window weekly --end 2026-10-05 --no-jira --no-insights
+[ "$(jget "$js2" 'j["previous"]["calls_main"]')" = "999" ] || fail "saved counts were replaced by a partial rescan"
+mv "$settings.orig" "$settings"
 grep -qF 'prev None' <<<"$out" && fail "CLI summary printed a missing previous cost as None" "$out"
 grep -q '^| Est. cost at API rates (USD) | [^|]* | n/a | – |$' "$fx/.local/share/agent-audit/reports/2026-10-04-weekly.md" \
     || fail "cost delta should be unavailable when the previous cost was dropped"

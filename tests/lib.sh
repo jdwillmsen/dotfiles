@@ -18,6 +18,10 @@ if [ -z "${CHEZMOI_AGE_KEY:-}" ]; then
 fi
 export CHEZMOI_AGE_KEY CHEZ_HAS_KEY
 
+# T3 exports this in every session it starts, and the apply-time scripts prefer
+# it over $HOME/.t3, so a sandbox apply would rewrite the live T3 settings.
+unset T3CODE_HOME
+
 # Every temp path a test creates hangs off this one per-run root, so teardown is
 # a single sweep and no call site has to remember to register anything. mktemp
 # makes it unique per run, which is also what makes the process sweep below safe

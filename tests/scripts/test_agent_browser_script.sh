@@ -78,6 +78,7 @@ grep -q '/json/new.*=https://example.com' "$tmp/curl.log" || fail "start URL mus
 chrome_args="$(cat "$tmp/google-chrome.args")"
 grep -q -- '--remote-debugging-address=127.0.0.1' <<<"$chrome_args" || fail "CDP must bind to loopback" "$chrome_args"
 grep -q -- "--user-data-dir=$tmp/profile" <<<"$chrome_args" || fail "chrome must use the persistent profile" "$chrome_args"
+grep -q -- '--password-store=basic' <<<"$chrome_args" || fail "chrome must not wait on the desktop keyring" "$chrome_args"
 grep -q -- '--disable-background-timer-throttling' <<<"$chrome_args" || fail "background tabs must not be throttled" "$chrome_args"
 grep -q -- '-localhost' "$tmp/x11vnc.args" || fail "VNC must bind to localhost"
 grep -q '100.64.0.7:16080' "$tmp/websockify.args" || fail "viewer must bind to the tailnet address only"

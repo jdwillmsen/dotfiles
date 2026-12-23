@@ -217,9 +217,13 @@ bring_up() {
     alive chrome || {
         # Background tabs must keep running at full speed: every lease but the
         # one in front is a background tab.
+        # The basic password store keeps Chrome off the desktop keyring. With no
+        # desktop login to unlock it, a broken keyring service leaves every page
+        # load waiting forever for the cookie key. The existing profiles already
+        # use the basic key, so their sign-ins survive.
         DISPLAY=":$DISPLAY_NUM" launch chrome google-chrome --user-data-dir="$PROFILE" \
             --remote-debugging-address=127.0.0.1 --remote-debugging-port="$CDP_PORT" \
-            --no-first-run --no-default-browser-check --window-size=1440,900 --start-maximized \
+            --password-store=basic --no-first-run --no-default-browser-check --window-size=1440,900 --start-maximized \
             --disable-background-timer-throttling --disable-renderer-backgrounding \
             --disable-backgrounding-occluded-windows about:blank
     }

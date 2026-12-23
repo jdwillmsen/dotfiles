@@ -419,7 +419,8 @@ def card_problem(card, repo, n, head):
 
 def card_withdraws(card, repo, n):
     """Whether this answered card takes back an approval of the pull request: it is an approval card for it answered
-    anything else, or any other answer on a card, tapped or typed, names it."""
+    anything else, any other answer on a card, tapped or typed, names it, or the card names it without holding
+    exactly one readable question."""
     if not card.get("mentions"):
         return False
     qs = card["questions"]

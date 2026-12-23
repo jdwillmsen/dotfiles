@@ -158,7 +158,9 @@ accepted that risk in exchange for approving with one tap.
 
 A card approval is withdrawn like a typed one, and also by a later answer in any
 thread to an approval card for the same PR that is not `Approve`, or any other later
-answer on a card, tapped or typed, that names the PR. Either also withdraws a typed approval.
+answer on a card, tapped or typed, that names the PR. A later answered card that names
+the PR anywhere but does not hold exactly one readable question withdraws it whatever
+the answer. All of these also withdraw a typed approval.
 
 ### Typed approval
 

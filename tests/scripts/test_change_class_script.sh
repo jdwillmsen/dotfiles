@@ -1266,6 +1266,13 @@ for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     home/private_dot_claude/skills/modernize/SKILL.md \
     home/private_dot_claude/skills/task-dispatch/SKILL.md \
     home/private_dot_claude/skills/new-skill/SKILL.md \
+    home/private_dot_claude/skills/catch-up/SKILL.md \
+    home/private_dot_claude/skills/backlog-sweep/SKILL.md \
+    home/private_dot_claude/skills/tmux-keys/executable_SKILL.md \
+    home/private_dot_claude/skills/tmux-keys/modify_SKILL.md \
+    home/private_dot_claude/skills/tmux-keys/SKILL.md.tmpl \
+    home/private_dot_claude/skills/tmux-keys/run_once_x.sh \
+    home/.chezmoiscripts/run_x.sh \
     home/private_dot_claude/hooks/executable_guard-shared-browser.sh \
     home/private_dot_claude/mods/other/hooks/register.js \
     home/private_dot_claude/mods/skill-trim/hooks/register.js \
@@ -1303,7 +1310,8 @@ done
 
 # A skill edit that grants permissions stays R3.
 # shellcheck disable=SC2016  # the shell-on-load spellings are fixture text
-for line in 'allowed-tools: Bash' 'hooks:' '"hooks":' '{name: x, hooks: {}}' 'Now: !`id`' '```!'; do
+for line in 'allowed-tools: Bash' 'hooks:' '"hooks":' '{name: x, hooks: {}}' 'Now: !`id`' '```!' '* ```!' \
+    '? hooks' '!!str hooks:' '"allowed\x2dtools": Bash'; do
     exc_n=$((exc_n + 1))
     dir="$tmp/exc-diff-$exc_n"
     new_repo "$dir"

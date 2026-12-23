@@ -1967,6 +1967,19 @@ expect 40 skipped "chat approval withdrawn"
 # ── Card approval: the owner taps Approve on a question card instead of typing the line ──
 card() { python3 -I "$tmp/fx.py" card "$@"; }  # ID THREAD AT QUESTION ANSWER [options json]
 call() { python3 -I "$tmp/fx.py" call "$@"; }  # ID TYPE INPUT-json
+dup_card_item() {  # ID QUESTION: a second user_input_request turn item for the same request
+    python3 -I - "$S/t3.sqlite" "$1" "$2" <<'PY'
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+rid, question = sys.argv[2], sys.argv[3]
+q = {"id": question, "header": "Merge", "question": question, "multiSelect": False,
+     "options": [{"label": "Approve", "description": ""}, {"label": "Not yet", "description": ""}]}
+item = {"type": "user_input_request", "requestId": rid, "threadId": "thr-1", "questions": [q]}
+con.execute("INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?)",
+            (f"ti-dup-{rid}", "thr-1", "user_input_request", "completed", "", json.dumps(item)))
+con.commit()
+PY
+}
 ask() { printf 'Approve acme/live#%s at %s?' "$1" "$(hs "$1")"; }
 RID='runtime-request:provider:x:provider-turn:%3Aturn%3A41'
 by_card() {  # exit code, PR
@@ -2074,6 +2087,19 @@ retracted "a Not yet for a newer head" card rid-b thr-1 $LATER "Approve acme/liv
 retracted "typed on another card" card rid-b thr-1 $LATER "What next?" "hold acme/live#41"
 retracted "a tapped option that names it" card rid-b thr-1 $LATER "What next?" "Hold acme/live#41" \
     '{"labels":["Hold acme/live#41","Carry on"]}'
+retracted "an extra answer naming it" card rid-b thr-1 $LATER "What next?" Approve \
+    "{\"answers\":{\"What next?\":\"Approve\",\"extra\":\"hold acme/live#41\"}}"
+retracted "an extra non-approving answer" card rid-b thr-1 $LATER "$(ask 41)" Approve \
+    "{\"answers\":{\"$(ask 41)\":\"Approve\",\"extra\":\"Not yet\"}}"
+newcase
+chat_pr 41
+card rid-41 thr-1 $AT "$(ask 41)" Approve
+by_card 0 41
+card rid-b thr-1 $LATER "$(ask 41)" "Not yet"
+dup_card_item rid-b "$(ask 41)"
+want 0 run
+expect 41 needs-human
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged after a card with unparsed questions"
 newcase
 chat_pr 41
 card rid-41 thr-1 $AT "$(ask 41)" Approve

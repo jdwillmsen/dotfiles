@@ -2105,6 +2105,12 @@ chat_pr 41
 card rid-41 thr-1 $AT "$(ask 41)" Approve
 card rid-b thr-1 $LATER "Deploy acme/live#41 now?" "Not yet"
 card rid-c thr-1 $LATER "$(ask 42)" "Not yet"
+card rid-d thr-1 $LATER "Deploy acme/live#410 now?" "Not yet" \
+    '{"more":[{"id":"q2","header":"Merge","question":"Also?","multiSelect":false,"options":[{"label":"Yes","description":""}]}]}'
+card rid-e thr-1 $LATER "Deploy other/live#41 now?" "Not yet"
+dup_card_item rid-e "Deploy other/live#41 now?"
+card rid-f thr-1 $LATER "step #41" "Not yet"
+dup_card_item rid-f "step #41"
 by_card 0 41
 # A later typed approval in the unique short form does not retract its card approval, at record or merge time.
 newcase

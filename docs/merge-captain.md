@@ -201,7 +201,7 @@ or card request id, its time and the owner's full message or the card's question
 `chat-approvals.jsonl` in the state directory, adds the `approved/owner-chat` label and
 only then writes the `labelled` row that makes the approval count. A row without it,
 from a run that failed part-way, never counts, even with a label from an earlier head
-still on. Recording the same message again finishes a half-done recording (label and
+still on. Recording the same message or card again finishes a half-done recording (label and
 `labelled` row, no second comment) and otherwise changes nothing; once the approval
 was finished, a missing label means it was withdrawn, and the command refuses to put
 it back.
@@ -670,8 +670,8 @@ Other files in the state directory, all written by the captain only:
   together with the ledgers (below).
 - `attempts.jsonl`: failed review calls, for the 6-hour backoff.
 - `human.jsonl`: which `needs-human` comments were posted, so each head gets one.
-- `chat-approvals.jsonl`: owner chat approvals, one row per recorded message
-  (`repo, pr, head, thread, message, quote, at, recorded_at`; a card row also has
+- `chat-approvals.jsonl`: owner chat approvals, one row per recorded message or
+  card answer (`repo, pr, head, thread, message, quote, at, recorded_at`; a card row also has
   `card`, with the request id as `message` and the question as `quote`), written by
   `approve-from-chat`; a run re-checks each against T3.
 - `rollouts.jsonl`: one line per rollout check, the last line per repo and PR is

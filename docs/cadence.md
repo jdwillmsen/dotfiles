@@ -83,7 +83,7 @@ per Monday:
 ## Owner's part
 
 Reply to the boundary message with "go" or edits. R3 approvals follow the usual
-rule, one message per PR. Nothing else is expected between boundaries.
+rule, one approval per PR. Nothing else is expected between boundaries.
 
 ## Adjusting
 

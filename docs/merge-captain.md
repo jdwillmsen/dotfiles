@@ -157,8 +157,8 @@ but not one that hides the id (built in a script, or sent to T3 directly). The o
 accepted that risk in exchange for approving with one tap.
 
 A card approval is withdrawn like a typed one, and also by a later answer in any
-thread to an approval card for the same PR that is not `Approve`, or a later typed
-answer on any card that names the PR. Either also withdraws a typed approval.
+thread to an approval card for the same PR that is not `Approve`, or any other later
+answer on a card, tapped or typed, that names the PR. Either also withdraws a typed approval.
 
 ### Typed approval
 

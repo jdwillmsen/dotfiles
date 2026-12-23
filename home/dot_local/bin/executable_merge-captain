@@ -141,6 +141,9 @@ TICKET = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]*")
 IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}")
 THREAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.%-]{0,255}")
+# T3 request ids are far longer than thread ids.
+CARD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.%-]{0,1023}")
+CARD_ANSWER = "Approve"
 # Where T3 Code says who wrote a message: only text the owner typed in its web or mobile app counts. Agent sends
 # (MCP, delegation, notifications) and server-made "user" turns, such as an answered question, are refused.
 T3_OWNER_SOURCES = ("web", "mobile")
@@ -358,6 +361,64 @@ def approves_pr(text, repo, n, head, need_owner=False):
     """Whether the owner's whole message approves exactly this pull request at exactly this head."""
     sha = approval_sha(text, repo, n, need_owner)
     return sha is not None and str(head).lower() == sha
+
+
+def card_sha(question, repo, n):
+    """The full commit sha an approval card's question asks about for this pull request, lower-cased, or None when
+    the question is not exactly that sentence."""
+    if not isinstance(question, str) or not question.isascii() or len(question) > QUOTE_MAX:
+        return None
+    ref = "/".join(re.escape(x) for x in repo.split("/"))
+    m = re.fullmatch(rf"Approve (?i:{ref})#{n} at ([0-9a-fA-F]{{40}})\?", question)
+    return m.group(1).lower() if m else None
+
+
+def card_questions(card):
+    qs = card["questions"]
+    return [q for q in qs if isinstance(q, dict)] if isinstance(qs, list) else []
+
+
+def card_answer(card, q):
+    """What the card holds for one question: T3 keys answers by question text, or by question id for some
+    providers."""
+    for key in (q.get("question"), q.get("id")):
+        if isinstance(key, str) and key in card["answers"]:
+            return card["answers"][key]
+    return None
+
+
+def card_problem(card, repo, n, head):
+    """Why this answered card is not a plain approval of this pull request at `head`, or None."""
+    qs = card["questions"]
+    if not isinstance(qs, list) or len(qs) != 1 or not isinstance(qs[0], dict):
+        return "the card does not ask exactly one question"
+    q = qs[0]
+    if card_sha(q.get("question"), repo, n) != str(head).lower():
+        return f"the card does not ask to approve {repo}#{n} at {head[:12]}"
+    options = q.get("options")
+    labels = [o.get("label") for o in options if isinstance(o, dict)] if isinstance(options, list) else []
+    if q.get("multiSelect") is not False or labels.count(CARD_ANSWER) != 1:
+        return f"the card is not a single choice with one option labelled {CARD_ANSWER}"
+    if len(card["answers"]) != 1 or card_answer(card, q) != CARD_ANSWER:
+        return f"the card was not answered {CARD_ANSWER}"
+    if card["extra"]:
+        return "the card's answer carries an attachment or does not match T3's own copy"
+    return None
+
+
+def card_withdraws(card, repo, n):
+    """Whether this answered card takes back an approval of the pull request: it is an approval card for it answered
+    anything else, or the owner typed an answer of their own that names it."""
+    for q in card_questions(card):
+        answer = card_answer(card, q)
+        if card_sha(q.get("question"), repo, n) is not None and answer != CARD_ANSWER:
+            return True
+        options = q.get("options")
+        labels = [o.get("label") for o in options if isinstance(o, dict)] if isinstance(options, list) else []
+        for a in answer if isinstance(answer, list) else [answer]:
+            if isinstance(a, str) and a != CARD_ANSWER and a not in labels and names_pr(a, repo, n):
+                return True
+    return False
 
 
 def md_safe(text, limit):
@@ -663,10 +724,120 @@ def owner_messages(thread=None, n=None):
     return found
 
 
+def t3_rows(sql, args):
+    """Rows from T3's store, opened read-only, or None when it cannot be read."""
+    path = t3_db()
+    if not path.is_file():
+        return None
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=5)
+        return con.execute(sql, args).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        if con is not None:
+            con.close()
+
+
+def owner_cards(n):
+    """Every answered question card that mentions #n or /pull/n, oldest answer first, or None when the store cannot
+    be read. The question is only in the thread's turn item; the request row says whether and when it was answered."""
+    rows = t3_rows(
+        "SELECT r.runtime_request_id, r.thread_id, r.resolved_at, r.payload_json, i.thread_id, i.payload_json "
+        "FROM orchestration_v2_projection_turn_items i JOIN orchestration_v2_projection_runtime_requests r "
+        "ON r.runtime_request_id = json_extract(i.payload_json, '$.requestId') "
+        "WHERE i.type = 'user_input_request' AND r.kind = 'user_input' AND r.status = 'resolved' "
+        "AND (instr(i.payload_json, ?) > 0 OR instr(lower(i.payload_json), ?) > 0 "
+        "OR instr(r.payload_json, ?) > 0 OR instr(lower(r.payload_json), ?) > 0)",
+        (f"#{n}", f"/pull/{n}") * 2)
+    if rows is None:
+        return None
+    cards = {}
+    for rid, tid, resolved, request, item_tid, item in rows:
+        try:
+            r, i = json.loads(request), json.loads(item)
+        except (TypeError, ValueError):
+            continue
+        if not (isinstance(rid, str) and CARD_ID.fullmatch(rid) and isinstance(r, dict) and isinstance(i, dict)):
+            continue
+        answers = r.get("answers")
+        if item_tid != tid or not isinstance(answers, dict):
+            continue
+        copy = i.get("questionAnswer")
+        extra = copy is not None and (not isinstance(copy, dict) or bool(copy.get("attachmentsByQuestionId"))
+                                      or copy.get("answers") != answers)
+        # Two turn items for one request leave no single question to trust.
+        cards[rid] = {"id": rid, "thread": tid, "at": parse_time(resolved), "answers": answers, "extra": extra,
+                      "questions": None if rid in cards else i.get("questions")}
+    return sorted(cards.values(), key=lambda c: (c["at"] or 0, c["id"]))
+
+
+def agent_answered(card_id):
+    """Whether any recorded tool call answered this card, or None when the store cannot be read. T3 does not record
+    who answered, so a respond call naming the request is the only trace an agent leaves."""
+    rows = t3_rows("SELECT payload_json FROM orchestration_v2_projection_turn_items "
+                   "WHERE type IN ('dynamic_tool', 'command_execution') AND instr(payload_json, ?) > 0", (card_id,))
+    if rows is None:
+        return None
+    for (payload,) in rows:
+        try:
+            call = json.dumps(json.loads(payload).get("input"))
+        except (AttributeError, TypeError, ValueError):
+            return True
+        if card_id in call and "respond" in call:
+            return True
+    return False
+
+
+def retraction(repo, n, head, own_id, since, need_owner):
+    """Why something the owner said at or after `since` takes the approval back, or None."""
+    everywhere, cards = owner_messages(None, n), owner_cards(n)
+    if everywhere is None or cards is None:
+        return T3_UNREADABLE
+    if any(m[1] >= since and m[0] != own_id and names_pr(m[2], repo, n)
+           and not approves_pr(m[2], repo, n, head, need_owner) for m in everywhere):
+        return f"a later message from the owner names {repo}#{n} without approving it"
+    # A card with no readable answer time counts as later.
+    if any((c["at"] is None or c["at"] >= since) and c["id"] != own_id and card_withdraws(c, repo, n)
+           for c in cards):
+        return f"a later card answer about {repo}#{n} does not approve it"
+    return None
+
+
+def card_approval(thread, repo, n, head, card_id=None):
+    """((card id, answered epoch, question), None) for the newest approval card for this pull request at `head` in
+    `thread`, or the one with `card_id`, when it is a plain approval no agent answered and nothing later retracts,
+    else (None, why)."""
+    cards = owner_cards(n)
+    if cards is None:
+        return None, T3_UNREADABLE
+    hits = [c for c in cards if c["thread"] == thread and (card_id is None or c["id"] == card_id)
+            and any(card_sha(q.get("question"), repo, n) == str(head).lower() for q in card_questions(c))]
+    if not hits:
+        return None, f"no answered card in that thread asks to approve {repo}#{n} at {head[:12]}"
+    card = hits[-1]
+    problem = card_problem(card, repo, n, head)
+    if problem:
+        return None, problem
+    if card["at"] is None:
+        return None, "the card has no readable answer time"
+    answered = agent_answered(card["id"])
+    if answered is None:
+        return None, T3_UNREADABLE
+    if answered:
+        return None, "an agent's tool call answered this card"
+    why = retraction(repo, n, head, card["id"], card["at"], True)
+    if why:
+        return None, why
+    return (card["id"], card["at"], card["questions"][0]["question"]), None
+
+
 def owner_approval(thread, repo, n, head, quote=None, message_id=None, need_owner=False):
     """((message id, sent epoch, text), None) for the owner's newest approval of this pull request at `head` in
     `thread` matching `quote` (whole text, whitespace aside) or `message_id`, else (None, why). A later message of
-    theirs in any thread that names the pull request without approving this head is a retraction, and wins."""
+    theirs in any thread that names the pull request without approving this head is a retraction, and wins, and so
+    is a later card answer that withdraws it."""
     msgs = owner_messages(thread)
     if msgs is None:
         return None, T3_UNREADABLE
@@ -677,12 +848,9 @@ def owner_approval(thread, repo, n, head, quote=None, message_id=None, need_owne
     hit = hits[-1]
     if not approves_pr(hit[2], repo, n, head, need_owner):
         return None, f"the owner's message is not an approval of {repo}#{n} at {head[:12]}"
-    everywhere = owner_messages(None, n)
-    if everywhere is None:
-        return None, T3_UNREADABLE
-    if any(m[1] >= hit[1] and m[0] != hit[0] and names_pr(m[2], repo, n)
-           and not approves_pr(m[2], repo, n, head, need_owner) for m in everywhere):
-        return None, f"a later message from the owner names {repo}#{n} without approving it"
+    why = retraction(repo, n, head, hit[0], hit[1], need_owner)
+    if why:
+        return None, why
     return hit, None
 
 
@@ -1933,8 +2101,9 @@ class Captain:
     def chat_approval(self, repo, n, head):
         """The owner's chat approval for exactly this head, or None. A row in the state file says which message to
         look at; it counts only if T3 still holds that message, typed by the owner in that thread, reading as a plain
-        approval of this pull request naming this head's full sha, with no later retraction. The row and the label
-        are bookkeeping: either can be forged, so neither is trusted on its own."""
+        approval of this pull request naming this head's full sha, or that approval card still answered so, with no
+        later retraction. The row and the label are bookkeeping: either can be forged, so neither is trusted on its
+        own."""
         ledger = read_jsonl(CHAT_APPROVALS)
         done = {r.get("message") for r in ledger if r.get("repo") == repo and r.get("pr") == n
                 and r.get("head") == head and r.get("status") == "labelled"}
@@ -1944,8 +2113,11 @@ class Captain:
                 and isinstance(r.get("message"), str) and r["message"] in done]
         self.t3_unreadable = False
         for r in reversed(rows):
-            hit, why = owner_approval(r["thread"], repo, n, head, message_id=r["message"],
-                                      need_owner=bare_name_shared(self.cfg["repos"], repo))
+            if r.get("card"):
+                hit, why = card_approval(r["thread"], repo, n, head, card_id=r["message"])
+            else:
+                hit, why = owner_approval(r["thread"], repo, n, head, message_id=r["message"],
+                                          need_owner=bare_name_shared(self.cfg["repos"], repo))
             if hit:
                 return r
             self.step("owner", why)
@@ -3711,14 +3883,18 @@ def cmd_explain(args):
     return 0
 
 
-def chat_approval_comment(repo, n, head, thread, message, sent, recorded, quote):
+def chat_approval_comment(repo, n, head, thread, message, sent, recorded, quote, card=False):
+    if card:
+        said = [f"- Card: {message} (answered {CARD_ANSWER} on a question card, checked in T3)",
+                f"- Answered at: {iso(sent)}"]
+    else:
+        said = [f"- Message: {message} (typed by the owner, checked in T3)", f"- Said at: {iso(sent)}"]
     return "\n".join([
         CHAT_MARKER.format(head=head),
         f"merge-captain: recorded the owner's chat approval of {repo}#{n} at commit {head}.",
         "",
         f"- Thread: {thread}",
-        f"- Message: {message} (typed by the owner, checked in T3)",
-        f"- Said at: {iso(sent)}",
+        *said,
         f"- Recorded at: {iso(recorded)}",
         "",
         f"> {md_safe(quote, 600)}",
@@ -3737,36 +3913,41 @@ def refuse_unless_leader(cap):
 
 
 def cmd_approve_from_chat(args):
-    """Record the owner's chat approval of one pull request at one head. The message is looked up in T3, so only
-    words the owner typed count. The captain merges on it only for that head, only while the label stays on, and
-    only after its own gates and review pass."""
+    """Record the owner's chat approval of one pull request at one head. The message or card answer is looked up in
+    T3, so only what the owner typed or a card no agent's tool call answered counts. The captain merges on it only
+    for that head, only while the label stays on, and only after its own gates and review pass."""
     m = re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)", args.target)
     if not m:
         usage_error(f"not a pull request reference: {args.target}", "Use owner/repo#number")
     repo, n = m.group(1), int(m.group(2))
     thread = args.thread.strip()
+    source = "card" if args.card else "message"
     if not THREAD_ID.fullmatch(thread):
         usage_error("--thread is not a thread id", "Pass the id of the T3 thread the owner approved in")
-    quote = args.quote.strip()
-    if not quote or len(quote) > QUOTE_MAX:
-        usage_error(f"--quote must be the owner's whole message, 1 to {QUOTE_MAX} characters")
-    if scrub(quote) != quote:
-        die(EXIT_FAIL, "the message looks like it holds a credential, so it is not recorded")
-    if not names_pr(quote, repo, n):
-        die(EXIT_FAIL, f"the owner's message does not name {repo}#{n}",
-            "An approval counts only if it names the pull request: repo#N, owner/repo#N or its URL")
+    quote = None
+    if not args.card:
+        quote = args.quote.strip()
+        if not quote or len(quote) > QUOTE_MAX:
+            usage_error(f"--quote must be the owner's whole message, 1 to {QUOTE_MAX} characters")
+        if scrub(quote) != quote:
+            die(EXIT_FAIL, "the message looks like it holds a credential, so it is not recorded")
+        if not names_pr(quote, repo, n):
+            die(EXIT_FAIL, f"the owner's message does not name {repo}#{n}",
+                "An approval counts only if it names the pull request: repo#N, owner/repo#N or its URL")
     cfg = load_config()
     rc = next((r for r in cfg["repos"] if r["name"] == repo), None)
     if rc is None:
         die(EXIT_FAIL, f"{repo} is not in {tilde(CONFIG)}; the captain ignores it")
     need_owner = bare_name_shared(cfg["repos"], repo)
-    approved = approval_sha(quote, repo, n, need_owner)
-    if approved is None:
-        die(EXIT_FAIL, f"the owner's message is not a plain approval of {repo}#{n} with a commit",
-            f"It must be exactly 'approve {repo}#{n} <full 40-character head sha>' or '{repo}#{n} <sha> approve' "
-            "(approve, approved, lgtm, ship it or merge it), plain ASCII"
-            + (f"; {repo.split('/')[1]} exists under more than one owner, so name it as {repo}#{n}" if need_owner
-               else "") + "; show the owner that line to copy")
+    approved = None
+    if not args.card:
+        approved = approval_sha(quote, repo, n, need_owner)
+        if approved is None:
+            die(EXIT_FAIL, f"the owner's message is not a plain approval of {repo}#{n} with a commit",
+                f"It must be exactly 'approve {repo}#{n} <full 40-character head sha>' or '{repo}#{n} <sha> approve' "
+                "(approve, approved, lgtm, ship it or merge it), plain ASCII"
+                + (f"; {repo.split('/')[1]} exists under more than one owner, so name it as {repo}#{n}" if need_owner
+                   else "") + "; show the owner that line to copy")
     if rc["mode"] != "live":
         die(EXIT_FAIL, f"{repo} is {rc['mode']}, so the captain would not merge it; nothing is recorded")
     if PAUSED.exists():
@@ -3791,12 +3972,18 @@ def cmd_approve_from_chat(args):
                 die(EXIT_FAIL, f"cannot read the head of {repo}#{n}")
             if j.get("state") != "OPEN":
                 die(EXIT_FAIL, f"{repo}#{n} is not open")
-            if head != approved:
+            if not args.card and head != approved:
                 die(EXIT_FAIL, f"the owner approved {approved[:12]}, but the head is {head[:12]}",
                     "Show the owner the line with the current head's sha and ask again")
-            hit, why = owner_approval(thread, repo, n, head, quote=quote, need_owner=need_owner)
-            if hit is None:
-                die(EXIT_FAIL, why, "Pass the owner's whole message verbatim, from the T3 thread they sent it in")
+            if args.card:
+                hit, why = card_approval(thread, repo, n, head)
+                if hit is None:
+                    die(EXIT_FAIL, why, f"Show one question card reading exactly 'Approve {repo}#{n} at {head}?' "
+                        f"with an option labelled {CARD_ANSWER}, and leave the answer to the owner")
+            else:
+                hit, why = owner_approval(thread, repo, n, head, quote=quote, need_owner=need_owner)
+                if hit is None:
+                    die(EXIT_FAIL, why, "Pass the owner's whole message verbatim, from the T3 thread they sent it in")
             message, sent, quote = hit
             labels = {x.get("name") for x in j.get("labels") or [] if isinstance(x, dict)}
             here = [r for r in read_jsonl(CHAT_APPROVALS) if r.get("repo") == repo and r.get("pr") == n
@@ -3816,17 +4003,19 @@ def cmd_approve_from_chat(args):
             if any(r.get("status") == "labelled" for r in mine):
                 if CHAT_LABEL in labels:
                     emit({"recorded": False, "already": True, "pr": f"{repo}#{n}", "head": head, "thread": thread,
-                          "message": message, "at": iso(sent), "label": CHAT_LABEL})
+                          source: message, "at": iso(sent), "label": CHAT_LABEL})
                     return 0
             # Comment, then pending row, then label, then the row that makes it count. A row counts for a run only
             # once its label step finished, so a failure anywhere before that leaves nothing a run would merge on,
             # even when a label from an earlier head is still on the pull request. A retry finishes a pending row while
             # its label is on.
             if not same:
-                cap.comment(repo, n, chat_approval_comment(repo, n, head, thread, message, sent, cap.now, quote))
+                cap.comment(repo, n, chat_approval_comment(repo, n, head, thread, message, sent, cap.now, quote,
+                                                           args.card))
                 append_jsonl(CHAT_APPROVALS, {"repo": repo, "pr": n, "head": head, "thread": thread,
                                               "message": message, "quote": quote, "at": iso(sent),
-                                              "recorded_at": iso(cap.now)}, durable=True)
+                                              "recorded_at": iso(cap.now),
+                                              **({"card": True} if args.card else {})}, durable=True)
             cap.ensure_labels(repo, [CHAT_LABEL])
             if CHAT_LABEL not in labels:
                 cap.edit_labels(repo, n, [CHAT_LABEL], [])
@@ -3839,7 +4028,7 @@ def cmd_approve_from_chat(args):
     finally:
         cap.close()
         lock.close()
-    emit({"recorded": True, "pr": f"{repo}#{n}", "head": head, "thread": thread, "message": message, "at": iso(sent),
+    emit({"recorded": True, "pr": f"{repo}#{n}", "head": head, "thread": thread, source: message, "at": iso(sent),
           "label": CHAT_LABEL,
           "next": f"A live run merges it on this head once the gates and an {TIERS[-1]} review pass; "
                   f"`merge-captain explain {repo}#{n}` shows what it would do"})
@@ -4148,7 +4337,8 @@ def build_parser():
                       "  merge-captain explain jdwillmsen/dotfiles#150\n"
                       "  merge-captain pause --reason 'release freeze'\n"
                       "  merge-captain approve-from-chat jdwillmsen/dotfiles#150 --thread T \\\n"
-                      "      --quote 'approve dotfiles#150 <full head sha>'\n")
+                      "      --quote 'approve dotfiles#150 <full head sha>'\n"
+                      "  merge-captain approve-from-chat jdwillmsen/dotfiles#150 --thread T --card\n")
     p.set_defaults(func=cmd_home)
     sub = p.add_subparsers(metavar="command", parser_class=Parser)
 
@@ -4178,8 +4368,11 @@ def build_parser():
     c.set_defaults(func=cmd_approve_from_chat)
     c.add_argument("target", metavar="O/R#N")
     c.add_argument("--thread", required=True, metavar="ID", help="the chat thread the owner approved in")
-    c.add_argument("--quote", required=True, metavar="TEXT",
-                   help="the owner's whole T3 message, verbatim: a plain approval naming the pull request")
+    how = c.add_mutually_exclusive_group(required=True)
+    how.add_argument("--quote", metavar="TEXT",
+                     help="the owner's whole T3 message, verbatim: a plain approval naming the pull request")
+    how.add_argument("--card", action="store_true",
+                     help="the owner answered Approve on the thread's 'Approve owner/repo#N at <sha>?' card")
 
     f = sub.add_parser("fleet", help="who leads when more than one host runs the captain; takeover or release")
     f.set_defaults(func=cmd_fleet)

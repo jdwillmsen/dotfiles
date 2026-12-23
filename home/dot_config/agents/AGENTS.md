@@ -27,7 +27,7 @@ or hand work to another agent. Devbox layout: `~/AGENTS.md`.
   existing data, or cannot be rolled back.
 - Bundle every ask into one decision with your recommendation, say what can
   wait, and give the full URL of anything the owner must open. R3 approvals
-  are the exception: ask for one message per PR.
+  are the exception: ask for one approval per PR.
 - Mention a PR as a full link, `[owner/repo#N](url)`: the owner works across
   many repos, so a bare `#N` names none of them.
 - Once the goal is verified, settle the T3 thread yourself

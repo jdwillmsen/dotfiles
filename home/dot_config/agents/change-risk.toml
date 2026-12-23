@@ -73,7 +73,7 @@ id = "docs"
 tag = "docs"
 tier = "R0"
 paths = ["**/*.md", "docs/**", "LICENSE*", "**/*.txt"]
-exclude = ["**/AGENTS.md", "**/CLAUDE.md", "**/SKILL.md", "**/CMakeLists.txt"]
+exclude = ["**/AGENTS.md", "**/CLAUDE.md", "**/*SKILL.md*", "**/CMakeLists.txt"]
 
 [[rule]]
 id = "tests"
@@ -140,7 +140,7 @@ paths = ["**/*.tf", "**/*.tfvars", "**/terraform/**", "**/talos/**", "**/cloud-i
 id = "host-provisioning"
 tag = "host"
 tier = "R3"
-paths = ["scripts/provision-*", "**/provision*.sh", "**/sudoers*", "**/systemd/system/**", "**/*.service.tmpl", "home/run_*", "home/private_dot_ssh/**", "**/.chezmoiexternal*"]
+paths = ["scripts/provision-*", "**/provision*.sh", "**/sudoers*", "**/systemd/system/**", "**/*.service.tmpl", "home/run_*", "home/**/run_*", "home/.chezmoiscripts/**", "home/private_dot_ssh/**", "**/.chezmoiexternal*"]
 
 [[rule]]
 id = "auth-and-secrets"
@@ -165,7 +165,7 @@ paths = ["**/migrations/**", "**/*migration*", "**/*.sql", "**/schema.prisma", "
 id = "agent-rules"
 tag = "agent-rules"
 tier = "R3"
-paths = ["**/AGENTS.md", "**/agents/delivery.md", "**/CLAUDE.md", "**/SKILL.md", "home/private_dot_claude/modify_settings*", "home/projects/**", "**/.claude/settings*.json", "**/change-risk.toml", "**/lanes.toml", "**/executable_change-class", "**/executable_agent-pace", "**/executable_agent-eval", "**/agent-gate*", "**/AGENTS.md.tmpl", "**/agents.md.tmpl", "home/private_dot_claude/hooks/**", "home/private_dot_claude/mods/**", "home/private_dot_codex/modify_*", "home/dot_config/opencode/opencode.json", "**/executable_merge-captain", "**/merge-captain.toml", "**/executable_agent-burn", "**/agent-burn.service", "**/agent-burn.timer"]
+paths = ["**/AGENTS.md", "**/agents/delivery.md", "**/CLAUDE.md", "**/*SKILL.md*", "home/private_dot_claude/modify_settings*", "home/projects/**", "**/.claude/settings*.json", "**/change-risk.toml", "**/lanes.toml", "**/executable_change-class", "**/executable_agent-pace", "**/executable_agent-eval", "**/agent-gate*", "**/AGENTS.md.tmpl", "**/agents.md.tmpl", "home/private_dot_claude/hooks/**", "home/private_dot_claude/mods/**", "home/private_dot_codex/modify_*", "home/dot_config/opencode/opencode.json", "**/executable_merge-captain", "**/merge-captain.toml", "**/executable_agent-burn", "**/agent-burn.service", "**/agent-burn.timer"]
 
 [[rule]]
 id = "game-world"
@@ -289,7 +289,8 @@ id = "skill-permissions"
 tag = "agent-rules"
 tier = "R3"
 repos = ["jdwillmsen/dotfiles"]
-content = ['(?i)allowed[-_]tools', '(?i)(^|[{,])\s*["\x27]?hooks["\x27]?\s*:', '!`', '^\s*```+\s*!']
+content = ['(?i)allowed[-_]tools', '(?i)\bhooks\b["\x27]?\s*(:|$)', '!`', '```+\s*!',
+           '^\s*\?\s', '(?i)\\(x|u)[0-9a-f]{2}']
 exclude = ["tests/**", "docs/**", "**/*.sh", "**/*.py", "**/*.toml", "**/executable_*"]
 
 # --- plan rules --------------------------------------------------------------
@@ -393,7 +394,7 @@ paths = ["charts/crew-lab/**", "charts/proving-grounds/**", "tools/crew-lab-*", 
 
 # Everyday dotfiles skills that do not decide what an agent may do. Every entry
 # is named, so a new skill stays R3 until it is added here. Left off on purpose:
-# skills that carry sign-in, merge or dispatch rules. Install scripts stay R3 as
+# skills that carry sign-in, merge, approval or dispatch rules. Install scripts stay R3 as
 # a class: one runs as the user on apply and can overwrite these rules.
 [[exception]]
 id = "dotfiles-skills"
@@ -401,8 +402,6 @@ tier = "R2"
 rules = ["agent-rules"]
 repos = ["jdwillmsen/dotfiles"]
 paths = ["home/private_dot_claude/skills/axi-quickref/SKILL.md",
-         "home/private_dot_claude/skills/backlog-sweep/SKILL.md",
-         "home/private_dot_claude/skills/catch-up/SKILL.md",
          "home/private_dot_claude/skills/design-brief/SKILL.md",
          "home/private_dot_claude/skills/jira-create/SKILL.md",
          "home/private_dot_claude/skills/jira-followup/SKILL.md",

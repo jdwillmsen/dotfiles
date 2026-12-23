@@ -373,6 +373,17 @@ def card_sha(question, repo, n):
     return m.group(1).lower() if m else None
 
 
+def card_names_pr(payload, repo, n):
+    """Whether any string key or value in this parsed card payload names exactly this pull request."""
+    if isinstance(payload, str):
+        return names_pr(payload, repo, n)
+    if isinstance(payload, dict):
+        return any(card_names_pr(k, repo, n) or card_names_pr(v, repo, n) for k, v in payload.items())
+    if isinstance(payload, list):
+        return any(card_names_pr(v, repo, n) for v in payload)
+    return False
+
+
 def card_questions(card):
     qs = card["questions"]
     return [q for q in qs if isinstance(q, dict)] if isinstance(qs, list) else []
@@ -409,6 +420,8 @@ def card_problem(card, repo, n, head):
 def card_withdraws(card, repo, n):
     """Whether this answered card takes back an approval of the pull request: it is an approval card for it answered
     anything else, or any other answer on a card, tapped or typed, names it."""
+    if not card.get("mentions"):
+        return False
     qs = card["questions"]
     if (not isinstance(qs, list) or len(qs) != 1 or not isinstance(qs[0], dict)
             or not isinstance(qs[0].get("question"), str)):
@@ -743,9 +756,10 @@ def t3_rows(sql, args):
             con.close()
 
 
-def owner_cards(n):
-    """Every answered question card that mentions #n or /pull/n, oldest answer first, or None when the store cannot
-    be read. The question is only in the thread's turn item; the request row says whether and when it was answered."""
+def owner_cards(repo, n):
+    """Every answered question card that names this pull request exactly, oldest answer first, or None when the
+    store cannot be read. The question is only in the thread's turn item; the request row says whether and when it
+    was answered."""
     rows = t3_rows(
         "SELECT r.runtime_request_id, r.thread_id, r.resolved_at, r.payload_json, i.thread_id, i.payload_json "
         "FROM orchestration_v2_projection_turn_items i JOIN orchestration_v2_projection_runtime_requests r "
@@ -770,10 +784,13 @@ def owner_cards(n):
         copy = i.get("questionAnswer")
         extra = copy is not None and (not isinstance(copy, dict) or bool(copy.get("attachmentsByQuestionId"))
                                       or copy.get("answers") != answers)
+        mentions = card_names_pr(i, repo, n) or card_names_pr(r, repo, n)
+        prev = cards.get(rid)
         # Two turn items for one request leave no single question to trust.
         cards[rid] = {"id": rid, "thread": tid, "at": parse_time(resolved), "answers": answers, "extra": extra,
-                      "questions": None if rid in cards else i.get("questions")}
-    return sorted(cards.values(), key=lambda c: (c["at"] or 0, c["id"]))
+                      "questions": None if prev is not None else i.get("questions"),
+                      "mentions": mentions or (prev["mentions"] if prev is not None else False)}
+    return sorted((c for c in cards.values() if c["mentions"]), key=lambda c: (c["at"] or 0, c["id"]))
 
 
 def agent_answered(card_id):
@@ -795,7 +812,7 @@ def agent_answered(card_id):
 
 def retraction(repo, n, head, own_id, since, need_owner):
     """Why something the owner said at or after `since` takes the approval back, or None."""
-    everywhere, cards = owner_messages(None, n), owner_cards(n)
+    everywhere, cards = owner_messages(None, n), owner_cards(repo, n)
     if everywhere is None or cards is None:
         return T3_UNREADABLE
     if any(m[1] >= since and m[0] != own_id and names_pr(m[2], repo, n)
@@ -812,7 +829,7 @@ def card_approval(thread, repo, n, head, card_id=None, need_owner=False):
     """((card id, answered epoch, question), None) for the newest approval card for this pull request at `head` in
     `thread`, or the one with `card_id`, when it is a plain approval no agent answered and nothing later retracts,
     else (None, why)."""
-    cards = owner_cards(n)
+    cards = owner_cards(repo, n)
     if cards is None:
         return None, T3_UNREADABLE
     hits = [c for c in cards if c["thread"] == thread and (card_id is None or c["id"] == card_id)

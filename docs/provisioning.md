@@ -446,8 +446,11 @@ Installing those providers also widened what no-mistakes itself can review
 with: `no-mistakes doctor` reports every agent binary it recognises, and until
 codex, grok and opencode were on the box, `claude` was the only one. Script
 `54` sets its `agent` key to the ordered fallback list declared as
-`noMistakesAgent`, so a usage limit on one account no longer stops the
-pipeline — which is what it did once, mid-run, at the review step.
+`noMistakesAgent`, but on its own that list only covers an agent that fails
+to start. Script `56` adds `quota_routing`, which moves a run on to the next
+agent when one hits its usage limit. It points the quota report at a command
+that always fails, so the free models stay first. A turn in which OpenCode has
+already run tools is still not retried on another agent.
 
 That key lives in `~/.no-mistakes/config.yaml`, which the tool ships full of
 documented defaults and extends on upgrade. Script `54` rewrites the one line

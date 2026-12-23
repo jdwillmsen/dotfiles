@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Turns on the mid-run quota switch in no-mistakes' own config. Without it the
+# fallback list from script 54 only covers an agent that fails to start: a
+# usage-limit reply ends the run with the other agents untried.
+#
+# Appended rather than owned, and a run_ script rather than run_onchange_, for
+# the reasons script 55 gives.
+{{ if ne .chezmoi.destDir .chezmoi.homeDir -}}
+echo "no-mistakes quota switch: applying to {{ .chezmoi.destDir }}, not the live home — skipping"
+exit 0
+{{ end -}}
+
+config="$HOME/.no-mistakes/config.yaml"
+# First release with quota_routing. An older binary rejects the unknown key,
+# which would fail every pipeline run at config load.
+min="1.99.0"
+
+if [ ! -f "$config" ]; then
+    echo "no-mistakes quota switch: no $config — run 'no-mistakes init' in a repo first"
+    exit 0
+fi
+if grep -Eq "^(quota_routing|\"quota_routing\"|'quota_routing')[[:space:]]*:" "$config"; then
+    echo "no-mistakes quota switch: $config already has a quota_routing section — leaving it alone"
+    exit 0
+fi
+if ! command -v no-mistakes >/dev/null 2>&1; then
+    echo "no-mistakes quota switch: no-mistakes is not installed — skipping"
+    exit 0
+fi
+have="$(no-mistakes --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+if [ -z "$have" ] || [ "$(printf '%s\n%s\n' "$min" "$have" | sort -V | head -n1)" != "$min" ]; then
+    echo "no-mistakes quota switch: installed ${have:-unknown version} predates $min, which added quota_routing — skipping"
+    exit 0
+fi
+
+tmp="$(mktemp "${config}.XXXXXX")"
+{
+    printf '%s\n' "$(cat "$config")"
+    cat <<'YAML'
+
+# Added by dotfiles script 56. Enabling this also reorders the agents by quota
+# at run start, which would put the paid Claude plan ahead of the free models.
+# An unreadable quota report keeps the configured order and still allows the
+# mid-run switch, so the report command is one that always fails.
+quota_routing:
+  enabled: true
+  quota_axi_path: /bin/false
+YAML
+} >"$tmp"
+# Same-directory temp plus mv so a daemon reading the file never sees a partial one.
+mv "$tmp" "$config"
+echo "no-mistakes quota switch: quota_routing written to $config"
+# Not restarted here: a restart during an active run is the pipeline's
+# business, not an apply's.
+echo "no-mistakes quota switch: restart the daemon to pick this up — no-mistakes daemon restart"

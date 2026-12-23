@@ -805,7 +805,7 @@ def retraction(repo, n, head, own_id, since, need_owner):
     return None
 
 
-def card_approval(thread, repo, n, head, card_id=None):
+def card_approval(thread, repo, n, head, card_id=None, need_owner=False):
     """((card id, answered epoch, question), None) for the newest approval card for this pull request at `head` in
     `thread`, or the one with `card_id`, when it is a plain approval no agent answered and nothing later retracts,
     else (None, why)."""
@@ -827,7 +827,7 @@ def card_approval(thread, repo, n, head, card_id=None):
         return None, T3_UNREADABLE
     if answered:
         return None, "an agent's tool call answered this card"
-    why = retraction(repo, n, head, card["id"], card["at"], True)
+    why = retraction(repo, n, head, card["id"], card["at"], need_owner)
     if why:
         return None, why
     return (card["id"], card["at"], card["questions"][0]["question"]), None
@@ -2112,12 +2112,13 @@ class Captain:
                 and isinstance(r.get("thread"), str) and THREAD_ID.fullmatch(r["thread"])
                 and isinstance(r.get("message"), str) and r["message"] in done]
         self.t3_unreadable = False
+        need_owner = bare_name_shared(self.cfg["repos"], repo)
         for r in reversed(rows):
             if r.get("card"):
-                hit, why = card_approval(r["thread"], repo, n, head, card_id=r["message"])
+                hit, why = card_approval(r["thread"], repo, n, head, card_id=r["message"], need_owner=need_owner)
             else:
                 hit, why = owner_approval(r["thread"], repo, n, head, message_id=r["message"],
-                                          need_owner=bare_name_shared(self.cfg["repos"], repo))
+                                          need_owner=need_owner)
             if hit:
                 return r
             self.step("owner", why)
@@ -3976,7 +3977,7 @@ def cmd_approve_from_chat(args):
                 die(EXIT_FAIL, f"the owner approved {approved[:12]}, but the head is {head[:12]}",
                     "Show the owner the line with the current head's sha and ask again")
             if args.card:
-                hit, why = card_approval(thread, repo, n, head)
+                hit, why = card_approval(thread, repo, n, head, need_owner=need_owner)
                 if hit is None:
                     die(EXIT_FAIL, why, f"Show one question card reading exactly 'Approve {repo}#{n} at {head}?' "
                         f"with an option labelled {CARD_ANSWER}, and leave the answer to the owner")

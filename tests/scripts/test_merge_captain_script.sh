@@ -2078,6 +2078,17 @@ card rid-41 thr-1 $AT "$(ask 41)" Approve
 card rid-b thr-1 $LATER "Deploy acme/live#41 now?" "Not yet"
 card rid-c thr-1 $LATER "$(ask 42)" "Not yet"
 by_card 0 41
+# A later typed approval in the unique short form does not retract its card approval, at record or merge time.
+newcase
+chat_pr 41
+card rid-41 thr-1 $AT "$(ask 41)" Approve
+by_card 0 41
+t3 m-41b thr-1 web user $LATER "approve live#41 $(hs 41)"
+by_card 0 41
+fx pace 1 lane=claude-opus provider=claudeAgent model=claude-opus-5-5
+fx rev claude 1 approve
+want 0 run
+expect 41 merged "owner chat approval in thread thr-1"
 # A later Approve after a Not yet counts again, and an earlier Not yet never withdraws it.
 newcase
 chat_pr 41

@@ -51,7 +51,8 @@ rules. Follow the repo's own rollout rules.
   thread); the review its tier requires done by an agent and its findings
   addressed; the rationale and `risk/` label recorded in the description.
 - R3 approval is the owner's own review, chat message naming that PR or
-  answer on an approval card, never an agent's. Ask with one question card per
+  `Approve` on its approval card, never an agent's. A card approves only the
+  head it names, so ask again after a push. Ask with one question card per
   PR, the question exactly `Approve owner/repo#N at <full 40-char head sha>?`,
   options `Approve` and `Not yet`, single choice. Never answer such a card
   yourself. The captain merges on it only through

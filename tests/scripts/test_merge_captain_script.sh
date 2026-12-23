@@ -2072,6 +2072,8 @@ retracted "typed hold" t3 m-h thr-7 web user $LATER "hold acme/live#41"
 retracted "a later Not yet" card rid-b thr-7 $LATER "$(ask 41)" "Not yet"
 retracted "a Not yet for a newer head" card rid-b thr-1 $LATER "Approve acme/live#41 at $(hs 99)?" "Not yet"
 retracted "typed on another card" card rid-b thr-1 $LATER "What next?" "hold acme/live#41"
+retracted "a tapped option that names it" card rid-b thr-1 $LATER "What next?" "Hold acme/live#41" \
+    '{"labels":["Hold acme/live#41","Carry on"]}'
 newcase
 chat_pr 41
 card rid-41 thr-1 $AT "$(ask 41)" Approve

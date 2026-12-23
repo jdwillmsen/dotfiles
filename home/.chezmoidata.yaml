@@ -135,7 +135,7 @@ t3Providers:
 t3Models:
   defaultModelSelection:
     instanceId: claudeAgent
-    model: opusplan
+    model: claude-opus-5-6
   textGenerationModelSelection:
     instanceId: claudeAgent
     model: claude-haiku-5-5
@@ -143,8 +143,8 @@ t3Models:
       - id: effort
         value: low
   favorites:
-    - { provider: claudeAgent, model: opusplan }
     - { provider: claudeAgent, model: claude-opus-5-6 }
+    - { provider: claudeAgent, model: opusplan }
     - { provider: claudeAgent, model: claude-sonnet-5-6 }
     - { provider: claudeAgent, model: claude-haiku-5-5 }
     - { provider: claudeAgent, model: claude-fable-5-2 }

@@ -53,7 +53,7 @@ JSON
 run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "trigger failed" "$out"
 jq -e '([.favorites[].model] | index("claude-mythos-5-2") and index("claude-opus-5-6") and (index("claude-fable-5-1") | not))
-    and .defaultModelSelection.model == "opusplan"
+    and .defaultModelSelection.model == "claude-opus-5-6"
     and .textGenerationModelSelection.model == "claude-haiku-5-5"
     and .projectSettingsOverrides.p.defaultModelSelection.model == "mine"
     and .keep == 1

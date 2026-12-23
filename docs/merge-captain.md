@@ -110,17 +110,20 @@ before, on the default login.
 
 ## Owner chat approval
 
-The rules accept the owner's chat message naming a PR as its R3 approval. For a PR
-the captain looks after, an agent turns that message into something it merges on:
+The rules accept the owner's chat message naming a PR, or their `Approve` on its
+approval card, as its R3 approval. For a PR the captain looks after, an agent turns
+that into something it merges on:
 
 ```
 merge-captain approve-from-chat jdwillmsen/dotfiles#150 --thread <T3 thread id> \
     --quote '<the owner's whole message, verbatim>'
+merge-captain approve-from-chat jdwillmsen/dotfiles#150 --thread <T3 thread id> --card
 ```
 
-The approval is bound to exactly one commit: the owner's message carries the head's
-full 40-character sha. An agent asking for approval shows the exact line to copy, and
-how to take it back, for example:
+The approval is bound to exactly one commit: the card's question or the owner's
+message carries the head's full 40-character sha. An agent asking for approval shows
+the card (below), with the exact line to copy as the fallback and how to take it
+back, for example:
 
 ```
 Approve: approve jdwillmsen/dotfiles#150 5f37f96342b79a1da1999f05e37743572979e825
@@ -130,6 +133,34 @@ To withdraw later, send any message naming jdwillmsen/dotfiles#150, e.g. hold jd
 Any shorter prefix is refused. The agent that pushes the code can make two commits that
 share a prefix (a birthday search takes seconds at 12 hex characters), get one approved
 and push the other; only the full sha closes that.
+
+### Approval card
+
+The agent asks one question, with the options `Approve` and `Not yet`, single choice:
+
+```
+Approve jdwillmsen/dotfiles#150 at 5f37f96342b79a1da1999f05e37743572979e825?
+```
+
+The question is exactly that sentence (`owner/repo#N` always, full sha, ASCII,
+nothing before or after), it is the only question on the card, and the answer is
+exactly `Approve`. After the owner taps it, the agent runs `approve-from-chat
+--card`, which takes the newest answered card in `--thread` asking about the current
+head. It refuses a card that is unanswered or cancelled, asks anything else or a
+second question, is multi-select, has another answer (typed text included) or an
+attachment, or sits in another thread. An agent never answers an approval card.
+
+T3 does not record who answered a card, and agents can answer cards
+(`t3_pending_request`, action `respond`). The command refuses a card whose request id
+appears next to `respond` in any recorded tool call, which catches a plain answer
+but not one that hides the id (built in a script, or sent to T3 directly). The owner
+accepted that risk in exchange for approving with one tap.
+
+A card approval is withdrawn like a typed one, and also by a later answer in any
+thread to an approval card for the same PR that is not `Approve`, or a later typed
+answer on any card that names the PR. Either also withdraws a typed approval.
+
+### Typed approval
 
 The owner's whole message must be exactly an approval word, the PR and the full sha
 (`<word> <pr> <sha>`), or the PR, the sha and the word (`<pr> <sha> <word>`), separated
@@ -149,8 +180,8 @@ own store (`~/.t3/userdata/statev2.sqlite`, read-only) and looks in that thread 
 message with `createdBy: user` and `creationSource` `web` or `mobile`, that is, text
 the owner typed in the app, whose whole text is the quote (whitespace aside).
 Messages an agent sent (MCP sends, delegation briefs, notifications, scheduled tasks)
-and server-made user turns (an answer to an agent's question, an idle-compaction
-resume) never count, and neither does an edited message: T3 lets an agent rewrite a
+and server-made user turns (an answer to an agent's question, which counts only
+through `--card`; an idle-compaction resume) never count, and neither does an edited message: T3 lets an agent rewrite a
 queued owner message in place, keeping its author and source and moving only
 `updatedAt`, so any message whose `updatedAt` differs from its `createdAt` (or lacks
 either) is ignored. A later message from the owner in any thread that names the PR
@@ -159,13 +190,14 @@ PR (`repo#N`, `owner/repo#N` or its URL); a bare "wait" or "no" does not, so the
 tells the owner to name it, as in the line above. Where the bare repository name exists
 under more than one configured owner, only `owner/repo#N` (or the URL) counts.
 
-It refuses, writing nothing, when the message is not a plain approval with a sha, the
-sha is not the current head's, no such owner-typed message exists, it was retracted,
+It refuses, writing nothing, when the message or card is not a plain approval with a
+sha, the sha is not the current head's, no such owner-typed message or answered card
+exists, it was retracted,
 it looks like it holds a credential, the repository is not `live`, the captain is
 paused or a run holds its lock, this host does not hold the fleet lease, or the PR is
 not open. Otherwise, under the run lock,
 it posts one comment (marker `merge-captain:chat-approval`, the thread, the message
-id, its time and the owner's full message as T3 holds it), appends a row to
+or card request id, its time and the owner's full message or the card's question), appends a row to
 `chat-approvals.jsonl` in the state directory, adds the `approved/owner-chat` label and
 only then writes the `labelled` row that makes the approval count. A row without it,
 from a run that failed part-way, never counts, even with a label from an earlier head
@@ -178,8 +210,10 @@ A run then treats that PR as the owner-approved exception to step 4, and only wh
 all of these hold:
 
 - a row in `chat-approvals.jsonl` names this repo, PR and current head, and T3 still
-  holds the message it points at: typed by the owner in that thread, a plain approval
-  of this PR naming this head's full sha, no later retraction naming the PR. The row,
+  holds what it points at: a message typed by the owner in that thread, a plain
+  approval of this PR naming this head's full sha, or that thread's approval card
+  still answered `Approve` with no agent's respond call on it; and no later
+  retraction. The row,
   the comment and the label prove nothing on their own; a forged row is ignored;
 - the `approved/owner-chat` label is still on the PR, read again just before the merge.
   Removing it withdraws the approval;
@@ -637,7 +671,8 @@ Other files in the state directory, all written by the captain only:
 - `attempts.jsonl`: failed review calls, for the 6-hour backoff.
 - `human.jsonl`: which `needs-human` comments were posted, so each head gets one.
 - `chat-approvals.jsonl`: owner chat approvals, one row per recorded message
-  (`repo, pr, head, thread, message, quote, at, recorded_at`), written by
+  (`repo, pr, head, thread, message, quote, at, recorded_at`; a card row also has
+  `card`, with the request id as `message` and the question as `quote`), written by
   `approve-from-chat`; a run re-checks each against T3.
 - `rollouts.jsonl`: one line per rollout check, the last line per repo and PR is
   the row's state (see "Rollout verification").

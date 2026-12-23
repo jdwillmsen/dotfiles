@@ -571,19 +571,51 @@ elif cmd == "run":
     p = f"{S}/runs.json"
     runs = [x for x in (json.load(open(p)) if os.path.exists(p) else []) if x["id"] != r["id"]]
     json.dump(runs + [r], open(p, "w"))
-elif cmd == "t3":
-    # One message in a fake T3 store, with the columns and payload keys merge-captain reads.
+elif cmd in ("t3", "card", "call"):
+    # A fake T3 store, with the tables, columns and payload keys merge-captain reads.
     import sqlite3
-    mid, thread, source, by, at, text = sys.argv[2:8]
-    extra = json.loads(sys.argv[8]) if len(sys.argv) > 8 else {}
     con = sqlite3.connect(f"{S}/t3.sqlite")
     con.execute("CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, "
                 "thread_id TEXT, run_id TEXT, node_id TEXT, role TEXT, streaming INTEGER, created_at TEXT, "
                 "updated_at TEXT, payload_json TEXT, search_text TEXT)")
-    payload = {"createdBy": by, "creationSource": source, "id": mid, "threadId": thread, "role": "user", "text": text,
-               "attachments": [], "streaming": False, "createdAt": at, "updatedAt": at, **extra}
-    con.execute("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (mid, thread, None, None, "user", 0, at, at, json.dumps(payload), text))
+    con.execute("CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests (runtime_request_id TEXT "
+                "PRIMARY KEY, thread_id TEXT, node_id TEXT, provider_turn_id TEXT, kind TEXT, status TEXT, "
+                "created_at TEXT, resolved_at TEXT, payload_json TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, "
+                "thread_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT)")
+    if cmd == "t3":
+        mid, thread, source, by, at, text = sys.argv[2:8]
+        extra = json.loads(sys.argv[8]) if len(sys.argv) > 8 else {}
+        payload = {"createdBy": by, "creationSource": source, "id": mid, "threadId": thread, "role": "user",
+                   "text": text, "attachments": [], "streaming": False, "createdAt": at, "updatedAt": at, **extra}
+        con.execute("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (mid, thread, None, None, "user", 0, at, at, json.dumps(payload), text))
+    elif cmd == "card":
+        # One question card and, unless it is still pending, its answer.
+        rid, thread, at, question, answer = sys.argv[2:7]
+        o = json.loads(sys.argv[7]) if len(sys.argv) > 7 else {}
+        status = o.get("status", "resolved")
+        q = {"id": o.get("qid", question), "header": "Merge", "question": question,
+             "multiSelect": o.get("multiSelect", False),
+             "options": [{"label": x, "description": ""} for x in o.get("labels", ["Approve", "Not yet"])]}
+        answers = o.get("answers", {o.get("key", question): json.loads(answer) if answer[:1] == "[" else answer})
+        request = {"id": rid, "kind": "user_input", "status": status}
+        item = {"type": "user_input_request", "requestId": rid, "threadId": thread,
+                "questions": [q] + o.get("more", [])}
+        if status == "resolved":
+            request["answers"] = answers
+            item["questionAnswer"] = {"requestId": rid, "answers": answers,
+                                      "attachmentsByQuestionId": o.get("attachments", {})}
+        con.execute("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?,?,?,?,?,?,?,?,?)",
+                    (rid, thread, None, None, o.get("kind", "user_input"), status, at,
+                     at if status != "pending" else None, json.dumps(request)))
+        con.execute("INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?)",
+                    (f"ti-{rid}", thread, "user_input_request", "completed", at, json.dumps(item)))
+    else:
+        # One tool call an agent made.
+        tiid, typ, body = sys.argv[2:5]
+        con.execute("INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?)",
+                    (tiid, "thr-9", typ, "completed", "", json.dumps({"type": typ, "input": json.loads(body)})))
     con.commit()
     con.close()
 elif cmd == "pace":
@@ -1931,6 +1963,140 @@ echo 5 >"$S/unlabel_at_40"
 want 0 run
 expect 40 skipped "chat approval withdrawn"
 [ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged after the label went during the last check"
+
+# ── Card approval: the owner taps Approve on a question card instead of typing the line ──
+card() { python3 -I "$tmp/fx.py" card "$@"; }  # ID THREAD AT QUESTION ANSWER [options json]
+call() { python3 -I "$tmp/fx.py" call "$@"; }  # ID TYPE INPUT-json
+ask() { printf 'Approve acme/live#%s at %s?' "$1" "$(hs "$1")"; }
+RID='runtime-request:provider:x:provider-turn:%3Aturn%3A41'
+by_card() {  # exit code, PR
+    want "$1" approve-from-chat "acme/live#$2" --thread thr-1 --card
+}
+newcase
+chat_pr 41
+card "$RID" thr-1 2026-10-23T19:00:00Z "$(ask 41)" Approve
+by_card 0 41
+grep -q '^recorded: true' "$out" && grep -q '^card: ' "$out" || fail "card approval output" "$(cat "$out")"
+grep -q "Card: $RID (answered Approve on a question card" "$S/posted_41.txt" || fail "card comment" "$(cat "$S/posted_41.txt")"
+grep -q '"card": true' "$STATE/chat-approvals.jsonl" || fail "card row" "$(cat "$STATE/chat-approvals.jsonl")"
+by_card 0 41
+grep -q '^already: true' "$out" || fail "a second card recording" "$(cat "$out")"
+want 0 explain acme/live#41
+grep -q '^would: would-merge' "$out" || fail "explain card-approved R3" "$(cat "$out")"
+fx pace 1 lane=claude-opus provider=claudeAgent model=claude-opus-5-5
+fx rev claude 1 approve
+want 0 run
+expect 41 merged "owner chat approval in thread thr-1"
+# An agent reading the card, or answering another one, does not spoil it; a question id as the answer key is accepted.
+newcase
+chat_pr 41
+card rid-41 thr-1 2026-10-23T19:00:00Z "$(ask 41)" Approve '{"qid":"q1","key":"q1"}'
+call c-1 dynamic_tool '{"action":"read","requestId":"rid-41","threadId":"thr-1"}'
+call c-2 dynamic_tool '{"action":"respond","requestId":"rid-other","threadId":"thr-1"}'
+by_card 0 41
+
+card_refused() {  # why expected-output, then card args after the id
+    local why="$1" expected="$2"
+    shift 2
+    newcase
+    chat_pr 41
+    card rid-41 "$@"
+    by_card 1 41
+    grep -q -- "$expected" "$out" || fail "card: $why" "$(cat "$out")"
+    [ "$(writes)" = "" ] && [ ! -e "$STATE/chat-approvals.jsonl" ] || fail "card wrote something: $why" "$(writes)"
+}
+AT=2026-10-23T19:00:00Z
+Q="$(ask 41)"
+NONE='no answered card in that thread'
+card_refused "another answer" 'was not answered Approve' thr-1 $AT "$Q" "Not yet"
+card_refused "typed text" 'was not answered Approve' thr-1 $AT "$Q" "Approve after CI"
+card_refused "lower case" 'was not answered Approve' thr-1 $AT "$Q" "approve"
+card_refused "a list" 'was not answered Approve' thr-1 $AT "$Q" '["Approve"]'
+card_refused "a second answer" 'was not answered Approve' thr-1 $AT "$Q" Approve \
+    "{\"answers\":{\"$Q\":\"Approve\",\"more\":\"but wait\"}}"
+card_refused "two questions" 'exactly one question' thr-1 $AT "$Q" Approve '{"more":[{"question":"Also?"}]}'
+card_refused "multi-select" 'single choice' thr-1 $AT "$Q" Approve '{"multiSelect":true}'
+card_refused "no Approve option" 'single choice' thr-1 $AT "$Q" Approve '{"labels":["Yes","No"]}'
+card_refused "an attachment" 'attachment' thr-1 $AT "$Q" Approve '{"attachments":{"q":[{}]}}'
+card_refused "pending" "$NONE" thr-1 $AT "$Q" Approve '{"status":"pending"}'
+card_refused "cancelled" "$NONE" thr-1 $AT "$Q" Approve '{"status":"cancelled"}'
+card_refused "a command card" "$NONE" thr-1 $AT "$Q" Approve '{"kind":"command"}'
+card_refused "another thread" "$NONE" thr-2 $AT "$Q" Approve
+card_refused "another commit" "$NONE" thr-1 $AT "Approve acme/live#41 at $(hs 99)?" Approve
+card_refused "a short sha" "$NONE" thr-1 $AT "Approve acme/live#41 at $(hs 41 | cut -c1-12)?" Approve
+card_refused "another PR" "$NONE" thr-1 $AT "Approve acme/live#410 at $(hs 41)?" Approve
+card_refused "no owner" "$NONE" thr-1 $AT "Approve live#41 at $(hs 41)?" Approve
+card_refused "added words" "$NONE" thr-1 $AT "Approve acme/live#41 at $(hs 41)? Tests pass." Approve
+card_refused "other wording" "$NONE" thr-1 $AT "Merge acme/live#41 at $(hs 41)?" Approve
+card_refused "a look-alike" "$NONE" thr-1 $AT "Approve acme/live#41 at $(hs 41)$(printf '\342\200\213')?" Approve
+
+# A tool call that answered the card voids it, directly or through a wrapper, at record and at run time.
+for typ in 'dynamic_tool {"action":"respond","requestId":"rid-41","answers":{"choice":"Approve"}}' \
+    'dynamic_tool {"code":"t3_pending_request({action:\"respond\",requestId:\"rid-41\"})"}' \
+    'command_execution "t3 request respond rid-41"'; do
+    newcase
+    chat_pr 41
+    card rid-41 thr-1 $AT "$(ask 41)" Approve
+    call c-1 "${typ%% *}" "${typ#* }"
+    by_card 1 41
+    grep -q "an agent's tool call answered this card" "$out" || fail "agent-answered card: $typ" "$(cat "$out")"
+done
+newcase
+chat_pr 41
+card rid-41 thr-1 $AT "$(ask 41)" Approve
+by_card 0 41
+call c-1 dynamic_tool '{"action":"respond","requestId":"rid-41"}'
+want 0 run
+expect 41 needs-human
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged on an agent-answered card"
+
+# Retraction: a later typed message or a later card answer withdraws it, at record and at run time.
+retracted() {  # why, then the command that retracts
+    local why="$1"
+    shift
+    newcase
+    chat_pr 41
+    card rid-41 thr-1 $AT "$(ask 41)" Approve
+    by_card 0 41
+    "$@"
+    want 0 run
+    expect 41 needs-human
+    grep -q '^pr edit 41 .*--remove-label approved/owner-chat' "$S/gh.log" || fail "label kept: $why" "$(cat "$S/gh.log")"
+    [ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged after a retraction: $why"
+    by_card 1 41
+    grep -q 'without approving it\|does not approve it\|was not answered Approve' "$out" ||
+        fail "recorded over a retraction: $why" "$(cat "$out")"
+}
+LATER=2026-10-23T19:05:00Z
+retracted "typed hold" t3 m-h thr-7 web user $LATER "hold acme/live#41"
+retracted "a later Not yet" card rid-b thr-7 $LATER "$(ask 41)" "Not yet"
+retracted "a Not yet for a newer head" card rid-b thr-1 $LATER "Approve acme/live#41 at $(hs 99)?" "Not yet"
+retracted "typed on another card" card rid-b thr-1 $LATER "What next?" "hold acme/live#41"
+newcase
+chat_pr 41
+card rid-41 thr-1 $AT "$(ask 41)" Approve
+card rid-b thr-1 $LATER "Deploy acme/live#41 now?" "Not yet"
+card rid-c thr-1 $LATER "$(ask 42)" "Not yet"
+by_card 0 41
+# A later Approve after a Not yet counts again, and an earlier Not yet never withdraws it.
+newcase
+chat_pr 41
+card rid-a thr-1 2026-10-23T18:00:00Z "$(ask 41)" "Not yet"
+card rid-41 thr-1 $AT "$(ask 41)" Approve
+by_card 0 41
+# A later card answer withdraws a typed approval too.
+newcase
+chat_pr 41
+t3 m-41 thr-1 web user $AT "approve live#41 $(hs 41)"
+card rid-b thr-1 $LATER "$(ask 41)" "Not yet"
+chat 1 41 "approve live#41 $(hs 41)"
+grep -q 'later card answer about acme/live#41' "$out" || fail "typed approval recorded over a card refusal" "$(cat "$out")"
+# A forged row pointing at a card that does not approve merges nothing.
+newcase
+forged 41 rid-41
+sed -i 's/"at":/"card":true,"at":/' "$STATE/chat-approvals.jsonl"
+card rid-41 thr-1 $AT "$(ask 41)" "Not yet"
+forged_rejected 41 "a row pointing at an unapproved card"
 
 # What approve-from-chat refuses, with nothing written: the owner typed exactly this, and it is still not a plain
 # approval. Every bypass the reviews found is here.

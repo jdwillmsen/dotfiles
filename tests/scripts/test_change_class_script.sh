@@ -1256,9 +1256,9 @@ commit_all "$lab_repo" template
 grep -qx 'tier: R2' "$out" || fail "a plain crew-lab template change was not R2" "$(cat "$out")"
 exc_diff jdwillmsen/jdw-deployments R2 charts/crew-lab/templates/crew-control-db-externalsecret.yaml
 
-# Named dotfiles tooling drops to R2; anything gating an agent, or new, stays R3.
+# Named dotfiles skills drop to R2; anything gating an agent, or new, stays R3.
 d=jdwillmsen/dotfiles
-exc_diff $d R2 home/private_dot_claude/skills/tmux-keys/SKILL.md home/run_once_47-install-go.sh
+exc_diff $d R2 home/private_dot_claude/skills/tmux-keys/SKILL.md
 for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     home/private_dot_claude/skills/discord-browser/SKILL.md \
     home/private_dot_claude/skills/babysit-pr/SKILL.md \
@@ -1274,6 +1274,7 @@ for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     home/dot_config/agents/AGENTS.md home/dot_config/agents/change-risk.toml \
     home/dot_local/bin/executable_change-class home/dot_local/bin/executable_merge-captain \
     home/dot_local/bin/executable_agent-pace home/dot_local/bin/executable_agent-burn \
+    home/run_once_47-install-go.sh home/run_once_42-install-cli-tools.sh \
     home/run_once_49-install-dev-tools.sh.tmpl home/run_once_99-new-script.sh home/run_before_00-write-ci-age-key.sh \
     home/run_onchange_30-install-claude-mcp.sh.tmpl \
     home/run_onchange_51-enable-t3-session-expiry.sh.tmpl \
@@ -1282,15 +1283,15 @@ for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     exc_diff $d R3 "$p"
 done
 exc_diff $d R3 home/private_dot_claude/skills/tmux-keys/SKILL.md home/AGENTS.md
-exc_diff someone/else R3 home/run_once_47-install-go.sh
+exc_diff someone/else R3 home/private_dot_claude/skills/tmux-keys/SKILL.md
 
 # Every listed path must exist, drop to R2, and hold nothing that grants a skill
 # permissions: a list item added under an existing key would slip past the rule.
 root="$(cd "$(dirname "$rules")/../../.." && pwd)"
 mapfile -t listed < <(python3 -c 'import sys,tomllib
 for e in tomllib.load(open(sys.argv[1],"rb"))["exception"]:
-    if e["id"]=="dotfiles-tooling": print(*e["paths"],sep="\n")' "$rules")
-[ "${#listed[@]}" -gt 0 ] || fail "dotfiles-tooling lists nothing" ""
+    if e["id"]=="dotfiles-skills": print(*e["paths"],sep="\n")' "$rules")
+[ "${#listed[@]}" -gt 0 ] || fail "dotfiles-skills lists nothing" ""
 for p in "${listed[@]}"; do
     [ -f "$root/$p" ] || fail "listed path does not exist: $p" ""
     case "$p" in
@@ -1301,6 +1302,7 @@ for p in "${listed[@]}"; do
 done
 
 # A skill edit that grants permissions stays R3.
+# shellcheck disable=SC2016  # the shell-on-load spellings are fixture text
 for line in 'allowed-tools: Bash' 'hooks:' '"hooks":' '{name: x, hooks: {}}' 'Now: !`id`' '```!'; do
     exc_n=$((exc_n + 1))
     dir="$tmp/exc-diff-$exc_n"
@@ -1313,23 +1315,6 @@ for line in 'allowed-tools: Bash' 'hooks:' '"hooks":' '{name: x, hooks: {}}' 'No
     commit_all "$dir" change
     ( cd "$dir" && "$cc" --rules "$rules" --repo "$d" ) >"$out" 2>"$err"
     grep -qx 'tier: R3' "$out" || fail "a skill adding '$line' was lowered" "$(cat "$out")"
-done
-
-# A listed install script that starts reaching further stays R3.
-for line in 'systemctl --user enable x.timer' 'echo x >/etc/apt/sources.list.d/x.list' \
-    'cp s ~/.claude/settings.json' 'cp h "$HOME/.config/agents/change-risk.toml"' \
-    'cat k >>~/.ssh/authorized_keys' 'loginctl enable-linger' 'claude mcp add x'; do
-    exc_n=$((exc_n + 1))
-    dir="$tmp/exc-diff-$exc_n"
-    new_repo "$dir"
-    printf '# base\n' >"$dir/README.md"
-    commit_all "$dir" base
-    git -C "$dir" update-ref refs/remotes/origin/main HEAD
-    mkdir -p "$dir/home"
-    printf '%s\n' "$line" >"$dir/home/run_once_47-install-go.sh"
-    commit_all "$dir" change
-    ( cd "$dir" && "$cc" --rules "$rules" --repo "$d" ) >"$out" 2>"$err"
-    grep -qx 'tier: R3' "$out" || fail "an install script adding '$line' was lowered" "$(cat "$out")"
 done
 
 # The policy file guards its own exceptions.

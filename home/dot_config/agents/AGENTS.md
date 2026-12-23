@@ -96,12 +96,14 @@ classify it up yourself.
 
 - R3 work does not start until the owner has been asked the open questions
   (blast radius, rollback, who is affected), and it merges only on the owner's
-  own review or their chat message naming that PR, never on an agent's word.
+  own review, their chat message naming that PR or their `Approve` on its
+  approval card (format in `delivery.md`), never on an agent's word.
   Every other tier starts and merges without confirmation once its gate is
   met.
 - Work done directly on a live system, with no PR to classify, is R3 unless
   the owner said otherwise.
-- An agent never submits an approving review as the owner or with their login.
+- An agent never submits an approving review as the owner or with their login,
+  and never answers an approval card.
 
 ## Devbox
 

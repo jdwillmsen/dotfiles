@@ -409,14 +409,19 @@ def card_problem(card, repo, n, head):
 def card_withdraws(card, repo, n):
     """Whether this answered card takes back an approval of the pull request: it is an approval card for it answered
     anything else, or any other answer on a card, tapped or typed, names it."""
-    for q in card_questions(card):
-        answer = card_answer(card, q)
-        if card_sha(q.get("question"), repo, n) is not None and answer != CARD_ANSWER:
-            return True
+    qs = card["questions"]
+    if (not isinstance(qs, list) or len(qs) != 1 or not isinstance(qs[0], dict)
+            or not isinstance(qs[0].get("question"), str)):
+        return True
+    q = qs[0]
+    approval_card = card_sha(q.get("question"), repo, n) is not None
+    for answer in card["answers"].values():
         for a in answer if isinstance(answer, list) else [answer]:
+            if approval_card and a != CARD_ANSWER:
+                return True
             if isinstance(a, str) and a != CARD_ANSWER and names_pr(a, repo, n):
                 return True
-    return False
+    return approval_card and card_answer(card, q) != CARD_ANSWER
 
 
 def md_safe(text, limit):

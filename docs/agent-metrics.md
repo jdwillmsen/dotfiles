@@ -51,7 +51,7 @@ transcript reaches the store.
 Reading the numbers:
 
 - **`population`** is `interactive` for sessions started from the terminal
-  or T3 Code (entrypoints `cli` and `sdk-ts`) and `scripted` for everything
+  or T3 Code (entrypoints `cli`, `sdk-ts` and `t3-code`) and `scripted` for everything
   a pipeline launched. Most sessions are
   scripted, so averages across both mean little; always split them.
 - **`cost_usd`** is an estimate at the list prices in
@@ -77,7 +77,8 @@ The dollar figures cannot say how close the plan is to its limit. The status
 line can: Claude Code hands `claude-status` the five-hour and seven-day used
 percentages on every refresh, and it appends them to
 `~/.local/state/agent-metrics/quota.jsonl` at most once every five minutes.
-Readings exist only while an interactive session is open. `agent-pace` reads
+T3 Code sessions draw no status line, so `providers snapshot` (below) also
+appends the Claude windows T3 last checked, dated at that check. `agent-pace` reads
 this log and the store's hourly `quota/` rollup to learn when in the week the
 quota is used, and bends its pace line to match.
 
@@ -90,7 +91,7 @@ never reaches a local transcript, such as cloud routines) are logged by
 T3 Code keeps each provider's plan and quota windows fresh in
 `~/.t3/caches/*.json`. `agent-metrics providers snapshot` appends one reading
 per provider to `~/.local/state/agent-metrics/providers.jsonl`, and
-`agent-metrics-providers.timer` runs it every 30 minutes. It calls no provider
+`agent-metrics-providers.timer` runs it every 15 minutes. It calls no provider
 itself, so a reading is only as fresh as T3's own check, and none are logged
 while T3 Code is not running. `collect` folds finished hours into
 `providers/YYYY-MM.jsonl` in the store, keeping the highest percent per window
@@ -170,8 +171,8 @@ per calendar month from `ledger/YYYY-MM.jsonl` and never carries over.
 
 The hold uses the newest reading that carries a weekly percentage. When that
 reading has no usable reset time, it holds until the reading is 7 days old.
-An unknown quota does not block, because readings stop when no interactive
-session is open; the dollar caps still apply and the output says the quota is
+An unknown quota does not block, because readings stop when neither a terminal
+session nor T3 Code is running; the dollar caps still apply and the output says the quota is
 unknown. A ledger, config file or stored cost that cannot be read as a
 finite, non-negative amount exits 2: it is never treated as an allowance.
 
@@ -212,7 +213,7 @@ with a message naming it.
 ## Scheduling
 
 `agent-metrics-providers.service` and `.timer` take the provider snapshot
-every 30 minutes. They have no backfill to read first, so the enable script
+every 15 minutes. They have no backfill to read first, so the enable script
 starts them at once. `agent-metrics-collect.service` and `.timer` live in
 `home/dot_config/systemd/user/`, and
 `run_onchange_53-enable-agent-metrics.sh.tmpl` enables the timer on a home

@@ -208,6 +208,9 @@ PY
 printf '%s\n' '{"type":"user","sessionId":"t3","cwd":"/x","entrypoint":"sdk-ts","timestamp":"2026-10-08T09:00:00.000Z","message":{"role":"user","content":"hi"}}' >"$tmp/t3.jsonl"
 run 0 row "$tmp/t3.jsonl"
 grep -q '"population": "interactive"' "$out" || fail "an sdk-ts session should count as interactive" "$(cat "$out")"
+sed -i 's/"sdk-ts"/"t3-code"/' "$tmp/t3.jsonl"
+run 0 row "$tmp/t3.jsonl"
+grep -q '"population": "interactive"' "$out" || fail "a T3 Code session should count as interactive" "$(cat "$out")"
 
 # A credential prefix inside an ordinary word is not a credential.
 python3 - "$fx" "$tmp/word.jsonl" <<'PY'
@@ -572,6 +575,20 @@ if grep -q "$(date -u -d "2026-08-30T08:10:00Z" +%s)" "$plog"; then fail "a prov
 run 0 collect --since 1
 want provider_hours_added 0 "re-run"
 rm -f "$plog"
+
+# The same snapshot feeds the quota log, which nothing else writes when no
+# terminal session is drawing a status line.
+cat >"$caches/claudeAgent.json" <<'JSON'
+{"instanceId":"claudeAgent","models":[{}],"usageLimits":{"checkedAt":"2026-10-09T11:59:00.000Z","windows":[
+ {"id":"five_hour","usedPercent":19,"resetsAt":"2026-10-09T15:00:00.000Z"},
+ {"id":"seven_day","usedPercent":15,"resetsAt":"2026-10-12T23:00:00.000Z"},{"id":"seven_day_fable","usedPercent":1}]}}
+JSON
+qstate="$tmp/qstate"
+AGENT_METRICS_STATE="$qstate" run 0 providers snapshot
+AGENT_METRICS_STATE="$qstate" run 0 providers snapshot
+[ "$(cat "$qstate/quota.jsonl")" = "$(printf '{"at":%s,"five_hour_pct":19,"five_hour_resets_at":%s,"seven_day_pct":15,"seven_day_resets_at":%s}' \
+    "$(date -u -d 2026-10-09T11:59:00Z +%s)" "$(date -u -d 2026-10-09T15:00:00Z +%s)" "$(date -u -d 2026-10-12T23:00:00Z +%s)")" ] ||
+    fail "the snapshot should log each quota check once, in the status line's shape" "$(cat "$qstate/quota.jsonl" 2>&1)"
 unset AGENT_METRICS_T3_CACHES
 
 # ── Budget ──
@@ -844,11 +861,11 @@ grep -qx 'ExecStart=%h/.local/bin/agent-metrics providers snapshot' "$psvc" || f
 grep -qx 'NoNewPrivileges=yes' "$psvc" && grep -qx 'PrivateTmp=yes' "$psvc" || fail "providers service hardening missing"
 grep -q '^TimeoutStartSec=' "$psvc" || fail "providers service needs a hard timeout"
 grep -q '^Environment=PATH=' "$psvc" || fail "providers service needs a PATH"
-grep -qxF "OnCalendar=*-*-* *:00,30:00" "$ptimer" || fail "providers timer calendar"
+grep -qxF "OnCalendar=*-*-* *:00,15,30,45:00" "$ptimer" || fail "providers timer calendar"
 grep -qx "Unit=agent-metrics-providers.service" "$ptimer" || fail "providers timer target"
 grep -qx "WantedBy=timers.target" "$ptimer" || fail "providers timer install target"
 if command -v systemd-analyze >/dev/null 2>&1; then
-    systemd-analyze calendar "*-*-* *:00,30:00" >/dev/null || fail "providers calendar rejected by systemd"
+    systemd-analyze calendar "*-*-* *:00,15,30,45:00" >/dev/null || fail "providers calendar rejected by systemd"
 fi
 
 # ── Trigger: stubbed systemctl/loginctl ──

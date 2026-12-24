@@ -70,6 +70,8 @@ stage = 0
 # free opencode models refuse the tool-less invocation a diff review needs, so
 # opencode is left out. codex runs in a sandbox with its tools removed.
 providers = ["claudeAgent", "codex"]
+# codex reviews only R0 and R1 changes of public repositories; true also sends it private diffs.
+codex_private_repos = false
 
 [checks]
 # Names of checks whose failure is tolerated. Every other failing check blocks

@@ -395,12 +395,14 @@ for f in ("apps", "shell_tool", "unified_exec", "plugins", "goals", "browser_use
 want += ["-o", "/srv/out/answer", "-"]
 assert call["argv"] == want, call["argv"]
 # Python itself adds LC_CTYPE in an empty environment; nothing may come from the captain.
-assert set(call["env"]) <= {"LC_CTYPE"}, call["env"]
+assert set(call["env"]) <= {"LC_CTYPE"}, call["env"]  # names only
 assert "BEGIN-DATA-" in call["stdin"]
 assert call["auth"]["tokens"] == {"id_token": "idt", "access_token": "act", "account_id": "acc", "refresh_token": ""}
 assert call["auth"]["OPENAI_API_KEY"] is None and call["auth_mode"] == "0o600", call["auth"]
 (m,) = call["catalog"]["models"]
 assert (m["slug"], m["shell_type"], m["apply_patch_tool_type"], m["tool_mode"]) == ("gpt-6-luna", "disabled", None, "direct")
+assert m["multi_agent_version"] == "disabled", m["multi_agent_version"]
+assert os.path.dirname(box) == tmp + "/scratch", "the login copy must be made under TMPDIR"
 assert m["experimental_supported_tools"] == [] and m["input_modalities"] == ["text"] and not m["supports_search_tool"]
 assert not os.path.exists(box), "the login copy outlived the review"
 PY
@@ -409,16 +411,16 @@ want 0 run
 expect 182 blocked "review changes"
 grep -q CODEXFINDING "$S/posted_182.txt" || fail "codex finding missing from the comment"
 pr=183
-for mode in exit empty missing malformed tool badevents symlink; do
+for mode in exit empty missing malformed tool badevents symlink twice silent mismatch; do
     codex_case "$pr" "$mode"
     want 0 run
     expect "$pr" waiting review-unavailable
     [ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "codex $mode was treated as approval"
     pr=$((pr + 1))
 done
-codex_case 190 sleep review_timeout_s=1
+codex_case 200 sleep review_timeout_s=1
 want 0 run
-expect 190 waiting review-unavailable
+expect 200 waiting review-unavailable
 grep -q -- '--note review timeout' "$S/eval.log" || fail "a codex timeout must be recorded as one" "$(cat "$S/eval.log")"
 # An unverified release, or a login without an access token, is never run.
 codex_case 191 approve
@@ -433,6 +435,37 @@ want 0 run
 expect 192 waiting review-unavailable
 [ ! -e "$S/codex.calls" ] || fail "codex ran without a login"
 mv "$tmp/auth.keep" "$tmp/home/.codex/auth.json"
+# A codex that cannot start is not an attempt at this head: it must not reach review-backoff.
+codex_case 201 approve
+echo "codex-cli 0.181.0" >"$S/codex.version"
+for _ in 1 2 3; do
+    rm -f "$S/pace.n"
+    want 0 run
+    expect 201 waiting review-unavailable
+done
+[ ! -s "$STATE/attempts.jsonl" ] || fail "an unsupported codex used up a review attempt" "$(cat "$STATE/attempts.jsonl")"
+# agent-pace is not trusted with the limits: the captain refuses codex above R1 and on a repository not shown public.
+codex_refused() {  # N tier visibility
+    codex_case "$1" approve
+    fx class "$1" "$2"
+    echo "$3" >"$S/visibility"
+    want 0 run
+    expect "$1" waiting
+    [ ! -e "$S/codex.calls" ] || fail "codex reviewed a $3 $2 change"
+    grep -q -- '--exclude [^ ]*codex-luna' "$S/pace.log" || fail "agent-pace was not told to leave codex out ($2 $3)" "$(cat "$S/pace.log")"
+}
+codex_refused 202 R2 PUBLIC
+codex_refused 203 R1 PRIVATE
+codex_refused 204 R1 INTERNAL
+codex_refused 205 R1 missing
+codex_refused 206 R1 fail
+# The owner can widen it to private repositories.
+codex_case 207 approve
+echo PRIVATE >"$S/visibility"
+sed -i 's/^\[reviewers\]$/&\ncodex_private_repos = true/' "$CFG"
+want 0 run
+expect 207 merged "review approve by codex-luna"
+grep -qx 'codex_private_repos = false' "$shipped_cfg" || fail "private diffs must not go to codex by default"
 
 # Provider keys go only to the provider that reads them.
 PROVIDERS='"claudeAgent","opencode"' newcase

@@ -68,7 +68,7 @@ and the user manager (T3 Code and every other agent) keeps running.
 
 | Setting | On | Does |
 |---|---|---|
-| `MemoryMax=4G`, `MemorySwapMax=1G` | every `t3code-*.scope` | An agent that runs away, builds included, hits its own cap and the kernel kills inside it. |
+| `MemoryMax=8G` (`4G` below 18.5 GiB of RAM), `MemorySwapMax=1G` | every `t3code-*.scope` | An agent that runs away, builds included, hits its own cap and the kernel kills inside it. |
 | `MemoryMax=` 512 MiB under T3's `MemoryHigh`, `MemorySwapMax=4G` | `app-t3code.slice` | Bounds all agents together. |
 | `MemoryMax=85%`, `MemorySwapMax=6G` | `user-<uid>.slice` | Backstop for shells and services outside the agents. |
 | `ManagedOOMMemoryPressure=auto` | `user@<uid>.service` | Stops `systemd-oomd` choosing victims from the user manager, its own `init.scope` included. |
@@ -76,17 +76,18 @@ and the user manager (T3 Code and every other agent) keeps running.
 
 In 1e9 bytes, by VM size:
 
-| VM | Agents cap | User cap | Left under the user cap | Left outside it |
-|---|---|---|---|---|
-| 16 GB | 9.8 | 14.2 | 4.5 | 2.5 |
-| 20 GB | 14.1 | 17.9 | 3.8 | 3.2 |
+| VM | One agent | All agents | User cap | Left under the user cap | Left outside it |
+|---|---|---|---|---|---|
+| 16 GB | 4.3 | 9.8 | 14.3 | 4.5 | 2.5 |
+| 20 GB | 8.6 | 14.1 | 17.9 | 3.8 | 3.2 |
 
 The room under the user cap is for T3 Code (2.3 at its peak), the manager and
 shells. The room outside it is for system services, compressed swap and the
-kernel. The script writes the agents cap as a fixed size taken from `MemTotal`,
-so run it again after a VM resize.
+kernel. The script writes the agent caps as fixed sizes taken from `MemTotal`,
+so run it again after a VM resize. Raising what one agent may use does not raise
+what all of them may use together: two agents cannot both reach 8 GiB on 20 GB.
 
-A host whose agents cap would be under one agent's 4 GiB (RAM below 9 GiB) gets
+A host whose shared agents cap would be under 4 GiB (RAM below 9 GiB) gets
 no caps, only `Restart=always` and `ManagedOOMMemoryPressure=auto`, and loses any
 cap file an earlier run wrote. devbox2 is one: with 1967 MB the agents cap would
 be about 470 MiB, under the roughly 900 MB T3 Code already uses there. It has no
@@ -109,9 +110,10 @@ A killed child stops its whole agent: T3 starts scopes with `OOMPolicy=stop`,
 so the agent process, its MCP servers and every running command and background
 task end. Files on disk stay.
 
-A build that needs more than 4 GiB inside an agent is killed too: an
-`nx run-many` build here reached about 6.6 GiB on 2026-12-24. Run such a build
-in its own capped scope, ranked to die before any agent:
+A build that takes its agent over the cap is killed too: an `nx run-many` build
+here reached about 6.6 GiB on 2026-12-24, which fits under 8 GiB but not under
+4 GiB. Run a build that large in its own capped scope, ranked to die before any
+agent, so that a runaway build never takes the agent with it:
 
 ```bash
 systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=2G -p OOMPolicy=stop \
@@ -119,7 +121,7 @@ systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=2G -p OOMPolicy=stop
 ```
 
 The score of 900 is 600 above an agent's, which outweighs any process an agent
-can hold under its 4 GiB cap.
+can hold under its own cap.
 
 Not covered:
 
@@ -162,14 +164,14 @@ systemctl --user show t3code.service -p MainPID   # note it
 
 Apply with `sudo scripts/provision-persistence.sh`. It ends by printing
 `Restart=always`, `ManagedOOMMemoryPressure=auto`, the user slice's two limits
-and the agents' cap.
+and the two agent caps.
 
 Verify (abort and roll back on any miss):
 
 ```bash
-cat $u/memory.max $u/memory.swap.max   # about 14.2e9 on 16 GB, 17.9e9 on 20 GB, then 6442450944
+cat $u/memory.max $u/memory.swap.max   # about 14.3e9 on 16 GB, 17.9e9 on 20 GB, then 6442450944
 cat $t/memory.max $t/memory.swap.max   # about 9.8e9 on 16 GB, 14.1e9 on 20 GB, then 4294967296
-for s in "$t"/app-t3code-agents.slice/*/*.scope; do cat $s/memory.max; done  # 4294967296
+for s in "$t"/app-t3code-agents.slice/*/*.scope; do cat $s/memory.max; done  # 4294967296 on 16 GB, 8589934592 on 20 GB
 systemctl --user show t3code.service -p MainPID   # unchanged
 devbox-health | grep -E 'agent|soft'   # all ok
 oomctl                                 # lists nothing under user@<uid>.service

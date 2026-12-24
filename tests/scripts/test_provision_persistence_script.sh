@@ -88,6 +88,17 @@ if grep -qE '(^| )(start|stop|restart|try-restart|reload-or-restart|disable|mask
     fail "must not restart or stop anything live" "$(cat "$tmp/calls")"
 fi
 
+# One agent gets 8G only where the shared cap leaves the others 4G beside it.
+for want in '20569888 8' '19398656 8' '19398655 4'; do
+    echo "MemTotal: ${want% *} kB" >"$tmp/root/proc/meminfo"
+    run_script
+    check_file 'etc/systemd/user/t3code-.scope.d/50-oom-containment.conf' <<WANT
+[Scope]
+MemoryMax=${want#* }G
+MemorySwapMax=1G
+WANT
+done
+
 # RAM under 9 GiB would put the shared cap below one agent's own, so such a host
 # keeps only the recovery drop-in and loses any caps written before a resize.
 for kb in 2014208 9437183; do

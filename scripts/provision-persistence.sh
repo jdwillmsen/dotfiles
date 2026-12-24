@@ -51,6 +51,10 @@ if [ "$high_kb" -lt $((mem_kb / 2)) ]; then high_kb=$((mem_kb / 2)); fi
 agents_mb=$((high_kb / 1024 - 512))
 capped=yes
 if [ "$agents_mb" -lt 4096 ]; then capped=no; fi
+# One agent may use 8G for a large build, but only where that still leaves the
+# others 4G of the shared cap (RAM of 18.5 GiB and up).
+agent_gb=4
+if [ "$agents_mb" -ge 12288 ]; then agent_gb=8; fi
 
 recovery=$units/system/user@$target_uid.service.d/50-oom-recovery.conf
 user_caps=$units/system/user-$target_uid.slice.d/50-oom-containment.conf
@@ -103,9 +107,9 @@ EOF
     # of many small processes would take its neighbours first. Its own cap keeps
     # the kill inside the agent that ran it. Applies to every t3code-*.scope.
     mkdir -p "${agent_caps%/*}"
-    cat >"$agent_caps" <<'EOF'
+    cat >"$agent_caps" <<EOF
 [Scope]
-MemoryMax=4G
+MemoryMax=${agent_gb}G
 MemorySwapMax=1G
 EOF
 fi
@@ -117,7 +121,9 @@ if [ -e "$ROOT$runtime_dir/systemd/private" ]; then
 fi
 systemctl show "user@$target_uid.service" -p Restart -p ManagedOOMMemoryPressure
 systemctl show "user-$target_uid.slice" -p MemoryMax -p MemorySwapMax
-if [ "$capped" = yes ]; then echo "agents together: MemoryMax=${agents_mb}M"; fi
+if [ "$capped" = yes ]; then
+    echo "agents together: MemoryMax=${agents_mb}M, each agent: MemoryMax=${agent_gb}G"
+fi
 
 step "Done"
 echo "systemd --user, and anything under it (a detached tmux server), now"

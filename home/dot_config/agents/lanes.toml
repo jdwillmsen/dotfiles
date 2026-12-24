@@ -119,13 +119,13 @@ group = "free"
 provider = "opencode"
 model = "opencode/deepseek-v4.1-flash-free"
 family = "deepseek"
-status = "active"
-share = 12
+status = "paused"
+share = 0
 max_risk = "R1"
 concurrency = 3
 prior = 0.80
 classes = ["impl", "review-fix", "review", "test", "docs", "research"]
-notes = "Ran out of context on a large task; keep to bounded work."
+notes = "Free usage limit reached on 2026-12-24."
 
 [[lane]]
 id = "opencode-glm-flash-free"
@@ -133,13 +133,13 @@ group = "free"
 provider = "opencode"
 model = "opencode/glm-5.3-flash-free"
 family = "glm"
-status = "active"
-share = 12
+status = "paused"
+share = 0
 max_risk = "R1"
 concurrency = 3
 prior = 0.78
 classes = ["impl", "impl-large", "review-fix", "test", "docs", "research"]
-notes = "Writes good tests, leaves them un-gofmt'd; stalled once on 2026-10-21."
+notes = "Free usage limit reached on 2026-12-24; left catalog as free tier."
 
 [[lane]]
 id = "opencode-mimo-free"
@@ -147,13 +147,13 @@ group = "free"
 provider = "opencode"
 model = "opencode/mimo-v2.6-flash-free"
 family = "mimo"
-status = "active"
-share = 6
+status = "paused"
+share = 0
 max_risk = "R1"
 concurrency = 2
 prior = 0.70
 classes = ["impl", "impl-large", "review-fix", "test", "docs"]
-notes = "Slow (median 43 min) but completed 3 of 3."
+notes = "Free usage limit reached on 2026-12-24."
 
 [[lane]]
 id = "opencode-nim-glm"
@@ -175,13 +175,13 @@ group = "free"
 provider = "opencode"
 model = "opencode/nemotron-3-ultra-free"
 family = "nemotron"
-status = "explore"
-share = 2
+status = "paused"
+share = 0
 max_risk = "R0"
 concurrency = 2
 prior = 0.55
 classes = ["docs", "test", "review-fix", "summarize"]
-notes = "New candidate: judge on R0 work only."
+notes = "Free usage limit reached on 2026-12-24."
 
 [[lane]]
 id = "opencode-big-pickle"
@@ -189,13 +189,13 @@ group = "free"
 provider = "opencode"
 model = "opencode/big-pickle"
 family = "unknown"
-status = "explore"
-share = 2
+status = "paused"
+share = 0
 max_risk = "R0"
 concurrency = 2
 prior = 0.50
 classes = ["docs", "test", "summarize"]
-notes = "New candidate: judge on R0 work only."
+notes = "Free usage limit reached on 2026-12-24."
 
 [[lane]]
 id = "opencode-flint-free"
@@ -203,13 +203,13 @@ group = "free"
 provider = "opencode"
 model = "opencode/flint-40b-free"
 family = "flint"
-status = "explore"
-share = 2
+status = "paused"
+share = 0
 max_risk = "R0"
 concurrency = 2
 prior = 0.50
 classes = ["docs", "test", "summarize"]
-notes = "New candidate: judge on R0 work only."
+notes = "Free usage limit reached on 2026-12-24."
 
 [[lane]]
 id = "codex-luna"
@@ -218,13 +218,12 @@ provider = "codex"
 model = "gpt-6-luna"
 family = "openai"
 status = "active"
-share = 0
+share = 35
 max_risk = "R1"
 concurrency = 2
 prior = 0.85
 classes = ["review", "research", "impl", "review-fix"]
-unavailable_until = "2026-11-17"
-notes = "ChatGPT Free plan hit its usage limit on 2026-10-21; second-opinion reviewer when back."
+notes = "ChatGPT Free plan active (19% used on 2026-12-24, resets 2026-12-27); fast second-opinion R1 reviewer."
 
 [[lane]]
 id = "grok-4-7"
@@ -232,27 +231,28 @@ group = "free"
 provider = "grok"
 model = "grok-4.7"
 family = "xai"
-status = "active"
-share = 4
+status = "paused"
+share = 0
 max_risk = "R1"
 concurrency = 1
 prior = 0.60
 classes = ["impl", "review-fix", "test", "docs", "review", "research"]
-notes = "Free Build quota exhausts fast; earlier failures were mostly infra, so cooldown handles it. Probe answered 2026-10-30."
+notes = "Legacy grok ACP retired; Grok Build (cursor) not signed in on 2026-12-24."
 
 [[lane]]
 id = "antigravity-gemini-flash"
 group = "free"
 provider = "antigravity"
-model = "gemini-3.8-flash-high"
+model = "gemini-helium"
 family = "google"
 status = "active"
-share = 10
+share = 12
 max_risk = "R1"
 concurrency = 2
 prior = 0.70
 classes = ["impl", "review-fix", "test", "docs", "summarize"]
-notes = "Quota back 2026-10-30 (probe answered); 6 of 6 earlier tasks succeeded. Keep to bounded work."
+unavailable_until = "2026-12-31"
+notes = "Weekly Gemini quota ran out 2026-12-24 21:38 UTC. Keep share modest: heavy threads use it up quickly."
 
 [[lane]]
 id = "grok-4-6"
@@ -260,13 +260,13 @@ group = "free"
 provider = "grok"
 model = "grok-4.6"
 family = "xai"
-status = "explore"
-share = 1
+status = "paused"
+share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.55
 classes = ["docs", "test", "review-fix", "summarize"]
-notes = "Probably shares the grok-4.7 account quota; judge on R0 work only."
+notes = "Legacy grok ACP retired; Grok Build (cursor) not signed in on 2026-12-24."
 
 [[lane]]
 id = "grok-build"
@@ -274,27 +274,28 @@ group = "free"
 provider = "grok"
 model = "grok-build"
 family = "xai"
-status = "explore"
-share = 1
+status = "paused"
+share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.55
 classes = ["impl", "test", "docs"]
-notes = "Probably shares the grok-4.7 account quota; judge on R0 work only."
+notes = "Legacy grok ACP retired; Grok Build (cursor) not signed in on 2026-12-24."
 
 [[lane]]
 id = "antigravity-gemini-flash-medium"
 group = "free"
 provider = "antigravity"
-model = "gemini-3.8-flash-medium"
+model = "gemini-4-hydrogen"
 family = "google"
 status = "explore"
-share = 1
+share = 3
 max_risk = "R0"
 concurrency = 1
 prior = 0.60
 classes = ["docs", "test", "summarize"]
-notes = "Probably shares the high variant quota; judge on R0 work only."
+unavailable_until = "2026-12-31"
+notes = "Alternate model on the same weekly Gemini quota as the high lane."
 
 [[lane]]
 id = "opencode-nim-nemotron-ultra"
@@ -303,7 +304,7 @@ provider = "opencode"
 model = "nvidia/nvidia/nemotron-3-ultra-550b-a55b"
 family = "nemotron"
 status = "explore"
-share = 1
+share = 2
 max_risk = "R0"
 concurrency = 1
 prior = 0.60
@@ -317,7 +318,7 @@ provider = "opencode"
 model = "nvidia/poolside/laguna-xs-2.1"
 family = "poolside"
 status = "explore"
-share = 1
+share = 2
 max_risk = "R0"
 concurrency = 1
 prior = 0.55
@@ -331,7 +332,7 @@ provider = "opencode"
 model = "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b"
 family = "nemotron"
 status = "explore"
-share = 1
+share = 2
 max_risk = "R0"
 concurrency = 1
 prior = 0.50

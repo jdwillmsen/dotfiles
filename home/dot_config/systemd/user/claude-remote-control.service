@@ -1,0 +1,18 @@
+[Unit]
+Description=Claude Remote Control for ~/projects
+
+[Service]
+WorkingDirectory=%h/projects
+# A user unit inherits no interactive PATH; this matches the T3 Code service's.
+Environment=PATH=%h/.local/npm-bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+# The settings file is what keeps permission prompts on: without one, sessions
+# started from a claude.ai project run in auto mode whatever --permission-mode
+# says. It is read once, so restart the unit after changing it.
+ExecStart=%h/.local/bin/claude remote-control --name %H --spawn same-dir --permission-mode default --settings %h/.config/claude-remote-control/settings.json
+# The server exits by itself after a long network outage.
+Restart=always
+RestartSec=30
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

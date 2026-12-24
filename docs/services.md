@@ -33,6 +33,7 @@ rest), with where each login lives, are in [`homelab-urls.md`](homelab-urls.md).
 | `merge-captain.timer` → `.service`, `agent-eval-collect.timer` → `.service` | user | `home/dot_config/systemd/user/`, enabled by `run_onchange_58-enable-agent-delivery.sh.tmpl` — **repo-owned**; see [`merge-captain.md`](merge-captain.md) | yes, installed by a home apply; `not-found` until one runs | — | `systemctl --user list-timers 'merge-captain*' 'agent-eval-collect*'` |
 | `devbox-reboot-guard.timer` → `.service` | system | `scripts/provision-auto-maintenance.sh` (root step) — **repo-owned**; see [`provisioning.md`](provisioning.md#automatic-updates-and-reboots) | yes, once the script has run | — | `systemctl list-timers devbox-reboot-guard.timer` |
 | `devbox-health-boot.timer` → `.service` | user | `home/dot_config/systemd/user/`, enabled by `run_onchange_58-enable-devbox-health-boot.sh.tmpl` — **repo-owned** | yes, installed by a home apply; fires only at the next boot | — | `systemctl --user status devbox-health-boot.service` |
+| `claude-remote-control.service` | user | `home/dot_config/systemd/user/` — **repo-owned unit, enabled by hand per machine** | yes on `devbox`; elsewhere only after the steps under tier 2 | nothing — outbound HTTPS to Anthropic | `systemctl --user status claude-remote-control` |
 | `atop.service`, `atopacct.service`, `atop-rotate.timer` | system | `scripts/provision-monitoring.sh` (root step) | yes | — | `atop -r /var/log/atop/atop_$(date +%Y%m%d)` |
 | `user@1000.service` + linger | system/user | `scripts/provision-persistence.sh` (root step) | `Linger=yes` | — | `loginctl show-user dev-admin -p Linger` |
 
@@ -85,6 +86,18 @@ unattended in CI and first-boot bootstrap where a sudo prompt would hang it
 (see [`provisioning.md`](provisioning.md#tailnet-access)). `chezmoi status`
 will never tell you these are missing, so a rebuild that stops at `apply` is a
 box with no tailnet.
+
+`claude-remote-control.service` is also here. It lets the signed-in Claude
+account start sessions in `~/projects` from claude.ai, Claude Duet or a phone,
+with this user's full access, so no script enables it: each machine is a
+separate decision. Its settings file starts sessions with prompts on and locks
+out auto and bypass modes, but accept-edits can still be chosen remotely, and
+a repo's own allow rules still skip prompts for sessions started inside it. Sign in with `claude`, accept trust for `~/projects`, run
+`claude remote-control` there once to answer its first-run question, then
+`systemctl --user enable --now claude-remote-control`. An apply that changes
+the unit or its settings file needs a `daemon-reload` and a restart by hand,
+because a restart ends the sessions it is running. To withdraw access:
+`systemctl --user disable --now claude-remote-control`.
 
 **3. Nothing in the repo recreates it.** Two services and one pile of state:
 

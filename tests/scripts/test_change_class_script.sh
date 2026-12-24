@@ -1286,7 +1286,9 @@ for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     home/run_onchange_30-install-claude-mcp.sh.tmpl \
     home/run_onchange_51-enable-t3-session-expiry.sh.tmpl \
     home/run_onchange_58-enable-agent-delivery.sh.tmpl \
-    home/run_onchange_59-enable-agent-burn.sh.tmpl; do
+    home/run_onchange_59-enable-agent-burn.sh.tmpl \
+    home/dot_local/bin/executable_session-archive \
+    home/dot_config/systemd/user/session-archive-backup.timer; do
     exc_diff $d R3 "$p"
 done
 exc_diff $d R3 home/private_dot_claude/skills/tmux-keys/SKILL.md home/AGENTS.md

@@ -65,7 +65,7 @@ retiredAgentSkills:
 agentClis:
   - name: no-mistakes
     kind: script
-    version: "v1.99.1"
+    version: "v1.111.0"
     # The vendor installer only fetches the latest stable release, and the
     # commit.trailers key script 55 writes first shipped in a pre-release, so
     # the tool's own updater takes the box the rest of the way.
@@ -74,7 +74,7 @@ agentClis:
     windowsUrl: "https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.ps1"
   - name: gnhf
     kind: npm
-    version: "0.1.53"
+    version: "0.1.55"
     package: gnhf
   # The four agent CLIs T3 Code can drive besides Claude Code, which arrives
   # with its own installer. T3 resolves each by bare binary name on PATH, so
@@ -82,20 +82,20 @@ agentClis:
   # rather than the `agent` alias the same installer also places.
   - name: codex
     kind: npm
-    version: "0.170.0"
+    version: "0.180.0"
     package: "@openai/codex"
   # OpenCode 2.x ships as @opencode/cli, which owns the same `opencode` binary
   # name as the 1.x opencode-ai package, so npm refuses to install over it;
   # `replaces` is removed first. T3 Code needs 2.0.18 or newer for full support.
   - name: opencode
     kind: npm
-    version: "2.3.2"
+    version: "2.6.7"
     package: "@opencode/cli"
     allowScripts: true
     replaces: opencode-ai
   - name: grok
     kind: npm
-    version: "1.0.89"
+    version: "1.0.116"
     package: "@xai-official/grok"
     allowScripts: true
   # Cursor's installer declares `#!/usr/bin/env bash` and uses a `[[ ]]`
@@ -103,7 +103,7 @@ agentClis:
   # cannot run — so this row asks to be piped to bash rather than sh.
   - name: cursor-agent
     kind: script
-    version: "2026.10.22-27dcf5f"
+    version: "2026.12.23-045d656"
     shell: bash
     posixUrl: "https://cursor.com/install"
     windowsUrl: "https://cursor.com/install?win32=true"

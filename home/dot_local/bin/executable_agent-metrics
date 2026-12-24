@@ -819,10 +819,36 @@ def snapshot_providers():
     return readings
 
 
+def merge_provider_hour(old, new):
+    """One provider-hour as two boxes saw it. A box that is not signed in to a
+    provider still logs a row, so take the fuller one. Per window the highest
+    percent wins, except that one already reset before the hour began loses to
+    any other: a stale cache repeats its last percent long after the reset."""
+    def usable(row):
+        ws = row.get("windows")
+        return [w for w in ws if isinstance(w, dict) and is_amount(w.get("used_pct"))] if isinstance(ws, list) else []
+
+    def rank(w):
+        # The minute absorbs the sub-second jitter in reported reset times.
+        reset = parse_ts(w.get("resets_at"))
+        return (reset is None or reset > hour + 60, w["used_pct"], reset or 0)
+
+    hour = parse_ts(new["hour"])
+    base = max(old, new, key=lambda r: (r.get("signed_in") is True, len(usable(r))))
+    windows = {}
+    for w in usable(old) + usable(new):
+        have = windows.get(w.get("id"))
+        if have is None or rank(w) > rank(have):
+            windows[w.get("id")] = w
+    readings = max(r["readings"] if is_amount(r.get("readings")) else 0 for r in (old, new))
+    return {**base, "readings": readings, "windows": sorted(windows.values(), key=lambda w: str(w.get("id", "")))}
+
+
 def rollup_providers(write=True):
     """Fold finished hours of the provider log into the store, keeping the
     highest reading per window in each hour, and return how many provider-hours
-    were added. The hour in progress waits, so a stored hour never changes."""
+    were added or changed. The hour in progress waits, so a stored hour changes
+    only when another box saw more of it."""
     readings = local_providers()
     current_hour = int(now().timestamp()) // 3600
     hours = {}
@@ -848,10 +874,15 @@ def rollup_providers(write=True):
         by_file.setdefault(month_file("providers", agg["hour"]), []).append(agg)
     for path, new in by_file.items():
         have = {(r.get("hour"), r.get("provider")): r for r in read_jsonl(path)}
-        fresh = [a for a in new if (a["hour"], a["provider"]) not in have]
+        fresh = {}
+        for a in new:
+            k = (a["hour"], a["provider"])
+            row = merge_provider_hour(have[k], a) if k in have else a
+            if row != have.get(k):
+                fresh[k] = row
         added += len(fresh)
         if fresh and write:
-            have.update(((a["hour"], a["provider"]), a) for a in fresh)
+            have.update(fresh)
             write_lines(path, [have[k] for k in sorted(have)])
     cutoff = now().timestamp() - QUOTA_LOCAL_KEEP_S
     if write and any(r["at"] < cutoff for r in readings):

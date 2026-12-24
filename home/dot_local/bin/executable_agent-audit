@@ -432,16 +432,19 @@ def scan(windows, inv):
 
     root = CLAUDE_DIR / "projects"
     files = glob.glob(str(root / "*/*.jsonl")) + glob.glob(str(root / "*/*/subagents/**/*.jsonl"), recursive=True)
-    stats = {"files_total": len(files), "files_scanned": 0, "lines": 0, "bad_lines": 0, "unpriced_models": Counter()}
+    stats = {"files_total": len(files), "files_scanned": 0, "lines": 0, "bad_lines": 0, "unpriced_models": Counter(),
+             "oldest_mtime": None}
     owner = {}          # message id -> file that first claimed it
     msgs = {}           # message id -> (bucket, model, is_sub, usage maxima)
     hook_map = inv["hook_map"]
 
     for path in files:
         try:
-            if os.path.getmtime(path) < bounds[0]:
-                continue
+            mtime = os.path.getmtime(path)
         except OSError:
+            continue
+        stats["oldest_mtime"] = min(mtime, stats["oldest_mtime"] or mtime)
+        if mtime < bounds[0]:
             continue
         stats["files_scanned"] += 1
         is_sub = "/subagents/" in path
@@ -1074,8 +1077,8 @@ def render(m):
     L.append(f"- Transcript files: {s['files_scanned']} scanned of {s['files_total']}; {s['lines']:,} lines, "
              f"{s['bad_lines']} unparseable.")
     L.append(f"- Transcript retention: cleanupPeriodDays = {s['retention_days']}; "
-             + ("the previous window predates it, so its numbers are partial unless taken from history."
-                if s["previous_partial"] else "both windows are inside it."))
+             + ("the previous window starts before the oldest transcript kept, so its numbers are partial unless taken from history."
+                if s["previous_partial"] else "both windows are covered."))
     if s["unpriced_models"]:
         L.append("- Unpriced models (excluded from cost): " + ", ".join(f"`{k}` ({v} calls)" for k, v in s["unpriced_models"].items()))
     L.append(f"- Pricing table dated {s['pricing_date']}; cost is an API-rate estimate, not a bill.")
@@ -1369,7 +1372,12 @@ def main(argv):
     cur = summarize(buckets["current"], inv)
     prev = summarize(buckets["previous"], inv)
     retention = int(inv["settings"].get("cleanupPeriodDays") or 30)
-    prev_partial = to_epoch(ps) < dt.datetime.now().timestamp() - retention * 86400
+    # Raising the retention setting does not bring back what a shorter one deleted,
+    # so the oldest transcript on disk also bounds what the window can cover.
+    # With no transcripts at all, nothing is covered.
+    now = dt.datetime.now().timestamp()
+    kept_since = max(now - retention * 86400, stats["oldest_mtime"] or now)
+    prev_partial = to_epoch(ps) < kept_since
 
     hist = history(window)
     prev_source = "transcripts"

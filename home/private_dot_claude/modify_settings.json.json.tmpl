@@ -42,7 +42,6 @@ fi
 DEFAULTS='{
   "model": "opus",'"$STATUS_LINE_KEYS"'
   "theme": "dark",
-  "cleanupPeriodDays": 90,
   "attribution": { "pr": "" },
   "skipDangerousModePermissionPrompt": true,
   "skipAutoPermissionPrompt": true,
@@ -87,6 +86,10 @@ DEFAULTS='{
 # shared-browser guard is its own enforced Bash entry for the same reason: agents
 # that skipped agent-browser leases kept driving each other's tabs.
 #
+# cleanupPeriodDays is enforced because every machine already has an older, short
+# value on disk that would win over a default, and an expired transcript cannot be
+# recovered. Claude Code has no "never": 0 is rejected, so this is 100 years.
+#
 # CLAUDE_CODE_PLUGIN_DIRS loads the skill-trim mod in every session, including
 # ones started by apps that take no --plugin-dir flag. It is enforced because
 # the path is owned here: a stale on-disk value would silently drop the mod.
@@ -98,6 +101,7 @@ if command -v cygpath >/dev/null 2>&1; then
     SKILL_TRIM_DIR="$(cygpath -w "$SKILL_TRIM_DIR")"
 fi
 ENFORCED='{
+  "cleanupPeriodDays": 36500,
   "deniedMcpServers": [
     { "serverName": "claude.ai Atlassian Rovo" },
     { "serverName": "claude.ai Claude Docs" }

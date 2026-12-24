@@ -286,7 +286,7 @@ quota 1 10 3 0 3.5
 run 0 status --json
 check "j['quota_skipped'] == 0" "a clean quota file reported skipped lines"
 
-# ── Lagging readings ──
+# ── Lagging readings and bad reset times ──
 # readings "AGE_MIN SEVEN_PCT RESETS_H [FIVE_PCT [FIVE_RESETS_H]]"...: the quota log's two row shapes.
 readings() {
     python3 - "$AGENT_PACE_QUOTA" "$now_epoch" "$@" <<'PY'
@@ -317,6 +317,17 @@ check "j['used_pct'] == 17" "an old reading or another window's reading set used
 readings "20 3 167 10" "1 92 -1"
 run 0 status --json
 check "j['used_pct'] == 3 and j['state'] != 'rolled'" "a reading of the closed window replaced the open one"
+
+# A reset more than one window and an hour past its reading is corrupt.
+readings "5 40 84 10" "1 17 170"
+run 0 status --json
+check "j['quota_skipped'] == 1 and j['used_pct'] == 40" "a weekly reset over a week ahead was used"
+readings "5 40 84 10" "1 40 84 99 7"
+run 0 status --json
+check "j['quota_skipped'] == 1 and j['five_hour_paused'] is False" "a five-hour reset over five hours ahead was used"
+readings "0 40 169 10 6"
+run 0 status --json
+check "j['quota_skipped'] == 0 and j['used_pct'] == 40" "a reset at the limit was discarded"
 
 quota 1 10 3 47 3.5
 

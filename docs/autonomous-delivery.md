@@ -76,7 +76,9 @@ capped at 20% of dispatches. Targets, gain and caps are in `lanes.toml` under
 
 A session with no five-hour block repeats a lagging weekly value, so
 `used_pct` is the highest reading of the current window from the 24 hours up to
-the newest one, not the newest itself.
+the newest one, not the newest itself. A line whose reset time lies more than
+one window plus an hour after the reading is corrupt: it is dropped and counted
+in `quota_skipped`.
 
 ### The pace curve
 

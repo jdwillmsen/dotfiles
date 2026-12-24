@@ -29,8 +29,9 @@ the options considered and the data behind them are in
 
 Highest tier wins and a rule can only raise it. R3 covers production config and
 promotion, infrastructure that gets applied, auth and secrets, data and
-migrations, network policy, the agent rules themselves, repository governance
-and game servers. Size alone lifts a change to at most R2.
+migrations, network policy, the agent rules themselves, repository governance,
+the Trivy ignore policy and config, and game servers. Size alone lifts a change
+to at most R2.
 
 The one way down is an `[[exception]]` in the policy, and only an owner ruling
 adds one. It names the path rules it may lower, the repos it covers and the

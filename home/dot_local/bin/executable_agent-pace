@@ -321,17 +321,18 @@ def r1(x):
 
 # ── Pace curve ───────────────────────────────────────────────────────────────
 
-def store_history(local_rows):
+def store_history(local_rows, since):
     """Readings from the metrics store's hourly rollup, for hours the local log
     no longer (or never) covered. A rollup row carries the hour's highest
     percent, so it is placed at the end of its hour."""
     local_hours = {int(to_epoch(r["at"]) // 3600) for r in local_rows}
     try:
-        files = sorted(QUOTA_STORE.glob("*.jsonl"))
+        first_month = iso(max(since, EPOCH_MIN))[:7]
+        files = sorted(f for f in QUOTA_STORE.glob("*.jsonl") if f.stem >= first_month)
     except OSError:
         return []
     out = []
-    for path in files[-3:]:
+    for path in files:
         for r in read_jsonl(path):
             hour = to_epoch(r.get("hour"))
             if hour is None or not math.isfinite(hour) or int(hour // 3600) in local_hours:
@@ -410,7 +411,7 @@ def learn_curve(p, now, rows):
     if p["curve"] == "flat":
         return flat_curve("pacing.curve is flat", 0.0, floor)
     since = now - float(p["curve_history_days"]) * 86400
-    rows = rows + store_history(rows)
+    rows = rows + store_history(rows, since)
     points = []
     for r in rows:
         at, pct, resets = to_epoch(r.get("at")), number(r.get("seven_day_pct")), to_epoch(r.get("seven_day_resets_at"))

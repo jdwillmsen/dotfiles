@@ -286,7 +286,7 @@ quota 1 10 3 0 3.5
 run 0 status --json
 check "j['quota_skipped'] == 0" "a clean quota file reported skipped lines"
 
-# ── Lagging readings and bad reset times ──
+# ── Lagging readings, bad reset times and long history ──
 # readings "AGE_MIN SEVEN_PCT RESETS_H [FIVE_PCT [FIVE_RESETS_H]]"...: the quota log's two row shapes.
 readings() {
     python3 - "$AGENT_PACE_QUOTA" "$now_epoch" "$@" <<'PY'
@@ -329,6 +329,31 @@ readings "0 40 169 10 6"
 run 0 status --json
 check "j['quota_skipped'] == 0 and j['used_pct'] == 40" "a reset at the limit was discarded"
 
+# curve_history_days decides how many monthly store files are read.
+long_store="$tmp/long-store"
+mkdir -p "$long_store"
+for m in 05 06 07 08 09 10; do
+    printf '{"hour": "2026-%s-20T05:00:00Z", "seven_day_pct": 9, "seven_day_resets_at": %s}\n' "$m" \
+        "$(date -u -d "2026-$m-22T00:00:00Z" +%s)" >"$long_store/2026-$m.jsonl"
+done
+sed 's/^curve_history_days = .*/curve_history_days = 140/' "$policy" >"$tmp/long.toml"
+grep -q '^curve_history_days = 140$' "$tmp/long.toml" || fail "lanes.toml has no curve_history_days"
+: >"$AGENT_PACE_QUOTA"
+AGENT_PACE_LANES="$tmp/long.toml" AGENT_PACE_QUOTA_STORE="$long_store" run 0 status --json
+# June to October lie inside 140 days of the frozen clock: 126 h of history each.
+check "j['curve']['history_h'] == 630" "monthly store files inside curve_history_days were not read"
+python3 -I - "$pace" "$long_store" <<'PY' || fail "a long history was truncated"
+import importlib.machinery, importlib.util, os, sys
+pace, store = sys.argv[1:]
+os.environ["AGENT_PACE_QUOTA_STORE"] = store
+loader = importlib.machinery.SourceFileLoader("agent_pace", pace)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("agent_pace", loader))
+loader.exec_module(mod)
+months = lambda since: [mod.iso(r["at"])[5:7] for r in mod.store_history([], mod.to_epoch(since))]
+assert months("2026-07-15T00:00:00Z") == ["07", "08", "09", "10"], months("2026-07-15T00:00:00Z")
+assert months("2026-10-01T00:00:00Z") == ["10"], months("2026-10-01T00:00:00Z")
+assert len(mod.store_history([], -1e18)) == 6
+PY
 quota 1 10 3 47 3.5
 
 

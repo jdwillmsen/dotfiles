@@ -146,14 +146,14 @@ fx rev claude 1 approve_low
 want 0 run
 expect 4 merged
 grep -q 'FINDINGTEXT-low' "$S/posted_4.txt" || fail "low finding missing from the comment"
-for kind in conflict prose; do
+for kind in fenced approve; do
     newcase
     fx pr 5
     fx class 5 R1
     fx pace 1 lane=claude-sonnet provider=claudeAgent model=claude-sonnet-5-5
     fx rev claude 1 "$kind"
     want 0 run
-    if [ "$kind" = conflict ]; then expect 5 blocked "review changes"; else expect 5 merged; fi
+    expect 5 merged
 done
 
 # ── The comment is posted before the review is recorded; no comment, no record, no merge ──
@@ -174,7 +174,7 @@ want 0 run
 expect 20 merged "review approve by claude-sonnet"
 [ "$(cat "$S/claude.n")" = 2 ] || fail "the head should have been reviewed again" "$(cat "$S/claude.n")"
 
-# The comment cuts findings; the state file keeps every one whole, fix included, from every answer the reviewer gave.
+# The comment cuts findings; the state file keeps every one whole, fix included.
 long="$(printf 'x%.0s' $(seq 1 400))"
 findings_reply() {  # verdict severity: a reply whose first answer holds eight long findings and whose second holds one
     python3 -I - "$S/rev_claude_1.out" "$1" "$2" "$long" <<'PY'
@@ -183,7 +183,7 @@ path, verdict, sev, long = sys.argv[1:5]
 rows = [{"severity": sev, "file": "a.py", "line": i, "issue": f"ISSUE{i} {long} ISSUE{i}END",
          "fix": f"FIX{i} {long} FIX{i}END"} for i in range(8)]
 late = [{"severity": "low", "file": "b.py", "line": 1, "issue": "LATE ghp_" + "a" * 36, "fix": "LATEFIX \ud800"}]
-text = "".join(json.dumps({"verdict": verdict, "findings": f}) for f in (rows, late))
+text = json.dumps({"verdict": verdict, "findings": rows + late})
 open(path, "w").write(json.dumps({"type": "result", "is_error": False, "result": text}))
 PY
 }
@@ -244,7 +244,7 @@ grep -q 'failure-kind\|status failed' "$S/eval.log" && fail "a failed review mus
 grep -q 'record --id a-1 --status interrupted --class review --risk R1 --note review timeout' "$S/eval.log" ||
     fail "timeout note" "$(cat "$S/eval.log")"
 grep -q -- '--exclude claude-sonnet' "$S/pace.log" || fail "second try must exclude the failed lane" "$(cat "$S/pace.log")"
-for first in "garbage" "empty" "maybe" "badfindings" "error"; do
+for first in "garbage" "empty" "maybe" "badfindings" "error" conflict prose quoted cutoff twokeys; do
     newcase
     fx pr 6
     fx class 6 R1
@@ -270,7 +270,7 @@ fx class 7 R1
 fx pace 1 lane=claude-sonnet provider=claudeAgent model=claude-sonnet-5-5
 fx pace 2 lane=opencode-glm provider=opencode model=opencode/glm-5.3-flash-free
 fx rev claude 1 approve rc=1
-fx rev opencode 1 prose
+fx rev opencode 1 approve
 want 0 run
 expect 7 merged "review approve by opencode-glm"
 python3 -I - "$S" <<'PY' || fail "opencode call" "$(cat "$S/opencode.calls")"
@@ -364,7 +364,7 @@ PROVIDERS='"claudeAgent","opencode"' newcase
 fx pr 162
 fx class 162 R1
 fx pace 1 lane=opencode-nim provider=opencode model=nvidia/z-ai/glm-5.3
-fx rev opencode 1 prose
+fx rev opencode 1 approve
 want 0 run
 expect 162 merged "review approve by opencode-nim"
 python3 -I - "$S" <<'PY' || fail "provider key scoping" "$(cat "$S/opencode.calls")"

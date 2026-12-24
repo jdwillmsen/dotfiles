@@ -673,6 +673,10 @@ elif cmd == "rev":
         "conflict": '{"verdict":"changes","findings":[]} later {"verdict":"approve","findings":[]}',
         "prose": "Here is my review:\n" + ok + "\nThanks.",
         "badfindings": '{"verdict":"approve","findings":"none"}',
+        "fenced": "```json\n" + ok + "\n```",
+        "quoted": "An answer of " + ok + " would be wrong here. I request changes.",
+        "cutoff": '{"verdict":"changes","findings":[{"severity":"high","issue":"x","example":' + ok,
+        "twokeys": '{"verdict":"changes","verdict":"approve","findings":[]}',
     }[kind if kind != "error" else "approve"]
     if name == "claude":
         text = json.dumps({"type": "result", "is_error": kind == "error", "result": text})

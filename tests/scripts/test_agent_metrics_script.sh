@@ -574,6 +574,28 @@ if grep -q "$(date -u -d "2026-08-30T08:10:00Z" +%s)" "$plog"; then fail "a prov
 [ "$(sg rev-parse HEAD)" = "$(git -C "$remote" rev-parse main)" ] || fail "the provider roll-up was not pushed"
 run 0 collect --since 1
 want provider_hours_added 0 "re-run"
+# Another box may have stored the hour first, seeing less of it or more.
+pstore="$store/providers/2026-10.jsonl"
+edit_hour() { jq -c "$1" "$pstore" >"$tmp/phour" && cp "$tmp/phour" "$pstore"; }
+edit_hour '.signed_in = false | .readings = 9 | .windows = []'
+run 0 collect
+want provider_hours_added 1 "a fuller local reading must repair a poorer stored hour"
+jq -e '.readings == 9 and .windows == [{"id":"five_hour","used_pct":40}]' "$pstore" >/dev/null || fail "poorer hour not repaired" "$(cat "$pstore")"
+edit_hour '.signed_in = true | .windows = [{"id":"five_hour","used_pct":90},{"id":"weekly","used_pct":5}]'
+run 0 collect
+want provider_hours_added 0 "a fuller stored hour must stay as it is"
+jq -e '.signed_in and .windows[0].used_pct == 90 and .windows[1].used_pct == 5' "$pstore" >/dev/null || fail "fuller hour was overwritten" "$(cat "$pstore")"
+# The local 40% has no reset time, so it counts as live; the stored 95% belongs to a window long gone.
+edit_hour '.windows = [{"id":"five_hour","used_pct":95,"resets_at":"2026-10-08T12:00:00.000Z"}]'
+run 0 collect
+jq -e '.windows == [{"id":"five_hour","used_pct":40}]' "$pstore" >/dev/null || fail "an expired window beat a live one" "$(cat "$pstore")"
+# One that reset within the hour is that hour's real peak.
+edit_hour '.windows = [{"id":"five_hour","used_pct":95,"resets_at":"2026-10-09T09:20:00.000Z"}]'
+run 0 collect
+want provider_hours_added 0 "a peak reached before a reset inside the hour must stay"
+edit_hour 'del(.readings) | .windows = [{"id":"five_hour","used_pct":"x"},7]'
+run 0 collect
+jq -e '.readings == 3 and .windows == [{"id":"five_hour","used_pct":40}]' "$pstore" >/dev/null || fail "a malformed stored hour was not replaced" "$(cat "$pstore")"
 rm -f "$plog"
 
 # The same snapshot feeds the quota log, which nothing else writes when no

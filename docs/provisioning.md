@@ -96,25 +96,30 @@ A killed child stops its whole agent: T3 starts scopes with `OOMPolicy=stop`,
 so the agent process, its MCP servers and every running command and background
 task end. Files on disk stay.
 
-A build that needs more than 4 GiB inside an agent is killed too. Run it from a
-plain shell in its own capped scope, ranked to die before any agent:
+A build that needs more than 4 GiB inside an agent is killed too: an
+`nx run-many` build here reached about 6.6 GiB on 2026-12-24. Run such a build
+in its own capped scope, ranked to die before any agent:
 
 ```bash
 systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=2G -p OOMPolicy=stop \
-  choom -n 500 -- <build command>
+  choom -n 900 -- <build command>
 ```
+
+The score of 900 is 600 above an agent's, which outweighs any process an agent
+can hold under its 4 GiB cap.
 
 Not covered:
 
 - Containers and system services (`system.slice`) have no cap.
 - When several agents together, none over its own cap, reach the shared cap, the
   kernel kills the largest process, which may belong to an innocent one.
-- An uncapped build of many small processes in a plain shell ranks below the
-  agents and T3 Code. At the user cap the kernel kills agents first, then T3
-  Code, and the build survives. Use the scope above.
+- A large build in a plain login shell without that command, or a Docker build,
+  is not contained and can take T3 Code down. In a plain shell it ranks below
+  the agents, so the kernel kills agents first, then T3 Code.
 - File-cache thrashing against a cap has not been tested.
 - A renamed T3 Code slice or scope loses its cap. `devbox-health` reports it
-  when it runs.
+  hourly. After first applying the hourly schedule, it starts at the next boot
+  or with `systemctl --user restart devbox-health-boot.timer`.
 
 ### Applying to a running box
 
@@ -259,7 +264,7 @@ over a week, the first time it was checked. This script closes both gaps.
 | `/etc/apt/apt.conf.d/52devbox-unattended` | Appends `${distro_codename}-updates` to the allowed origins, so every stable update installs daily. Sets `Automatic-Reboot "false"`: the reboot is the guard's call. A drop-in, because editing the shipped conffile turns each package upgrade into a conffile prompt. |
 | `devbox-reboot-guard.timer` (system) | Hourly at :30 from 08:00 to 12:00 UTC, the owner's quiet stretch. No `Persistent=`, so a run missed while the box was off never fires at boot, mid-day. |
 | `/usr/local/sbin/devbox-reboot-guard` | Reboots only when `/var/run/reboot-required` exists **and** no apt/dpkg is running, no agent transcript (`~/.claude/projects`, `~/.codex/sessions`, `~/.local/share/opencode`) changed in the last `IDLE_MINUTES`, and no terminal the user owns (SSH login or tmux pane) took keyboard input in that time — tty atime, the same signal `w` shows as IDLE. A tmux client left attached overnight does not block; that is how the box is usually left. |
-| `devbox-health-boot.timer` (user, via `chezmoi apply`) | Five minutes after the user manager starts — at boot, with linger — runs `devbox-health` and keeps any failing lines in `~/.local/state/devbox-health.fail`. |
+| `devbox-health-boot.timer` (user, via `chezmoi apply`) | Five minutes after the user manager starts — at boot, with linger — and hourly after that, runs `devbox-health` and keeps any failing lines in `~/.local/state/devbox-health.fail`. |
 | `maintenance_notice` (login shell) | Prints the guard's notice once a reboot has been deferred for `ESCALATE_DAYS` within one boot — only while `/var/run/reboot-required` still exists, so a manual reboot silences it — and the health marker until a healthy run clears it. Silent otherwise. |
 
 Transcript mtimes are the activity signal because they cover every way an

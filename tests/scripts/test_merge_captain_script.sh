@@ -936,6 +936,58 @@ want 0 run
 expect 20 merged "review approve by claude-sonnet"
 [ "$(cat "$S/claude.n")" = 2 ] || fail "the head should have been reviewed again" "$(cat "$S/claude.n")"
 
+# The comment cuts findings; the state file keeps every one whole, fix included, from every answer the reviewer gave.
+long="$(printf 'x%.0s' $(seq 1 400))"
+findings_reply() {  # verdict severity: a reply whose first answer holds eight long findings and whose second holds one
+    python3 -I - "$S/rev_claude_1.out" "$1" "$2" "$long" <<'PY'
+import json, sys
+path, verdict, sev, long = sys.argv[1:5]
+rows = [{"severity": sev, "file": "a.py", "line": i, "issue": f"ISSUE{i} {long} ISSUE{i}END",
+         "fix": f"FIX{i} {long} FIX{i}END"} for i in range(8)]
+late = [{"severity": "low", "file": "b.py", "line": 1, "issue": "LATE ghp_" + "a" * 36, "fix": "LATEFIX \ud800"}]
+text = "".join(json.dumps({"verdict": verdict, "findings": f}) for f in (rows, late))
+open(path, "w").write(json.dumps({"type": "result", "is_error": False, "result": text}))
+PY
+}
+review_setup() {  # verdict severity
+    newcase
+    approve_setup 5 R1
+    findings_reply "$1" "$2"
+}
+review_setup changes high
+want 0 run
+expect 5 blocked "review changes: 9 findings"
+python3 -I - "$STATE/findings.jsonl" <<'PY' || fail "full findings were not stored" "$(cat "$STATE/findings.jsonl" 2>&1)"
+import json, sys
+(row,) = [json.loads(x) for x in open(sys.argv[1])]
+assert (row["repo"], row["pr"], row["verdict"]) == ("acme/live", 5, "changes") and row["assignment"], row
+got = row["findings"]
+assert len(got) == 9, len(got)
+for i, f in enumerate(got[:8]):
+    assert f["issue"].endswith(f"ISSUE{i}END") and f["fix"].endswith(f"FIX{i}END"), f
+assert got[8]["issue"] == "LATE [redacted]" and got[8]["fix"].startswith("LATEFIX"), got[8]
+PY
+[ "$(stat -c %a "$STATE/findings.jsonl")" = 600 ] || fail "findings file is readable by others"
+grep -q 'Full findings: `.*findings.jsonl` (assignment ' "$S/posted_5.txt" || fail "the comment must name the file" "$(cat "$S/posted_5.txt")"
+grep -q 'more not shown' "$S/posted_5.txt" || fail "fixture no longer overflows the comment"
+grep -q 'FIX0\|ISSUE0END' "$S/posted_5.txt" && fail "more model text was published" "$(cat "$S/posted_5.txt")"
+[ "$(wc -c <"$S/posted_5.txt")" -lt 1500 ] || fail "review comment too long"
+# Findings that cannot be saved: a `changes` still blocks and is printed, and an `approve` is neither recorded nor merged.
+review_setup changes high
+mkdir -p "$STATE/findings.jsonl"
+want 0 run
+expect 5 blocked "review changes"
+grep -q '"verdict": "changes"' "$STATE/reviews.jsonl" || fail "the changes verdict was lost"
+grep -q 'ISSUE7END' "$err" && grep -q 'FIX7END' "$err" || fail "unsaved findings were not printed" "$(cat "$err")"
+grep -q 'could not be saved' "$S/posted_5.txt" || fail "the comment claims a file" "$(cat "$S/posted_5.txt")"
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged a changes verdict"
+review_setup approve low
+mkdir -p "$STATE/findings.jsonl"
+want 0 run
+expect 5 waiting findings-unsaved
+[ ! -e "$STATE/reviews.jsonl" ] || fail "an approval with unsaved findings was recorded" "$(cat "$STATE/reviews.jsonl")"
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged with unsaved findings"
+
 # ── A failed review is never an approval ──
 PROVIDERS='"claudeAgent","opencode"' newcase review_timeout_s=1
 fx pr 6

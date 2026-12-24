@@ -683,6 +683,11 @@ Other files in the state directory, all written by the captain only:
 - `reviews.jsonl`: `repo, pr, head, tier, verdict, lane, assignment, at`, appended
   with fsync after a real review. This is the only thing a merge trusts, and only
   together with the ledgers (below).
+- `findings.jsonl`: every finding of a review, with the full `issue` and `fix`
+  text the PR comment cuts or leaves out (`repo, pr, head, tier, verdict, lane,
+  assignment, at, findings`). The comment names this file and the assignment id.
+  If it cannot be written the findings go to standard error, an `approve` is not
+  recorded (the PR waits as `findings-unsaved`), and a `changes` still blocks.
 - `attempts.jsonl`: failed review calls, for the 6-hour backoff.
 - `human.jsonl`: which `needs-human` comments were posted, so each head gets one.
 - `tier-labels.jsonl`: the tier of each risk label the captain set, so a label someone

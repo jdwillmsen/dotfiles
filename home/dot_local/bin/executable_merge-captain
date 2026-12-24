@@ -66,6 +66,7 @@ LOG = STATE / "log.jsonl"
 ROTATION = STATE / "rotation.json"
 EXAMINED = STATE / "examined.json"
 REVIEWS = STATE / "reviews.jsonl"
+FINDINGS = STATE / "findings.jsonl"
 ATTEMPTS = STATE / "attempts.jsonl"
 APPROVALS = STATE / "approvals.jsonl"
 HUMAN = STATE / "human.jsonl"
@@ -1431,23 +1432,25 @@ def parse_verdict(text):
     found = [o for o in json_objects(text) if "verdict" in o]
     if not found:
         return None
-    parsed = []
+    verdicts, rows = [], []
     for obj in found:
         verdict, findings = obj.get("verdict"), obj.get("findings", [])
         if verdict not in ("approve", "changes") or not isinstance(findings, list):
             return None
-        rows = []
         for f in findings:
             if not isinstance(f, dict):
                 return None
             sev = f.get("severity")
-            rows.append({"severity": sev if sev in ("high", "medium", "low") else "medium",
-                         "file": f.get("file", ""), "line": f.get("line") if isinstance(f.get("line"), int) else None,
-                         "issue": f.get("issue", "")})
-        parsed.append((verdict, rows))
-    verdict, rows = parsed[-1]
-    if any(v == "changes" for v, _ in parsed):
-        verdict = "changes"
+            # A lone surrogate cannot be written to the state file or sent to GitHub.
+            file, issue, fix = (str(f.get(k) or "").encode("utf-8", "replace").decode()
+                                for k in ("file", "issue", "fix"))
+            row = {"severity": sev if sev in ("high", "medium", "low") else "medium", "file": file,
+                   "line": f.get("line") if isinstance(f.get("line"), int) else None, "issue": issue, "fix": fix}
+            # Every answer's findings are kept, so a later one cannot drop what an earlier one reported.
+            if row not in rows:
+                rows.append(row)
+        verdicts.append(verdict)
+    verdict = "changes" if "changes" in verdicts else "approve"
     if verdict == "approve" and any(r["severity"] in ("high", "medium") for r in rows):
         verdict = "changes"
     return verdict, rows
@@ -1478,7 +1481,8 @@ def commit_trailer_models(commits):
     return found
 
 
-def review_comment(head, tier, verdict, lane, findings, same_family=False, implementers=(), own_lane=False):
+def review_comment(head, tier, verdict, lane, findings, same_family=False, implementers=(), own_lane=False,
+                   saved=None):
     # The marker line is for people reading the thread; nothing reads it back.
     who = ",".join(md_safe(x, 60) for x in implementers) or "unknown"
     head_lines = [f"<!-- merge-captain:review sha={head} tier={tier} verdict={verdict} -->",
@@ -1486,6 +1490,9 @@ def review_comment(head, tier, verdict, lane, findings, same_family=False, imple
                   f"{', same-family reviewer' if same_family else ''}"
                   f"{', same lane in a fresh context' if own_lane else ''}, "
                   f"{len(findings)} finding{'s' if len(findings) != 1 else ''})"]
+    if findings:
+        head_lines.append(f"Full findings: {saved} on the captain's host." if saved else
+                          "Full findings could not be saved; the captain printed them to its error output.")
     body = "\n".join(head_lines)
     rows = ["", "| severity | where | issue |", "|---|---|---|"]
     shown = 0
@@ -2150,6 +2157,21 @@ class Captain:
         append_jsonl(REVIEWS, {"repo": repo, "pr": n, "head": head, "tier": tier, "verdict": verdict, "lane": lane,
                                "assignment": assignment, "at": iso(self.now)}, durable=True)
 
+    def record_findings(self, repo, n, head, tier, verdict, lane, assignment, findings):
+        """Keep each finding whole, since the pull request comment cuts them. False when they could not be saved,
+        after printing them so they are not lost."""
+        if not findings:
+            return True
+        rows = [{**f, **{k: scrub(f[k]) for k in ("file", "issue", "fix")}} for f in findings]
+        try:
+            append_jsonl(FINDINGS, {"repo": repo, "pr": n, "head": head, "tier": tier, "verdict": verdict,
+                                    "lane": lane, "assignment": assignment, "at": iso(self.now), "findings": rows},
+                         durable=True)
+        except OSError as e:
+            log(f"findings not saved for {repo}#{n} at {head[:12]} ({e.strerror}): {json.dumps(rows)}")
+            return False
+        return True
+
     def chat_approval(self, repo, n, head):
         """The owner's chat approval for exactly this head, or None. A row in the state file says which message to
         look at; it counts only if T3 still holds that message, typed by the owner in that thread, reading as a plain
@@ -2508,11 +2530,18 @@ class Captain:
                 self.record_attempt(repo, n, head, lane, outcome)
                 continue
             verdict, findings = outcome
+            saved = self.record_findings(repo, n, head, tier, verdict, lane, aid, findings)
+            # A `changes` verdict carries on, because dropping it could let a later review merge the same commit.
+            if not saved and verdict == "approve":
+                self.record_eval(aid, tier, status="interrupted", note="findings not saved")
+                self.record_attempt(repo, n, head, lane, "findings-failed")
+                raise Stop("waiting", "findings-unsaved", lane)
             # The comment goes first: a review nobody can read on the pull request is not recorded, so it is not
             # merged on and the next run reviews again.
             try:
                 self.comment(repo, n, review_comment(head, tier, verdict, lane, findings, same_family, implementer_ids,
-                                                      own_lane))
+                                                      own_lane,
+                                                      f"`{tilde(FINDINGS)}` (assignment {aid})" if saved else None))
             except Stop as s:
                 self.record_eval(aid, tier, status="interrupted", note="review comment not posted")
                 if s.action != "error":

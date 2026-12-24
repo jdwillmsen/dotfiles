@@ -121,10 +121,11 @@ classify it up yourself.
   command never receives it and no sudo login stays cached:
 
   ```bash
-  (  # one shell call; the trap removes both files however this subshell ends
+  (  # one shell call, bash or zsh; the traps remove both files (SIGKILL skips them)
     file='<path the card returned>'; : "${file:?}"; ask=
     trap 'rm -f "$file" ${ask:+"$ask"}' EXIT
-    ask=$(mktemp) && printf '#!/bin/bash\ncat %q && rm -f %q\n' "$file" "$file" >"$ask" &&
+    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM  # for zsh
+    ask=$(mktemp) && printf '#!/bin/bash\ncat %q && rm -f %q\n' "$file" "$file" >|"$ask" &&
       chmod 700 "$ask" && SUDO_ASKPASS="$ask" sudo -k -A <cmd> </dev/null
   )
   ```

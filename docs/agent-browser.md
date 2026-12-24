@@ -88,6 +88,10 @@ The profile persists, so each site needs a login roughly once per session lifeti
 ever touching a secret, install your password manager's extension in this profile, or
 use a passkey: the secret goes from the manager to the site directly.
 
+Chrome's own password saving is turned off in every profile at each browser start, so a
+sign-in never offers to store the password. A running browser picks this up after
+`agent-browser stop --force` and `start`. Passwords already saved are left alone.
+
 ## Security model
 
 - Agents never read or store cookies, and type a password or one-time code only when the

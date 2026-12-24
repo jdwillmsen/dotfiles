@@ -210,6 +210,27 @@ auto_slot() {  # first isolated slot no live lease holds, preferring one whose p
     echo "$free"
 }
 
+# A card sign-in must not leave a "Save password?" bubble that one tap would
+# accept. Written only while Chrome is down, which would otherwise overwrite it.
+no_password_prompts() {
+    python3 -I - "$PROFILE/Default/Preferences" <<'PY'
+import json, os, sys
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as f:
+        prefs = json.load(f)
+except FileNotFoundError:
+    prefs = {}
+prefs["credentials_enable_service"] = False
+prefs.setdefault("profile", {})["password_manager_enabled"] = False
+os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+with os.fdopen(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+    json.dump(prefs, f)
+os.replace(path + ".tmp", path)
+PY
+}
+
 bring_up() {
     local ip
     for bin in Xvfb google-chrome x11vnc websockify curl flock pgrep setsid; do
@@ -221,6 +242,7 @@ bring_up() {
 
     alive xvfb || { launch xvfb Xvfb ":$DISPLAY_NUM" -screen 0 1440x900x24 -nolisten tcp; sleep 1; }
     alive chrome || {
+        no_password_prompts || err bad_profile "cannot turn off password saving in $PROFILE" "fix or remove $PROFILE/Default/Preferences"
         # Background tabs must keep running at full speed: every lease but the
         # one in front is a background tab.
         # The basic password store keeps Chrome off the desktop keyring. With no

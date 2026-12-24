@@ -1,0 +1,13 @@
+[Unit]
+Description=Nightly session archive backup
+
+[Timer]
+# Hours after the 02:00 VM image backup, whichever time zone that runs in, and
+# after the 07:00 to 08:30 agent reports.
+OnCalendar=*-*-* 10:30:00 UTC
+RandomizedDelaySec=20min
+# What a tool deletes before the next run is lost, so a missed night is caught up.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

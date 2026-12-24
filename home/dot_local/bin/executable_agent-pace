@@ -41,6 +41,9 @@ QUOTA_STORE = Path(os.environ.get("AGENT_PACE_QUOTA_STORE")
 
 RISKS = ("R0", "R1", "R2", "R3")
 WINDOW_S = 7 * 86400
+FIVE_HOUR_S = 5 * 3600
+# How far past one window after its reading a reset time may lie.
+RESET_SLACK_S = 3600
 # Reset times this close belong to one window.
 SAME_WINDOW_S = 600
 # The weekly quota never falls within a window, so the highest reading this
@@ -246,11 +249,11 @@ def sane_reading(r):
     at = to_epoch(r.get("at"))
     if at is None or not (math.isfinite(at) and EPOCH_MIN <= at <= EPOCH_MAX):
         return False
-    for key in ("five_hour_resets_at", "seven_day_resets_at"):
+    for key, window in (("five_hour_resets_at", FIVE_HOUR_S), ("seven_day_resets_at", WINDOW_S)):
         if r.get(key) is None:
             continue
         e = to_epoch(r[key])
-        if e is None or not (math.isfinite(e) and EPOCH_MIN <= e <= EPOCH_MAX):
+        if e is None or not (math.isfinite(e) and EPOCH_MIN <= e <= min(EPOCH_MAX, at + window + RESET_SLACK_S)):
             return False
     for key in ("five_hour_pct", "seven_day_pct"):
         if r.get(key) is None:

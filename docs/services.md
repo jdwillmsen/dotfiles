@@ -90,9 +90,9 @@ box with no tailnet.
 `claude-remote-control.service` is also here. It lets the signed-in Claude
 account start sessions in `~/projects` from claude.ai, Claude Duet or a phone,
 with this user's full access, so no script enables it: each machine is a
-separate decision. Its settings file starts sessions with prompts on and locks
-out auto and bypass modes, but accept-edits can still be chosen remotely, and
-a repo's own allow rules still skip prompts for sessions started inside it. Sign in with `claude`, accept trust for `~/projects`, run
+separate decision. Its settings file starts sessions in auto mode, where a
+classifier approves or blocks each action in place of a prompt, and locks no
+mode out: bypass, which checks nothing, can be chosen remotely per session. Sign in with `claude`, accept trust for `~/projects`, run
 `claude remote-control` there once to answer its first-run question, then
 `systemctl --user enable --now claude-remote-control`. An apply that changes
 the unit or its settings file needs a `daemon-reload` and a restart by hand,

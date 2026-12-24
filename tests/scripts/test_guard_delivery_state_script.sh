@@ -286,6 +286,25 @@ blocked "python env copy then subscript" Bash command "python3 -c 'import os; e 
 blocked "python subscript with a single quote" Bash command "python3 -c \"e = {}; e['MERGE_CAPTAIN_GH'] += 'x'\""
 blocked "node env option" Bash command "node -e 'require(\"child_process\").execSync(\"merge-captain run\", {env:{MERGE_CAPTAIN_GH:\"/tmp/x\"}})'"
 blocked "node env option with a space" Bash command "node -e 'spawn(\"merge-captain\", [], { env: { MERGE_CAPTAIN_GH: \"/tmp/x\" } })'"
+blocked "python environ merge" Bash command "python3 -c 'import os; os.environ |= {\"MERGE_CAPTAIN_GH\": \"/tmp/x\"}'"
+blocked "python execvpe with a copied env" Bash command "python3 -c 'import os; os.execvpe(\"merge-captain\", [\"x\"], {**os.environ, \"MERGE_CAPTAIN_GH\": \"/tmp/x\"})'"
+blocked "python execve with a literal env" Bash command "python3 -c 'import os; os.execve(\"/x\", [\"x\"], {\"MERGE_CAPTAIN_GH\": \"/tmp/x\"})'"
+blocked "python imported environ" Bash command "python3 -c 'from os import environ; environ.update(MERGE_CAPTAIN_GH=\"/tmp/x\")'"
+blocked "time export" Bash command 'time export MERGE_CAPTAIN_GH'
+blocked "builtin export" Bash command 'builtin export MERGE_CAPTAIN_GH'
+blocked "local -x" Bash command 'f() { local -x MERGE_CAPTAIN_GH; merge-captain run; }; f'
+blocked "allexport then read" Bash command 'set -a; read -r MERGE_CAPTAIN_GH <<< /tmp/x; merge-captain run'
+blocked "allexport by name then printf -v" Bash command 'set -o allexport; printf -v MERGE_CAPTAIN_GH x'
+blocked "XDG state for the captain" Bash command 'XDG_STATE_HOME=/tmp/s merge-captain status'
+blocked "XDG config exported for the captain" Bash command 'export XDG_CONFIG_HOME; merge-captain run'
+blocked "eval state for the captain" Bash command 'env AGENT_EVAL_STATE=/tmp/s merge-captain run'
+blocked "pace lanes for the captain" Bash command 'declare -x AGENT_PACE_LANES=/tmp/l; merge-captain run'
+blocked "python XDG subscript" Bash command "python3 -c 'import os; os.environ[\"XDG_STATE_HOME\"] = \"/tmp\"; os.system(\"merge-captain run\")'"
+allowed "another tool's XDG home" Bash command 'XDG_CONFIG_HOME=/tmp/c nvim --headless'
+allowed "the user bus beside the timer" Bash command 'XDG_RUNTIME_DIR=/run/user/1000 systemctl --user status merge-captain.timer'
+allowed "an eval ledger of its own" Bash command 'AGENT_EVAL_STATE=/tmp/s agent-eval report'
+allowed "reading XDG beside the captain" Bash command 'export PATH="$PATH:/x"; echo "$XDG_STATE_HOME"; merge-captain status'
+allowed "allexport reading a name" Bash command 'set -a; echo "$MERGE_CAPTAIN_STATE"'
 allowed "python reading one" Bash command "grep -n \"os.environ.get(\\\"MERGE_CAPTAIN_\" tests/scripts/x.py"
 allowed "grep for a subscript read" Bash command "grep -n 'os.environ\\[\"MERGE_CAPTAIN_' tests/scripts/x.py"
 allowed "rg for getenv" Bash command "rg 'environ.get.MERGE_CAPTAIN_' tests/"

@@ -204,6 +204,11 @@ from a second shell with `systemctl --user kill -s KILL t3code-oomproof.scope`.
 
 ### Rolling back
 
+These steps remove the caps, so they kill nothing. Reverting and rerunning an
+older script instead lowers them under running work: a build above the old agent
+cap is killed, and a user slice above its old limit is squeezed. Before that,
+stop the agents, or run the checks under "Before" against the older limits.
+
 ```bash
 uid=$(id -u)
 printf '[Service]\nRestart=always\n' |  # keeps the manager coming back

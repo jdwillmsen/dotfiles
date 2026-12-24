@@ -25,7 +25,11 @@ grep -qx 'Type=oneshot' "$svc" || fail "merge-captain service must be oneshot"
 grep -qx 'ExecStart=%h/.local/bin/merge-captain run' "$svc" || fail "merge-captain ExecStart"
 grep -qx 'Nice=10' "$svc" || fail "merge-captain should run niced"
 grep -qx 'TimeoutStartSec=30min' "$svc" || fail "merge-captain needs a hard timeout"
-grep -qx 'NoNewPrivileges=yes' "$svc" && grep -qx 'PrivateTmp=yes' "$svc" || fail "merge-captain hardening missing"
+grep -qx 'NoNewPrivileges=yes' "$svc" || fail "merge-captain hardening missing"
+# PrivateTmp puts a user unit in its own user namespace, inside which bwrap may not create the codex sandbox.
+# The runtime directory stands in for it: only this user can write there.
+! grep -q '^PrivateTmp=' "$svc" || fail "PrivateTmp would stop every codex review"
+grep -qx 'Environment=TMPDIR=%t' "$svc" || fail "merge-captain scratch files must not sit in the shared /tmp"
 grep -qx 'Environment=PATH=%h/.local/bin:%h/.local/npm-bin:/usr/local/bin:/usr/bin:/bin' "$svc" ||
     fail "merge-captain needs a PATH that reaches gh and the model CLIs"
 grep -qxF 'OnCalendar=*:0/15' "$timer" || fail "merge-captain timer calendar"

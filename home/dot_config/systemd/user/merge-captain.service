@@ -11,5 +11,6 @@ Environment=PATH=%h/.local/bin:%h/.local/npm-bin:/usr/local/bin:/usr/bin:/bin
 # before that is killed at review_timeout_s (5 minutes). At 25 minutes the process ends itself; the rest is slack.
 TimeoutStartSec=30min
 NoNewPrivileges=yes
-PrivateTmp=yes
+# Not PrivateTmp: it stops bwrap, which the codex review needs. The runtime directory is writable by this user only.
+Environment=TMPDIR=%t
 Nice=10

@@ -84,8 +84,8 @@ in `quota_skipped`.
 
 The line is not straight in time; it follows when work actually happens.
 `agent-pace curve` prints an hour-of-week weight table (UTC, 1 is an average
-hour) learned from the last 28 days of quota readings: the local log plus the
-metrics store's hourly rollup.
+hour) learned from the last 28 days (`curve_history_days`) of quota readings:
+the local log plus the metrics store's monthly hourly rollups.
 
 - The rise in the weekly percent is the use in between, spread evenly over a
   gap when no status line was running.

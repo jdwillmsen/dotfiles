@@ -1,28 +1,29 @@
+{{/* Scripts are listed by *target* name (the source name minus run_*_
+     attributes and .tmpl), because that is what chezmoi matches ignore
+     patterns against: a source-name entry matches nothing and the script
+     still runs. */}}
 {{ if .isEphemeral }}
 .tmux.conf
 .tmux/**
-run_once_10-install-tpm.sh
-run_once_46-install-cloud-clis.sh
+10-install-tpm.sh
+46-install-cloud-clis.sh
 .config/claude-jira.json
 {{ end }}
 {{ if env "CI" }}
 29-install-claude-code.sh
-run_once_46-install-cloud-clis.sh
-run_once_47-install-go.sh
-run_once_49-install-dev-tools.sh.tmpl
+46-install-cloud-clis.sh
+47-install-go.sh
+49-install-dev-tools.sh
 {{ end }}
 {{/* `get`, not a bare .installDevTooling: a machine initialised before this
      prompt existed has no such key in its persisted config, and a direct
      reference is a hard template error there rather than a missing opt-in.
      Absent reads as false, which is also the default this prompt ships. */}}
 {{ if not (get . "installDevTooling") }}
-run_once_49-install-dev-tools.sh.tmpl
+49-install-dev-tools.sh
 {{ end }}
 {{/* A gaming PC gets the shell, git, prompt, SSH and Claude Code layer and
-     nothing that builds, deploys or runs agents unattended. Scripts are
-     listed by *target* name (the source name minus run_*_ attributes and
-     .tmpl), because that is what chezmoi matches ignore patterns against: a
-     source-name entry matches nothing and the script still runs.
+     nothing that builds, deploys or runs agents unattended.
      work-identity is ignored because it is the only encrypted_ target, and a
      fresh gaming machine has no age identity to decrypt it with — leaving it
      managed would fail the bootstrap apply. */}}

@@ -16,7 +16,7 @@ fail() {
 cfg="$(chez_init gaming </dev/null)" || fail "gaming config must render with no TTY"
 out="$(chez_tmpl "$cfg" '{{ .machineRole }}:{{ .isEphemeral }}:{{ .installDevTooling }}')"
 [ "$out" = "gaming:false:false" ] || fail "gaming config data got '$out'"
-personal="$(chez_init personal)"
+personal="$(chez_init personal true)"
 
 dest="$(chez_sandbox)"
 managed() { chezmoi managed --source "$CHEZ_SRC" --config "$1" --destination "$dest" "${@:2}"; }

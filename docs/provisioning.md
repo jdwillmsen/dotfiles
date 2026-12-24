@@ -302,18 +302,15 @@ VM otherwise meant installing eleven tools by hand over SSH, one at a time.
 
 It is **opt-in**, gated on an `installDevTooling` prompt answered at `chezmoi
 init` time. A personal laptop has no business growing a Docker daemon and a
-kubectl because it applied dotfiles. The script is a template
+kubectl because it applied dotfiles. `.chezmoiignore` lists `49` unless the
+prompt was answered true, and the script is also a template
 (`run_once_49-install-dev-tools.sh.tmpl`) whose first lines are
-`{{ if not .installDevTooling }}exit 0{{ end }}`: chezmoi does not skip a
-`run_once_` script's *execution* for an entry matched only by
-`.chezmoiignore` (confirmed against a minimal reproduction — the CI skips on
-`42`/`46`/`47` are only saved by their own `[ -z "${CI:-}" ]` runtime guard,
-the ignore rule never actually kept them from running), so a template guard
-baked into the rendered script is what actually stops the install here. `49`
-also lists itself in `.chezmoiignore`, same as `42`/`46`/`47` do for `CI` —
-that keeps it out of `chezmoi status`/`ignored` run-once bookkeeping so
-opting in later still installs, since a `run_once_` script that exited 0 to
-say "skipping" is otherwise recorded as having run.
+`{{ if not .installDevTooling }}exit 0{{ end }}`. The ignore rule keeps a
+skipped run out of chezmoi's run-once bookkeeping, so opting in later still
+installs; the guard covers running the rendered script by hand.
+
+Ignore entries name a script by its *target* name (`49-install-dev-tools.sh`,
+not the `run_once_` source name); a source name matches nothing.
 
 That template guard reads the value with `get` rather than a bare
 `.installDevTooling`, because a machine initialised before the prompt existed

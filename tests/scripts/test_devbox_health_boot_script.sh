@@ -99,7 +99,7 @@ notice() { HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" DEVBOX_MAINT_ROOT="${DEV
 [ -z "$(notice)" ] || fail "notice not silent on a clean box" "$(notice)"
 fake 1 "  FAIL  t3code active"
 run || true
-notice | grep "devbox-health failed after boot" >/dev/null || fail "notice does not show the health marker" "$(notice)"
+notice | grep "devbox-health failed" >/dev/null || fail "notice does not show the health marker" "$(notice)"
 
 # The guard's reboot notice shows only while the reboot is still pending.
 mroot="$tmp/maint"  # notice() reads this root
@@ -115,12 +115,12 @@ notice | grep "reboot pending 8d" >/dev/null \
 mkdir -p "$tmp/home/.config/shell"
 cp "$functions" "$tmp/home/.config/shell/functions.sh"
 rc_err="$(HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" bash --rcfile "$here/home/dot_bashrc" -i -c : 2>&1 >/dev/null </dev/null)"
-echo "$rc_err" | grep -q "devbox-health failed after boot" || fail "bashrc does not show the maintenance notice" "$rc_err"
+echo "$rc_err" | grep -q "devbox-health failed" || fail "bashrc does not show the maintenance notice" "$rc_err"
 if command -v zsh >/dev/null 2>&1; then
     mkdir -p "$tmp/zdot"
     cp "$here/home/dot_zshrc" "$tmp/zdot/.zshrc"
     rc_err="$(HOME="$tmp/home" ZDOTDIR="$tmp/zdot" XDG_STATE_HOME="$tmp/state" zsh -i -c : 2>&1 >/dev/null </dev/null)"
-    echo "$rc_err" | grep -q "devbox-health failed after boot" || fail "zshrc does not show the maintenance notice" "$rc_err"
+    echo "$rc_err" | grep -q "devbox-health failed" || fail "zshrc does not show the maintenance notice" "$rc_err"
 fi
 
 echo "devbox-health-boot: all tests passed"

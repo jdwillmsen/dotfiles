@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# devbox-health-boot — run devbox-health once after boot and leave its failures
+# devbox-health-boot — run devbox-health unattended and leave its failures
 # where the next login shell will show them.
 #
 # The box now reboots itself overnight (devbox-reboot-guard), so nobody is at
@@ -25,7 +25,7 @@ fi
 
 # Only the failing lines: the marker is printed at every login until cleared.
 {
-    echo "maintenance: devbox-health failed after boot ($(date -u +%Y-%m-%dT%H:%MZ)):"
+    echo "maintenance: devbox-health failed ($(date -u +%Y-%m-%dT%H:%MZ)):"
     printf '%s\n' "$out" | grep -E '^[[:space:]]*(FAIL|UNKN)' || echo "  (no FAIL line; exit $rc)"
     echo "  Re-check with: devbox-health && devbox-health-boot"
 } >"$marker"

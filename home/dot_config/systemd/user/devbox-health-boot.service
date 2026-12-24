@@ -1,5 +1,5 @@
 [Unit]
-Description=Check the devbox's services came back after boot
+Description=Check the devbox's services are healthy
 
 [Service]
 Type=oneshot

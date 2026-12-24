@@ -1077,7 +1077,9 @@ def render(m):
     L.append(f"- Transcript files: {s['files_scanned']} scanned of {s['files_total']}; {s['lines']:,} lines, "
              f"{s['bad_lines']} unparseable.")
     L.append(f"- Transcript retention: cleanupPeriodDays = {s['retention_days']}; "
-             + ("the previous window starts before the oldest transcript kept, so its numbers are partial unless taken from history."
+             + ("this window starts before the oldest transcript kept, so its numbers are partial."
+                if s["current_partial"] else
+                "the previous window starts before the oldest transcript kept, so its numbers are partial unless taken from history."
                 if s["previous_partial"] else "both windows are covered."))
     if s["unpriced_models"]:
         L.append("- Unpriced models (excluded from cost): " + ", ".join(f"`{k}` ({v} calls)" for k, v in s["unpriced_models"].items()))
@@ -1378,6 +1380,7 @@ def main(argv):
     now = dt.datetime.now().timestamp()
     kept_since = max(now - retention * 86400, stats["oldest_mtime"] or now)
     prev_partial = to_epoch(ps) < kept_since
+    cur_partial = to_epoch(cs) < kept_since
 
     hist = history(window)
     prev_source = "transcripts"
@@ -1417,6 +1420,7 @@ def main(argv):
         "prs": prs,
         "coverage": {**{k: v for k, v in stats.items() if k != "unpriced_models"},
                      "unpriced_models": dict(stats["unpriced_models"]), "retention_days": retention,
+                     "current_partial": cur_partial,
                      "previous_partial": prev_partial and prev_source == "transcripts",
                      "pricing_date": PRICING_DATE},
     }

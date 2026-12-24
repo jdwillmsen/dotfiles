@@ -313,13 +313,23 @@ cp "$settings" "$settings.orig"
 jq '.cleanupPeriodDays = 100000' "$settings.orig" >"$settings"
 run --window weekly --end 2026-10-05 --no-jira --no-insights
 [ "$(jget "$js2" 'j["previous"]["calls_main"]')" = "999" ] || fail "saved counts were replaced by a partial rescan"
-run --window quarterly --end 2026-10-01 --dry-run --no-jira --no-insights
-grep -qF "starts before the oldest transcript kept" "$(field report)" \
-    || fail "a window older than every surviving transcript was called covered"
 mv "$settings.orig" "$settings"
 grep -qF 'prev None' <<<"$out" && fail "CLI summary printed a missing previous cost as None" "$out"
 grep -q '^| Est. cost at API rates (USD) | [^|]* | n/a | – |$' "$fx/.local/share/agent-audit/reports/2026-10-04-weekly.md" \
     || fail "cost delta should be unavailable when the previous cost was dropped"
+
+# The setting says everything is kept, but the oldest transcripts are gone.
+jq '.cleanupPeriodDays = 100000' "$settings" >"$settings.long" && cp "$settings" "$settings.orig" && mv "$settings.long" "$settings"
+run --window quarterly --end 2026-10-01 --dry-run --no-jira --no-insights
+grep -qF "window starts before the oldest transcript kept" "$(field report)" \
+    || fail "a window older than every surviving transcript was called covered"
+# With no transcripts, saved history covers only the previous window.
+mv "$fx/.claude/projects" "$fx/.claude/projects.away"
+run --window weekly --end 2026-10-05 --dry-run --no-jira --no-insights
+grep -qF "this window starts before the oldest transcript kept" "$(field report)" \
+    || fail "a window with no transcripts was called covered"
+mv "$fx/.claude/projects.away" "$fx/.claude/projects"
+mv "$settings.orig" "$settings"
 
 # ── Insights: one capped call; failure or timeout still yields a report ──
 run --window weekly --end 2026-09-28 --dry-run --no-jira

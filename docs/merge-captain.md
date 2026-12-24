@@ -772,6 +772,17 @@ A `waiting` for `quota` or `review-unavailable` costs nothing; `blocked` with
 - If the repository's ruleset requires an approving review and the repository has no
   `approver = true`, the merge is refused and shows as `blocked`; the captain never
   approves as the owner or as its own `gh` identity (see "The approver App").
+- A `codex` review runs inside `bwrap`: the filesystem holds only the Codex
+  install, certificates, name resolution, a model catalog and one directory for
+  the answer. There is no shell and nothing of the home directory. The login is a
+  temporary copy of `~/.codex/auth.json` with the access token and no refresh
+  token, so a review can neither rotate nor leak the long-lived one; once the
+  access token expires, codex reviews fail until Codex is used normally. The
+  catalog and `--disable` flags remove every tool but `request_user_input`.
+  Because that depends on the release, only `codex-cli 0.180.0` reviews: after an
+  upgrade, list the tools again, then change `CODEX_VERSION`. The answer is read
+  from the `-o` file, never from stdout, and any tool event voids the review. The
+  sandbox shares the host network, which no remaining tool can use.
 - `opencode` reviewers are off by default. Findings, 2026-10-23: a plain
   `opencode run -m opencode/deepseek-v4.1-flash-free 'Reply OK'` works in a
   terminal-like environment, with a benign `OPENCODE_CONFIG_CONTENT`, and with the

@@ -68,8 +68,8 @@ stage = 0
 # Providers a review may run on. A lane on any other provider is excluded from
 # the lane choice, so a review is never assigned to a lane it cannot run. The
 # free opencode models refuse the tool-less invocation a diff review needs, so
-# only claudeAgent is listed.
-providers = ["claudeAgent"]
+# opencode is left out. codex runs in a sandbox with its tools removed.
+providers = ["claudeAgent", "codex"]
 
 [checks]
 # Names of checks whose failure is tolerated. Every other failing check blocks

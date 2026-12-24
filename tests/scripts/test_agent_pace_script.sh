@@ -68,7 +68,7 @@ python3 -I - "$live_policy" "$here/home/dot_config/agents/merge-captain.toml" <<
 import datetime as dt, sys, tomllib
 lanes_file, captain_file = (tomllib.load(open(p, "rb")) for p in sys.argv[1:3])
 lanes = {l["id"]: l for l in lanes_file["lane"]}
-assert captain_file["reviewers"]["providers"] == ["claudeAgent"], "captain review providers changed"
+assert captain_file["reviewers"]["providers"] == ["claudeAgent", "codex"], "captain review providers changed"
 allow = captain_file["authors"]["allow"]
 assert "jdwlabs-release-bot[bot]" in allow and "jdwlabs-release-bot" not in allow, "release bot entry"
 for lane in ("antigravity-gemini-flash", "antigravity-gemini-flash-medium"):

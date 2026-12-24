@@ -94,7 +94,7 @@ APPROVER_IDS, APPROVER_KEY = "approver.json", "approver.key"
 APPROVER_LOGIN = "merge-captain-approver[bot]"
 NO_REVIEW_R0 = "no review required (R0)"
 # Providers this tool can run headless. Which of them a review may use is the [reviewers] config.
-PROVIDERS = ("claudeAgent", "opencode")
+PROVIDERS = ("claudeAgent", "opencode", "codex")
 LIMIT_DEFAULTS = {"max_prs_per_run": 20, "max_dry_prs_per_run": 8, "max_prs_per_repo": 4, "max_reviews_per_run": 2,
                   "max_merges_per_hour": 6, "max_approvals_per_hour": 4, "review_timeout_s": 300, "max_diff_bytes": 150000,
                   "max_verifies_per_run": 10, "max_reverts_per_day": 2}
@@ -1290,6 +1290,69 @@ def child_env(strip):
     return {k: v for k, v in os.environ.items() if not strip.search(k)}
 
 
+# `codex exec` offers no flag that removes its tools, so they are removed by replacing the model catalog that
+# switches them on. Which tools a catalog and these flags leave behind is a property of one release, so any other
+# version is refused until someone has listed its tools again. On this one only `request_user_input` remains,
+# which can neither read nor send anything.
+CODEX_VERSION = "codex-cli 0.180.0"
+CODEX_FEATURES_OFF = ("apps", "shell_tool", "unified_exec", "plugins", "goals", "browser_use", "computer_use",
+                      "multi_agent", "hooks", "image_generation", "sleep_tool", "tool_suggest", "view_image")
+CODEX_CATALOG_ENTRY = {
+    "priority": 1, "visibility": "list", "supported_in_api": True, "supported_reasoning_levels": [],
+    "shell_type": "disabled", "apply_patch_tool_type": None, "experimental_supported_tools": [],
+    "input_modalities": ["text"], "supports_search_tool": False, "tool_mode": "direct",
+    "multi_agent_version": "disabled", "support_verbosity": True, "context_window": 272000,
+    "truncation_policy": {"mode": "tokens", "limit": 10000},
+    "base_instructions": "You review a code diff. Answer exactly as the input asks."}
+CODEX_EVENT_ITEMS = ("agent_message", "reasoning")
+
+
+def codex_binary(path):
+    """The native executable behind a `codex` command; the npm launcher would drag Node into the sandbox."""
+    real = os.path.realpath(path)
+    if not real.endswith(".js"):
+        return real if os.path.isfile(real) else None
+    found = sorted(Path(real).parent.parent.glob("node_modules/@openai/codex-linux-*/vendor/*/bin/codex"))
+    return str(found[0]) if found else None
+
+
+def codex_login(dest):
+    """Write a throwaway copy of the Codex login holding only the short-lived access token. With no refresh token
+    the sandbox cannot rotate the real one, which it could not save, and holds nothing long-lived to leak."""
+    try:
+        with open(HOME / ".codex/auth.json", "rb") as f:
+            tokens = json.load(f)["tokens"]
+        keep = {k: tokens[k] for k in ("id_token", "access_token", "account_id")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    body = {"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": {**keep, "refresh_token": ""},
+            "last_refresh": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    with os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        json.dump(body, f)
+    return True
+
+
+def codex_used_tool(events):
+    """True when the event stream shows anything but the model talking, or cannot be read."""
+    for line in events.splitlines():
+        try:
+            event = json.loads(line)
+            if str(event["type"]).startswith("item.") and event["item"]["type"] not in CODEX_EVENT_ITEMS:
+                return True
+        except (ValueError, KeyError, TypeError):
+            return True
+    return False
+
+
+def read_answer(path):
+    """The file's text, or None. Never follows a link, so the answer cannot be pointed at another file."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8", errors="replace") as f:
+            return f.read(MAX_ANSWER_CHARS + 1)
+    except OSError:
+        return None
+
+
 # Reviewer processes get no GitHub or cloud credentials. claude needs none; opencode gets back only the key
 # its own model's provider reads, so a free-tier model never sees the paid provider's key.
 CLAUDE_STRIP = re.compile(r"TOKEN|SECRET|PASSW|API_KEY|PRIVATE_KEY|CREDENTIAL", re.I)
@@ -1664,6 +1727,8 @@ class Captain:
         self.eval_bin = find_tool("MERGE_CAPTAIN_EVAL", "agent-eval")
         self.claude_bin = find_tool("MERGE_CAPTAIN_CLAUDE", "claude")
         self.opencode_bin = find_tool("MERGE_CAPTAIN_OPENCODE", "opencode", ".local/npm-bin")
+        self.codex_bin = find_tool("MERGE_CAPTAIN_CODEX", "codex", ".local/npm-bin")
+        self.bwrap_bin = find_tool("MERGE_CAPTAIN_BWRAP", "bwrap")
         self.consumed = False
         self.review_calls = 0
         self.started = time.monotonic()
@@ -2392,8 +2457,56 @@ class Captain:
             return ([self.opencode_bin, "run", "-m", model, "Follow the instructions in the input."], env)
         return None, None
 
+    def codex_argv(self, binary, model, box):
+        """The sandboxed call: an empty filesystem but for Codex, certificates, name resolution, the throwaway
+        login, the catalog and one directory for the answer. No shell and nothing of the home directory."""
+        argv = [self.bwrap_bin, "--unshare-all", "--share-net", "--die-with-parent", "--clearenv",
+                "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+                "--ro-bind", os.path.dirname(os.path.dirname(binary)), "/opt/codex",
+                "--ro-bind-try", "/etc/ssl", "/etc/ssl", "--ro-bind-try", "/etc/hosts", "/etc/hosts",
+                "--ro-bind-try", os.path.realpath("/etc/resolv.conf"), "/etc/resolv.conf",
+                "--dir", "/srv/home", "--ro-bind", f"{box}/auth.json", "/srv/home/auth.json",
+                "--ro-bind", f"{box}/catalog.json", "/srv/catalog.json", "--bind", f"{box}/out", "/srv/out",
+                "--dir", "/srv/work", "--chdir", "/srv/work",
+                "--setenv", "HOME", "/srv/home", "--setenv", "CODEX_HOME", "/srv/home",
+                "--", "/opt/codex/bin/codex", "exec", "-m", model, "-s", "read-only", "--skip-git-repo-check",
+                "--ephemeral", "--ignore-user-config", "--ignore-rules", "--strict-config", "--json",
+                "--web-search", "disabled", "--no-subagents", "--no-read-memories",
+                "-c", 'model_catalog_json="/srv/catalog.json"', "-c", 'approval_policy="never"']
+        for feature in CODEX_FEATURES_OFF:
+            argv += ["--disable", feature]
+        return argv + ["-o", "/srv/out/answer", "-"]
+
+    def run_codex(self, model, prompt):
+        binary = codex_binary(self.codex_bin)
+        if binary is None:
+            return "unsupported"
+        version = run_cmd([binary, "--version"], timeout=TOOL_TIMEOUT_S, env={})
+        if not version.ok or version.out.strip() != CODEX_VERSION:
+            log(f"codex is not {CODEX_VERSION}; its tools are unverified, so it does not review")
+            return "unsupported"
+        with tempfile.TemporaryDirectory(prefix="merge-captain-codex-",
+                                         dir=os.environ.get("XDG_RUNTIME_DIR") or None) as box:
+            os.mkdir(f"{box}/out", 0o700)
+            if not codex_login(f"{box}/auth.json"):
+                return "unsupported"
+            with open(f"{box}/catalog.json", "w") as f:
+                json.dump({"models": [{**CODEX_CATALOG_ENTRY, "slug": model, "display_name": model}]}, f)
+            r = run_cmd(self.codex_argv(binary, model, box), stdin=prompt, timeout=self.limits["review_timeout_s"],
+                        cwd=box, env={})
+            answer = read_answer(f"{box}/out/answer")
+        if r.timed_out:
+            return "timeout"
+        if r.rc != 0:
+            return "exit"
+        if codex_used_tool(r.out) or answer is None:
+            return "unreadable"
+        return parse_verdict(answer) or "unreadable"
+
     def run_reviewer(self, provider, model, prompt):
         """(verdict, findings), or a failure label. The prompt travels on stdin only."""
+        if provider == "codex" and provider in self.cfg["providers"]:
+            return self.run_codex(model, prompt)
         argv, env = self.reviewer_argv(provider, model) if provider in self.cfg["providers"] else (None, None)
         if argv is None:
             return "unsupported"

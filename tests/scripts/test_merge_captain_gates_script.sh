@@ -359,6 +359,81 @@ want 0 run
 expect 161 merged "review approve by claude-sonnet"
 [ ! -e "$S/opencode.calls" ] || fail "opencode ran although [reviewers] providers leaves it out"
 grep -q 'record --id a-1 --status interrupted' "$S/eval.log" || fail "a barred lane's assignment was not released" "$(cat "$S/eval.log")"
+# ── The codex reviewer: sandboxed, tool-less, and only a whole JSON answer counts ──
+codex_case() {  # N mode [cfg args]
+    local n="$1" mode="$2"
+    shift 2
+    PROVIDERS='"claudeAgent","codex"' newcase "$@"
+    fx pr "$n"
+    fx class "$n" R1
+    fx pace 1 lane=codex-luna provider=codex model=gpt-6-luna
+    echo "$mode" >"$S/codex.mode"
+}
+codex_case 181 approve
+want 0 run
+expect 181 merged "review approve by codex-luna"
+python3 -I - "$S" "$bin" "$tmp" <<'PY' || fail "codex call" "$(cat "$S/codex.calls")"
+import json, os, sys
+S, bin, tmp = sys.argv[1:4]
+(call,) = [json.loads(x) for x in open(S + "/codex.calls")]
+box = os.path.dirname(call["binds"]["/srv/home/auth.json"])
+want = ["--unshare-all", "--share-net", "--die-with-parent", "--clearenv", "--proc", "/proc", "--dev", "/dev",
+        "--tmpfs", "/tmp", "--ro-bind", tmp, "/opt/codex",
+        "--ro-bind-try", "/etc/ssl", "/etc/ssl", "--ro-bind-try", "/etc/hosts", "/etc/hosts",
+        "--ro-bind-try", os.path.realpath("/etc/resolv.conf"), "/etc/resolv.conf",
+        "--dir", "/srv/home", "--ro-bind", box + "/auth.json", "/srv/home/auth.json",
+        "--ro-bind", box + "/catalog.json", "/srv/catalog.json", "--bind", box + "/out", "/srv/out",
+        "--dir", "/srv/work", "--chdir", "/srv/work",
+        "--setenv", "HOME", "/srv/home", "--setenv", "CODEX_HOME", "/srv/home",
+        "--", "/opt/codex/bin/codex", "exec", "-m", "gpt-6-luna", "-s", "read-only", "--skip-git-repo-check",
+        "--ephemeral", "--ignore-user-config", "--ignore-rules", "--strict-config", "--json",
+        "--web-search", "disabled", "--no-subagents", "--no-read-memories",
+        "-c", 'model_catalog_json="/srv/catalog.json"', "-c", 'approval_policy="never"']
+for f in ("apps", "shell_tool", "unified_exec", "plugins", "goals", "browser_use", "computer_use", "multi_agent",
+          "hooks", "image_generation", "sleep_tool", "tool_suggest", "view_image"):
+    want += ["--disable", f]
+want += ["-o", "/srv/out/answer", "-"]
+assert call["argv"] == want, call["argv"]
+# Python itself adds LC_CTYPE in an empty environment; nothing may come from the captain.
+assert set(call["env"]) <= {"LC_CTYPE"}, call["env"]
+assert "BEGIN-DATA-" in call["stdin"]
+assert call["auth"]["tokens"] == {"id_token": "idt", "access_token": "act", "account_id": "acc", "refresh_token": ""}
+assert call["auth"]["OPENAI_API_KEY"] is None and call["auth_mode"] == "0o600", call["auth"]
+(m,) = call["catalog"]["models"]
+assert (m["slug"], m["shell_type"], m["apply_patch_tool_type"], m["tool_mode"]) == ("gpt-6-luna", "disabled", None, "direct")
+assert m["experimental_supported_tools"] == [] and m["input_modalities"] == ["text"] and not m["supports_search_tool"]
+assert not os.path.exists(box), "the login copy outlived the review"
+PY
+codex_case 182 changes
+want 0 run
+expect 182 blocked "review changes"
+grep -q CODEXFINDING "$S/posted_182.txt" || fail "codex finding missing from the comment"
+pr=183
+for mode in exit empty missing malformed tool badevents symlink; do
+    codex_case "$pr" "$mode"
+    want 0 run
+    expect "$pr" waiting review-unavailable
+    [ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "codex $mode was treated as approval"
+    pr=$((pr + 1))
+done
+codex_case 190 sleep review_timeout_s=1
+want 0 run
+expect 190 waiting review-unavailable
+grep -q -- '--note review timeout' "$S/eval.log" || fail "a codex timeout must be recorded as one" "$(cat "$S/eval.log")"
+# An unverified release, or a login without an access token, is never run.
+codex_case 191 approve
+echo "codex-cli 0.181.0" >"$S/codex.version"
+want 0 run
+expect 191 waiting review-unavailable
+[ ! -e "$S/codex.calls" ] || fail "an unverified codex release was run"
+codex_case 192 approve
+mv "$tmp/home/.codex/auth.json" "$tmp/auth.keep"
+echo '{"tokens":{}}' >"$tmp/home/.codex/auth.json"
+want 0 run
+expect 192 waiting review-unavailable
+[ ! -e "$S/codex.calls" ] || fail "codex ran without a login"
+mv "$tmp/auth.keep" "$tmp/home/.codex/auth.json"
+
 # Provider keys go only to the provider that reads them.
 PROVIDERS='"claudeAgent","opencode"' newcase
 fx pr 162
@@ -408,7 +483,7 @@ expect 166 waiting no-review-lane
     fail "R2 must not retry with --allow-same-family" "$(cat "$S/pace.log")"
 # The config rejects a provider the captain cannot run.
 newcase
-PROVIDERS='"codex"' cfg
+PROVIDERS='"bogus"' cfg
 want 1 status
 grep -q '^error: .*providers' "$out" || fail "an unsupported provider in the config" "$(cat "$out")"
 

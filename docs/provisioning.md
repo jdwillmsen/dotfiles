@@ -74,10 +74,17 @@ and the user manager (T3 Code and every other agent) keeps running.
 | `ManagedOOMMemoryPressure=auto` | `user@<uid>.service` | Stops `systemd-oomd` choosing victims from the user manager, its own `init.scope` included. |
 | `Restart=always` | `user@<uid>.service` | Brings the manager back if it dies anyway. Linger only starts it at boot. |
 
-On the 16 GB VM: agents 9.8e9 bytes, user 13.4e9. That leaves about 3.6e9 under
-the user cap for T3 Code (about 1.4e9), the manager and shells, and 3.3e9
-outside it for system services, compressed swap and the kernel. The script
-derives the agents cap from `MemTotal`, so run it again after a VM resize.
+In 1e9 bytes, by VM size:
+
+| VM | Agents cap | User cap | Left under the user cap | Left outside it |
+|---|---|---|---|---|
+| 16 GB | 9.8 | 14.2 | 4.5 | 2.5 |
+| 20 GB | 14.1 | 17.9 | 3.8 | 3.2 |
+
+The room under the user cap is for T3 Code (2.3 at its peak), the manager and
+shells. The room outside it is for system services, compressed swap and the
+kernel. The script writes the agents cap as a fixed size taken from `MemTotal`,
+so run it again after a VM resize.
 
 A host whose agents cap would be under one agent's 4 GiB (RAM below 9 GiB) gets
 no caps, only `Restart=always` and `ManagedOOMMemoryPressure=auto`, and loses any
@@ -131,7 +138,8 @@ Not covered:
 
 Run it when few agents are working. Nothing is restarted, but the caps reach
 running agents at once, so one already over a cap is killed or starts swapping.
-The byte limits below suit a 16 GB host; scale them for another size. Where
+The byte limits below suit a 16 GB host. On 20 GB use 13000000000 for `$u` and
+11500000000 for `$t`; the per-agent and swap limits stay the same. Where
 `systemctl is-active systemd-oomd` says `inactive`, skip the `oomctl` steps.
 The script overwrites any earlier `50-oom-recovery.conf`. On a host too small for
 the caps, such as devbox2, skip the checks below: run the script and confirm it
@@ -159,8 +167,8 @@ and the agents' cap.
 Verify (abort and roll back on any miss):
 
 ```bash
-cat $u/memory.max $u/memory.swap.max   # about 13.4e9, then 6442450944
-cat $t/memory.max $t/memory.swap.max   # about 9.8e9, then 4294967296
+cat $u/memory.max $u/memory.swap.max   # about 14.2e9 on 16 GB, 17.9e9 on 20 GB, then 6442450944
+cat $t/memory.max $t/memory.swap.max   # about 9.8e9 on 16 GB, 14.1e9 on 20 GB, then 4294967296
 for s in "$t"/app-t3code-agents.slice/*/*.scope; do cat $s/memory.max; done  # 4294967296
 systemctl --user show t3code.service -p MainPID   # unchanged
 devbox-health | grep -E 'agent|soft'   # all ok

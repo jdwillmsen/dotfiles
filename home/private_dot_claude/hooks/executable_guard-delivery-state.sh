@@ -599,32 +599,35 @@ check_segment() {
 # agent they would point the captain at a program or a directory of its choosing, so a command that assigns one, inline
 # or through export, env, declare, python, perl, ruby or node, is refused. Reading one (grep, rg, echo) is harmless and
 # stays allowed.
-ASSIGNS_OVERRIDE='MERGE_CAPTAIN_[A-Za-z0-9_]*[[:space:]"'"'"']*[+]?='
+MC_NAMES='MERGE_CAPTAIN_[A-Za-z0-9_]*'
+# The captain also refuses its credentials when one of these is set. Unrelated commands set them all the time, so they
+# are judged only in a command that names the captain.
+ALSO_NAMES='XDG_CONFIG_HOME|XDG_STATE_HOME|AGENT_EVAL_STATE|AGENT_PACE_LANES|AGENT_EVAL_LANES'
 # export, env and friends only count as the command being run (start of a line or segment, or after ; & | ( { ! a
 # backtick, then/do/else, or a quote opening a -c script), so grepping for the word "export" alongside a variable name
 # is a read, not an assignment. Judged per segment as well as on the whole line: ^ only means the start of the string.
-EXPORTS_WORD='(^|[;&|({!`]|[[:space:]]-[a-z]*c[[:space:]]+["'"'"']|(^|[[:space:]])(then|do|else|elif)[[:space:]])[[:space:]]*(command[[:space:]]+|exec[[:space:]]+|sudo[[:space:]]+)?(export|declare|typeset|readonly|env|setenv)([^[:alnum:]_]|$)'
-# Other languages' ways of setting a variable for a child: python (update, setdefault, a subscript assignment, putenv),
-# perl and ruby (%ENV), node (process.env), and any env=/env: option naming one. Reading one (os.environ.get, a
-# subscript read) is not here.
-SETS_ENV_WORD='os[.]environ[.](update|setdefault|pop|clear|__setitem__)|os[.]environ[[:space:]]*=|os[.](putenv|unsetenv)|[$]ENV[{[]|(^|[^[:alnum:]_])ENV[{[]|putenv|setenv|process[.]env|(^|[^[:alnum:]_])env[[:space:]]*[=:]|[[][[:space:]]*["'"'"']MERGE_CAPTAIN_[A-Za-z0-9_]*["'"'"'][[:space:]]*[]][[:space:]]*[+]?=([^=]|$)'
+EXPORTS_WORD='(^|[;&|({!`]|[[:space:]]-[a-z]*c[[:space:]]+["'"'"']|(^|[[:space:]])(then|do|else|elif)[[:space:]])[[:space:]]*((command|exec|sudo|builtin|time([[:space:]]+-p)?)[[:space:]]+)*(export|declare|typeset|readonly|env|setenv|local[[:space:]]+-[A-Za-z]*x[A-Za-z]*)([^[:alnum:]_]|$)'
+# Under allexport every variable a builtin fills is exported.
+ALLEXPORT='(^|[;&|({[:space:]])set[[:space:]]+(-[A-Za-z]*a[A-Za-z]*|-o[[:space:]]+allexport)([[:space:];&|)}]|$)'
+FILLS='(^|[;&|({[:space:]])(read|mapfile|readarray|getopts|for|printf[[:space:]]+-v)[[:space:]]([^;&|]*[[:space:]])?["'"'"']?'
+# Other languages' ways of setting a variable for a child: python (update, setdefault, a merge or subscript assignment,
+# putenv, the exec and spawn calls that take an environment), perl and ruby (%ENV), node (process.env), and any
+# env=/env: option naming one. Reading one (os.environ.get, a subscript read) is not here.
+SETS_ENV_WORD='environ[.](update|setdefault|pop|clear|__setitem__)|environ[[:space:]]*[|]=|os[.]environ[[:space:]]*=|os[.](putenv|unsetenv)|(exec[lv]p?e|spawn[lv]p?e|posix_spawnp?)[[:space:]]*[(]|[$]ENV[{[]|(^|[^[:alnum:]_])ENV[{[]|putenv|setenv|process[.]env|(^|[^[:alnum:]_])env[[:space:]]*[=:]|[[][[:space:]]*["'"'"']('"$MC_NAMES|$ALSO_NAMES"')["'"'"'][[:space:]]*[]][[:space:]]*[+]?=([^=]|$)'
 deny_override() {
     {
         echo "guard-delivery-state: blocked Bash on ${1:0:200}"
-        echo "MERGE_CAPTAIN_* variables redirect the merge captain's tools and directories. An agent may not set"
-        echo "them; run the tool as it is."
+        echo "MERGE_CAPTAIN_* variables redirect the merge captain's tools and directories, and it refuses its"
+        echo "credentials when ${ALSO_NAMES//|/, } is set. An agent may not set them; run the tool as it is."
     } >&2
     exit 2
 }
 
+SPLIT=""
 # A line of commands, split wherever the shell would start a new one: newlines, ; && || | |& and a lone & (which
 # backgrounds the command before it). The & of >&, &> and 2>&1 is part of a redirect, so it is set aside first.
-check_command() {
-    local cmd=$1 seg
-    if [[ $cmd == *MERGE_CAPTAIN_* ]] &&
-        { [[ $cmd =~ $ASSIGNS_OVERRIDE ]] || [[ $cmd =~ $EXPORTS_WORD ]] || [[ $cmd =~ $SETS_ENV_WORD ]]; }; then
-        deny_override "$cmd"
-    fi
+split_commands() {
+    local cmd=$1
     cmd=${cmd//>|/>}
     cmd=${cmd//>&/$'\x02'}
     cmd=${cmd//&>/$'\x03'}
@@ -637,11 +640,32 @@ check_command() {
     cmd=${cmd//(/$'\n'}
     cmd=${cmd//)/$'\n'}
     cmd=${cmd//$'\x02'/>&}
-    cmd=${cmd//$'\x03'/&>}
+    SPLIT=${cmd//$'\x03'/&>}
+}
+
+# True when the command sets one of the variables above.
+sets_override() {
+    local cmd=$1 names=$MC_NAMES seg
+    if [[ $cmd == *merge-captain* ]]; then names+="|$ALSO_NAMES"; fi
+    [[ $cmd =~ $names ]] || return 1
+    if [[ $cmd =~ ($names)[[:space:]\"\']*[+]?= || $cmd =~ $SETS_ENV_WORD ]]; then return 0; fi
+    if [[ $cmd =~ $ALLEXPORT && $cmd =~ $FILLS($names) ]]; then return 0; fi
+    if [[ $cmd =~ $MC_NAMES && $cmd =~ $EXPORTS_WORD ]]; then return 0; fi
+    split_commands "$cmd"
+    while IFS= read -r seg; do
+        if [[ $seg =~ $names && $seg =~ $EXPORTS_WORD ]]; then return 0; fi
+    done <<<"$SPLIT"
+    return 1
+}
+
+check_command() {
+    local cmd=$1 seg
+    if sets_override "$cmd"; then deny_override "$cmd"; fi
+    split_commands "$cmd"
+    cmd=$SPLIT
     while IFS= read -r seg; do
         if [[ -z $seg ]]; then continue; fi
         if token_mentions "$seg" && ! token_exempt "$seg"; then deny_token "Bash" "$seg"; fi
-        if [[ $seg == *MERGE_CAPTAIN_* && $seg =~ $EXPORTS_WORD ]]; then deny_override "$seg"; fi
         check_segment "$seg"
     done <<<"$cmd"
 }

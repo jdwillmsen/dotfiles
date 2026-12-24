@@ -106,7 +106,10 @@ STUB
 cat >"$tmp/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 echo "systemctl $*" >>"$WATCH_CALLS"
-case "$*" in *is-active*) exit "$SLICE_STATE" ;; esac
+case "$*" in
+    *is-active*) exit "$SLICE_STATE" ;;
+    *ControlGroup*) echo /user.slice/user-4242.slice/app-t3code-agents.slice ;;
+esac
 STUB
 chmod +x "$tmp/bin/oomctl" "$tmp/bin/systemctl"
 
@@ -119,8 +122,10 @@ run_watch() {
 rearm='systemctl --user set-property --runtime app-t3code-agents.slice ManagedOOMMemoryPressure=kill'
 run_watch 0 '	Path: /user.slice/user-4242.slice/user@4242.service'
 grep -qxF "$rearm" "$tmp/watch_calls" || fail "lost watch was not re-armed"
-run_watch 0 '	Path: /user.slice/x/app-t3code-agents.slice'
+run_watch 0 '	Path: /user.slice/user-4242.slice/app-t3code-agents.slice'
 if grep -q set-property "$tmp/watch_calls"; then fail "re-armed a watch that was there"; fi
+run_watch 0 '	Path: /user.slice/user-7.slice/app-t3code-agents.slice'
+grep -qxF "$rearm" "$tmp/watch_calls" || fail "another user's watch counted as ours"
 run_watch 3 ''
 if grep -q set-property "$tmp/watch_calls"; then fail "armed a slice that is not running"; fi
 

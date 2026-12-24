@@ -102,7 +102,8 @@ at once or stall):
 
 ```bash
 u=/sys/fs/cgroup/user.slice/user-$(id -u).slice
-grep '^anon ' $u/memory.stat          # under 10000000000
+lim=$(awk '/^MemTotal:/{c=int($2*1024*0.9); print (c<1e10?c:1e10)}' /proc/meminfo)
+awk -v l="$lim" '$1=="anon"{print ($2<l?"ok":"OVER")}' $u/memory.stat  # ok
 cat $u/memory.swap.current            # under 4000000000
 cat $u/user@$(id -u).service/app.slice/app-t3code.slice/app-t3code-agents.slice/memory.swap.current  # under 3000000000
 systemctl --user show t3code.service -p MainPID   # note it
@@ -146,6 +147,7 @@ Expected within about two minutes: the command is killed, the journal says
 ```bash
 uid=$(id -u)
 sudo systemctl disable --now oomd-watch-agents.timer
+sudo systemctl stop oomd-watch-agents.service  # a run in flight would re-arm
 sudo rm /etc/systemd/system/oomd-watch-agents.{service,timer} /usr/local/lib/devbox/oomd-watch-agents
 sudo rm /etc/systemd/system/user@$uid.service.d/50-oom-recovery.conf \
   /etc/systemd/system/user-$uid.slice.d/50-oom-containment.conf \

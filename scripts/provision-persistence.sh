@@ -81,7 +81,9 @@ cat >"$watch_bin" <<'EOF'
 #!/bin/sh
 slice=app-t3code-agents.slice
 systemctl --user is-active --quiet "$slice" || exit 0
-oomctl | grep -q "/$slice\$" && exit 0
+# Matched on the whole path: another user's slice has the same name.
+cgroup=$(systemctl --user show "$slice" -p ControlGroup --value)
+oomctl | grep -q "Path: $cgroup\$" && exit 0
 echo "systemd-oomd is not watching $slice, re-arming"
 exec systemctl --user set-property --runtime "$slice" ManagedOOMMemoryPressure=kill
 EOF

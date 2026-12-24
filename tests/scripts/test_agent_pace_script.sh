@@ -5,7 +5,10 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 pace="$here/home/dot_local/bin/executable_agent-pace"
-policy="$here/home/dot_config/agents/lanes.toml"
+# The assertions below depend on particular lanes and shares, so they read a
+# fixed copy; the live policy is loaded once on its own.
+policy="$here/tests/scripts/fixtures/lanes.toml"
+live_policy="$here/home/dot_config/agents/lanes.toml"
 
 fail() {
     echo "FAIL: $1"
@@ -55,6 +58,10 @@ j = json.load(open(sys.argv[1]))
 assert eval(sys.argv[2]), sys.argv[2]
 PY
 }
+
+# Loading it is what rejects a bad value; the shares are meant to read as percentages.
+AGENT_PACE_LANES="$live_policy" run 0 shares --json
+check 'sum(l["share"] for l in j["lanes"]) == 100' "live lanes.toml shares must sum to 100"
 
 # quota AGE_MIN FIVE_PCT FIVE_RESETS_H SEVEN_PCT SEVEN_RESETS_DAYS: one reading, AGE_MIN old.
 quota() {

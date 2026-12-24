@@ -1,7 +1,5 @@
 {
   "permissions": {
-    "defaultMode": "default",
-    "disableAutoMode": "disable",
-    "disableBypassPermissionsMode": "disable"
+    "defaultMode": "auto"
   }
 }

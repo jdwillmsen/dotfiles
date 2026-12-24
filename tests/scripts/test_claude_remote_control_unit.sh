@@ -9,13 +9,14 @@ fail() {
     exit 1
 }
 
-# Prompts are the only thing between a remote session and this user's access.
+# Sessions start in auto mode, where the classifier stands in for prompts;
+# bypass is left selectable, so neither lock may come back unnoticed.
 exec_line="$(grep '^ExecStart=' "$unit")"
-grep -q -- '--permission-mode default ' <<<"$exec_line" || fail "the unit must start sessions with prompts on"
+grep -q -- '--permission-mode auto ' <<<"$exec_line" || fail "the unit must start sessions in auto mode"
 grep -q -- '--settings %h/.config/claude-remote-control/settings.json$' <<<"$exec_line" ||
     fail "the unit must pass the settings file"
-jq -e '.permissions.defaultMode == "default" and .permissions.disableAutoMode == "disable" and .permissions.disableBypassPermissionsMode == "disable"' \
-    "$settings" >/dev/null || fail "the settings file must keep prompts on and auto and bypass off"
+jq -e '.permissions == {defaultMode: "auto"}' "$settings" >/dev/null ||
+    fail "the settings file must start sessions in auto mode and lock no mode out"
 
 # Exposing a machine is decided per machine, never by an apply.
 if grep -l 'claude-remote-control' "$here"/home/run_*; then

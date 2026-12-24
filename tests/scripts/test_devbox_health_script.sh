@@ -33,7 +33,7 @@ SEALED="$bin:$sysbin"
 # the third case — present but unaskable.
 KNOBS=(TAILSCALED_STATE BACKEND RUNSSH PREFS_OK LINGER LINGER_OK USER_BUS
     HAVE_T3 HAVE_TIMER T3_ACTIVE T3_ENABLED TIMER_ACTIVE TIMER_ENABLED
-    HAVE_SSHSOCK SSHSOCK HAVE_SSHSVC SSHSVC SS_OK PORT_UP LISTEN_ADDR HTTP_CODE)
+    CAP SOFT SCOPE_MAX HAVE_SSHSOCK SSHSOCK HAVE_SSHSVC SSHSVC SS_OK PORT_UP LISTEN_ADDR HTTP_CODE)
 
 write_stubs() {
     cat >"$bin/systemctl" <<'EOF'
@@ -42,6 +42,10 @@ args="$*"
 case "$args" in
     *"--user is-system-running"*) echo "${USER_BUS:-running}" ;;
     *"is-active tailscaled"*) echo "${TAILSCALED_STATE:-active}" ;;
+    *"show app-t3code.slice "*) echo "${CAP:-9000}" ;;
+    *"show app-t3code-agents.slice "*) echo "${SOFT:-9600}" ;;
+    *"list-units --type=scope"*) echo "t3code-claude-1.scope loaded active running x" ;;
+    *"show t3code-claude-1.scope "*) echo "${SCOPE_MAX:-4000}" ;;
     *"cat t3code.service"*)   [ "${HAVE_T3:-1}" = 1 ] || exit 1 ;;
     *"cat t3-session-expiry.timer"*) [ "${HAVE_TIMER:-1}" = 1 ] || exit 1 ;;
     *"is-active t3code.service"*)  echo "${T3_ACTIVE:-active}" ;;
@@ -92,7 +96,7 @@ write_stubs
 linger_dir="$tmp/linger"; mkdir -p "$linger_dir"
 
 run() {  # run -> stdout+stderr of the script, sets RC
-    local envargs=(PATH="$SEALED" HOME="$tmp/home" DEVBOX_HEALTH_LINGER_DIR="$linger_dir") k
+    local envargs=(PATH="$SEALED" HOME="$tmp/home" DEVBOX_HEALTH_LINGER_DIR="$linger_dir" DEVBOX_HEALTH_ETC="$tmp/etc") k
     [ "${NO_USER:-0}" = 1 ] || envargs+=(USER=tester)
     for k in "${KNOBS[@]}"; do envargs+=("$k=${!k-}"); done
     set +e
@@ -120,6 +124,19 @@ run
 has "failed=0" || fail "healthy machine should report failed=0" "$OUT"
 has "undetermined=0" || fail "healthy machine should report undetermined=0" "$OUT"
 has "all good" || fail "healthy machine should say all good" "$OUT"
+
+has "skip  agent memory caps" || fail "unprovisioned caps should skip" "$OUT"
+
+# ── memory containment, once provisioned ──
+mkdir -p "$tmp/etc/systemd/user/app-t3code.slice.d"
+: >"$tmp/etc/systemd/user/app-t3code.slice.d/50-oom-containment.conf"
+run
+[ "$RC" -eq 0 ] || fail "capped agents should pass" "$OUT"
+for broken in CAP=infinity CAP=9999 SOFT=infinity SCOPE_MAX=infinity; do
+    export "${broken?}"; run; unset "${broken%%=*}"
+    [ "$RC" -eq 1 ] || fail "$broken must fail" "$OUT"
+done
+rm -r "$tmp/etc"
 
 # ── the outage this script was written to catch ──
 T3_ACTIVE=inactive run

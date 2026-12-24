@@ -21,8 +21,9 @@ grep -q 'TARGET_USER' "$script" || fail "no TARGET_USER override"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin" "$tmp/root/run/user/4242/systemd"
+mkdir -p "$tmp/bin" "$tmp/root/run/user/4242/systemd" "$tmp/root/proc"
 : >"$tmp/root/run/user/4242/systemd/private"
+echo 'MemTotal:       16375584 kB' >"$tmp/root/proc/meminfo"
 
 # Root-touching commands are stubs that record their argv, so the script runs
 # end to end without root and the assertions are on what it wrote and asked for.
@@ -31,11 +32,19 @@ cat >"$tmp/bin/id" <<'STUB'
 if [ "$*" = -u ]; then echo 0; else echo 4242; fi
 STUB
 for c in loginctl systemctl runuser; do
-    printf '#!/usr/bin/env bash\necho "%s $*" >>"%s"\n' "$c" "$tmp/calls" >"$tmp/bin/$c"
+    cat >"$tmp/bin/$c" <<STUB
+#!/usr/bin/env bash
+echo "$c \$*" >>"$tmp/calls"
+case "\$*" in *daemon-reload) echo "files=\$(find "$tmp/root/etc" -type f | wc -l)" >>"$tmp/calls" ;; esac
+STUB
 done
 chmod +x "$tmp/bin/"*
 
-PATH="$tmp/bin:$PATH" ROOT="$tmp/root" TARGET_USER=someone bash "$script" >"$tmp/out"
+run_script() {
+    : >"$tmp/calls"
+    PATH="$tmp/bin:$PATH" ROOT="$tmp/root" TARGET_USER=someone bash "$script" >"$tmp/out"
+}
+run_script
 
 check_file() {
     local path="$tmp/root/$1" diff_out
@@ -50,83 +59,39 @@ ManagedOOMMemoryPressure=auto
 WANT
 check_file 'etc/systemd/system/user-4242.slice.d/50-oom-containment.conf' <<'WANT'
 [Slice]
-MemoryMax=90%
+MemoryMax=80%
 MemorySwapMax=6G
 WANT
-check_file 'etc/systemd/user/app-t3code-agents.slice.d/50-oom-containment.conf' <<'WANT'
+# 16375584 kB less 6G is above half of it; 512M below that is 9335M.
+check_file 'etc/systemd/user/app-t3code.slice.d/50-oom-containment.conf' <<'WANT'
 [Slice]
+MemoryMax=9335M
 MemorySwapMax=4G
-ManagedOOMMemoryPressure=kill
 WANT
-check_file 'etc/systemd/system/oomd-watch-agents.service' <<'WANT'
-[Unit]
-Description=Re-arm systemd-oomd's watch on the agents slice
-
-[Service]
-Type=oneshot
-User=someone
-Environment=XDG_RUNTIME_DIR=/run/user/4242
-ExecStart=/usr/local/lib/devbox/oomd-watch-agents
-LogLevelMax=notice
-WANT
-check_file 'etc/systemd/system/oomd-watch-agents.timer' <<'WANT'
-[Unit]
-Description=Check every minute that systemd-oomd still watches the agents slice
-
-[Timer]
-OnActiveSec=5s
-OnUnitActiveSec=1min
-AccuracySec=5s
-
-[Install]
-WantedBy=timers.target
+check_file 'etc/systemd/user/t3code-.scope.d/50-oom-containment.conf' <<'WANT'
+[Scope]
+MemoryMax=4G
+MemorySwapMax=1G
 WANT
 
-written=$(cd "$tmp/root" && find etc usr -type f | wc -l)
-[ "$written" = 6 ] || fail "expected 6 files, got $written"
+written=$(cd "$tmp/root" && find etc -type f | wc -l)
+[ "$written" = 4 ] || fail "expected 4 files, got $written"
 
-# Both managers must load their files before the timer arms the watch.
+# Both managers reload, and only once every file is in place.
 want_calls='systemctl daemon-reload
+files=4
 runuser -u someone -- env XDG_RUNTIME_DIR=/run/user/4242 systemctl --user daemon-reload
-systemctl enable --now oomd-watch-agents.timer'
-got_calls=$(grep -E 'daemon-reload|enable --now' "$tmp/calls")
-[ "$got_calls" = "$want_calls" ] || fail "reload/enable calls wrong" "$got_calls"
-if grep -qE 'systemctl (--user )?([a-z-]+-)?(re)?(start|stop|kill) ' "$tmp/calls"; then
+files=4'
+got_calls=$(grep -E 'daemon-reload|^files=' "$tmp/calls")
+[ "$got_calls" = "$want_calls" ] || fail "reload calls wrong" "$got_calls"
+if grep -qE '(^| )(start|stop|restart|try-restart|reload-or-restart|kill|isolate)( |$)' "$tmp/calls"; then
     fail "must not restart or stop anything live" "$(cat "$tmp/calls")"
 fi
 
-watch="$tmp/root/usr/local/lib/devbox/oomd-watch-agents"
-[ -x "$watch" ] || fail "watch script is not executable"
-shellcheck -s sh "$watch"
-cat >"$tmp/bin/oomctl" <<'STUB'
-#!/usr/bin/env bash
-echo "Memory Pressure Monitored CGroups:"
-cat "$OOMCTL_PATHS"
-STUB
-cat >"$tmp/bin/systemctl" <<'STUB'
-#!/usr/bin/env bash
-echo "systemctl $*" >>"$WATCH_CALLS"
-case "$*" in
-    *is-active*) exit "$SLICE_STATE" ;;
-    *ControlGroup*) echo /user.slice/user-4242.slice/app-t3code-agents.slice ;;
-esac
-STUB
-chmod +x "$tmp/bin/oomctl" "$tmp/bin/systemctl"
-
-run_watch() {
-    : >"$tmp/watch_calls"
-    printf '%s\n' "$2" >"$tmp/paths"
-    PATH="$tmp/bin:$PATH" SLICE_STATE="$1" OOMCTL_PATHS="$tmp/paths" \
-        WATCH_CALLS="$tmp/watch_calls" "$watch" >/dev/null
-}
-rearm='systemctl --user set-property --runtime app-t3code-agents.slice ManagedOOMMemoryPressure=kill'
-run_watch 0 '	Path: /user.slice/user-4242.slice/user@4242.service'
-grep -qxF "$rearm" "$tmp/watch_calls" || fail "lost watch was not re-armed"
-run_watch 0 '	Path: /user.slice/user-4242.slice/app-t3code-agents.slice'
-if grep -q set-property "$tmp/watch_calls"; then fail "re-armed a watch that was there"; fi
-run_watch 0 '	Path: /user.slice/user-7.slice/app-t3code-agents.slice'
-grep -qxF "$rearm" "$tmp/watch_calls" || fail "another user's watch counted as ours"
-run_watch 3 ''
-if grep -q set-property "$tmp/watch_calls"; then fail "armed a slice that is not running"; fi
+# On a small box half of RAM is the larger figure.
+echo 'MemTotal:        8388608 kB' >"$tmp/root/proc/meminfo"
+run_script
+grep -qx 'MemoryMax=3584M' "$tmp/root/etc/systemd/user/app-t3code.slice.d/50-oom-containment.conf" ||
+    fail "cap must stay below half of RAM on a small box"
 
 echo "PASS"

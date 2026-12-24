@@ -126,6 +126,33 @@ for unit in t3code.service t3-session-expiry.timer; do
     fi
 done
 
+# Memory containment fails silently: a renamed T3 Code unit, or a changed soft
+# limit, leaves agents uncapped or stalled and nothing else says so.
+caps_file="${DEVBOX_HEALTH_ETC:-/etc}/systemd/user/app-t3code.slice.d/50-oom-containment.conf"
+is_bytes() { case "$1" in '' | *[!0-9]*) return 1 ;; esac; }
+prop() { systemctl --user show "$1" -p "$2" --value 2>/dev/null; }
+if [ ! -e "$caps_file" ]; then
+    note "agent memory caps" "not provisioned — see scripts/provision-persistence.sh"
+elif [ "$user_bus" = down ]; then
+    unkn "agent memory caps" "user systemd bus unreachable (${bus_state:-no answer})"
+else
+    cap="$(prop app-t3code.slice MemoryMax)"
+    soft="$(prop app-t3code-agents.slice MemoryHigh)"
+    if ! is_bytes "$soft"; then
+        # T3 Code sets it at every start, so none means the slice it uses moved.
+        chk "agents slice" present missing
+    elif is_bytes "$cap" && [ "$cap" -lt "$soft" ]; then
+        chk "all-agent cap below soft limit" yes yes
+    else
+        chk "all-agent cap below soft limit" yes "no (cap=$cap soft=$soft)"
+    fi
+    uncapped=0
+    for unit in $(systemctl --user list-units --type=scope --plain --no-legend 't3code-*' 2>/dev/null | awk '{print $1}'); do
+        is_bytes "$(prop "$unit" MemoryMax)" || uncapped=$((uncapped + 1))
+    done
+    chk "uncapped agent scopes" 0 "$uncapped"
+fi
+
 # Debian ships ssh.socket even where sshd is service-activated, so presence of
 # a unit says nothing — what matters is whether any of them starts SSH at boot.
 ssh_unit=""; ssh_state=""

@@ -70,7 +70,7 @@ and the user manager (T3 Code and every other agent) keeps running.
 |---|---|---|
 | `MemoryMax=4G`, `MemorySwapMax=1G` | every `t3code-*.scope` | An agent that runs away, builds included, hits its own cap and the kernel kills inside it. |
 | `MemoryMax=` 512 MiB under T3's `MemoryHigh`, `MemorySwapMax=4G` | `app-t3code.slice` | Bounds all agents together. |
-| `MemoryMax=80%`, `MemorySwapMax=6G` | `user-<uid>.slice` | Backstop for shells and services outside the agents. |
+| `MemoryMax=85%`, `MemorySwapMax=6G` | `user-<uid>.slice` | Backstop for shells and services outside the agents. |
 | `ManagedOOMMemoryPressure=auto` | `user@<uid>.service` | Stops `systemd-oomd` choosing victims from the user manager, its own `init.scope` included. |
 | `Restart=always` | `user@<uid>.service` | Brings the manager back if it dies anyway. Linger only starts it at boot. |
 

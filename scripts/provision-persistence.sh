@@ -84,7 +84,7 @@ else
     mkdir -p "${user_caps%/*}"
     cat >"$user_caps" <<'EOF'
 [Slice]
-MemoryMax=80%
+MemoryMax=85%
 MemorySwapMax=6G
 EOF
 

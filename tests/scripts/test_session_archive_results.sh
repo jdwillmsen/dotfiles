@@ -16,6 +16,7 @@ for os in darwin win32; do
 done
 
 sessions
+mkdir "$HOME/.claude/x.key"; echo chat >"$HOME/.claude/x.key/a.jsonl"
 mkdir -p "$tmp/repo" "$conf"
 echo login >"$conf/$host.login"; echo key >"$conf/repository.key"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=test \
@@ -113,11 +114,11 @@ if [ "\$1" = snapshots ]; then
     exit
 fi
 "$real" "\$@" || exit
-[ "\$1" != restore ] || rm "\$4$HOME/.claude/projects/p/new.jsonl"
+[ "\$1" != restore ] || rm "\$4$HOME/.claude/projects/p/new.jsonl" "\$4$HOME/.claude/x.key/a.jsonl"
 SH
 rm -rf "$tmp/r-damage"
 SESSION_ARCHIVE_RESTIC="$tmp/bin/damage" expect 1 restore-test --target "$tmp/r-damage"
-has "problems: 1"; has "not in the archive: ~/.claude/projects/p/new.jsonl"
+has "problems: 2"; has "not in the archive: ~/.claude/x.key/a.jsonl"; has "not in the archive: ~/.claude/projects/p/new.jsonl"
 expect 0 restore-test --target "$tmp/r-last"; has "1 databases ok"; expect 0
 
 # ── the only snapshot is too old ──

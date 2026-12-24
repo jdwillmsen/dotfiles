@@ -13,6 +13,8 @@ fail() {
 # machineRole=gaming --promptBool installDevTooling=false`. chez_init passes
 # that same flag set, and stdin is closed here so a prompt the flags missed
 # fails init instead of waiting on a terminal nobody is at.
+# The CI rules would hide the role difference this test is about.
+unset CI
 cfg="$(chez_init gaming </dev/null)" || fail "gaming config must render with no TTY"
 out="$(chez_tmpl "$cfg" '{{ .machineRole }}:{{ .isEphemeral }}:{{ .installDevTooling }}')"
 [ "$out" = "gaming:false:false" ] || fail "gaming config data got '$out'"

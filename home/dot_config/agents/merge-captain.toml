@@ -69,7 +69,7 @@ stage = 0
 # the lane choice, so a review is never assigned to a lane it cannot run. The
 # free opencode models refuse the tool-less invocation a diff review needs, so
 # only claudeAgent is listed.
-providers = ["claudeAgent"]
+providers = ["claudeAgent", "codex"]
 
 [checks]
 # Names of checks whose failure is tolerated. Every other failing check blocks
@@ -80,7 +80,7 @@ ignore = []
 # Only pull requests opened by these logins are touched. A bot is spelled with
 # its [bot] suffix whether gh reports it as app/name or name[bot]; a name
 # without the suffix matches a person only.
-allow = ["jdwillmsen", "jdwlabs-agent-bot[bot]", "renovate[bot]", "dependabot[bot]"]
+allow = ["jdwillmsen", "jdwlabs-agent-bot[bot]", "jdwlabs-release-bot[bot]", "renovate[bot]", "dependabot[bot]"]
 
 [[repo]]
 name = "jdwillmsen/dotfiles"

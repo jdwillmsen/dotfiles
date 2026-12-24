@@ -1170,7 +1170,7 @@ expect 166 waiting no-review-lane
     fail "R2 must not retry with --allow-same-family" "$(cat "$S/pace.log")"
 # The config rejects a provider the captain cannot run.
 newcase
-PROVIDERS='"codex"' cfg
+PROVIDERS='"bogus"' cfg
 want 1 status
 grep -q '^error: .*providers' "$out" || fail "an unsupported provider in the config" "$(cat "$out")"
 

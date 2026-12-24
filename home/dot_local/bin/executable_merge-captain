@@ -94,7 +94,7 @@ APPROVER_IDS, APPROVER_KEY = "approver.json", "approver.key"
 APPROVER_LOGIN = "merge-captain-approver[bot]"
 NO_REVIEW_R0 = "no review required (R0)"
 # Providers this tool can run headless. Which of them a review may use is the [reviewers] config.
-PROVIDERS = ("claudeAgent", "opencode")
+PROVIDERS = ("claudeAgent", "opencode", "codex")
 LIMIT_DEFAULTS = {"max_prs_per_run": 20, "max_dry_prs_per_run": 8, "max_prs_per_repo": 4, "max_reviews_per_run": 2,
                   "max_merges_per_hour": 6, "max_approvals_per_hour": 4, "review_timeout_s": 300, "max_diff_bytes": 150000,
                   "max_verifies_per_run": 10, "max_reverts_per_day": 2}
@@ -1295,6 +1295,7 @@ def child_env(strip):
 CLAUDE_STRIP = re.compile(r"TOKEN|SECRET|PASSW|API_KEY|PRIVATE_KEY|CREDENTIAL", re.I)
 OPENCODE_STRIP = re.compile(r"^(GH_|GITHUB_|GITLAB_|SSH_|AWS_|GOOGLE_APPLICATION|T3_|ANTHROPIC_|CLAUDE)"
                             r"|TOKEN|SECRET|PASSW|API_KEY|PRIVATE_KEY|CREDENTIAL", re.I)
+CODEX_STRIP = OPENCODE_STRIP
 OPENCODE_PROVIDER_ENV = {"nvidia": ("PLATFORMCTL_JDWLABS_NVIDIA_API_KEY",)}
 # Tools off in the headless opencode run, so text in a diff cannot make it act.
 OPENCODE_LOCKDOWN = json.dumps({
@@ -1666,6 +1667,7 @@ class Captain:
         self.eval_bin = find_tool("MERGE_CAPTAIN_EVAL", "agent-eval")
         self.claude_bin = find_tool("MERGE_CAPTAIN_CLAUDE", "claude")
         self.opencode_bin = find_tool("MERGE_CAPTAIN_OPENCODE", "opencode", ".local/npm-bin")
+        self.codex_bin = find_tool("MERGE_CAPTAIN_CODEX", "codex")
         self.consumed = False
         self.review_calls = 0
         self.started = time.monotonic()
@@ -2380,7 +2382,7 @@ class Captain:
             return None
         return j if isinstance(j, dict) else None
 
-    def reviewer_argv(self, provider, model):
+    def reviewer_argv(self, provider, model, output_path=None):
         if provider == "claudeAgent":
             return ([self.claude_bin, "-p", "--model", model, "--tools", "", "--strict-mcp-config",
                      "--setting-sources", "project", "--max-turns", "1", "--max-budget-usd", REVIEW_BUDGET_USD,
@@ -2392,20 +2394,35 @@ class Captain:
                     env[key] = os.environ[key]
             env["OPENCODE_CONFIG_CONTENT"] = OPENCODE_LOCKDOWN
             return ([self.opencode_bin, "run", "-m", model, "Follow the instructions in the input."], env)
+        if provider == "codex":
+            argv = [self.codex_bin, "exec", "-m", model, "-s", "read-only", "--skip-git-repo-check",
+                    "--ephemeral", "--no-read-memories", "--no-subagents"]
+            if output_path:
+                argv += ["-o", output_path]
+            argv.append("-")
+            return (argv, child_env(CODEX_STRIP))
         return None, None
 
     def run_reviewer(self, provider, model, prompt):
         """(verdict, findings), or a failure label. The prompt travels on stdin only."""
-        argv, env = self.reviewer_argv(provider, model) if provider in self.cfg["providers"] else (None, None)
-        if argv is None:
-            return "unsupported"
         with tempfile.TemporaryDirectory(prefix="merge-captain-review-") as cwd:
+            out_path = os.path.join(cwd, "last-message.txt") if provider == "codex" else None
+            argv, env = (self.reviewer_argv(provider, model, out_path)
+                         if provider in self.cfg["providers"] else (None, None))
+            if argv is None:
+                return "unsupported"
             r = run_cmd(argv, stdin=prompt, timeout=self.limits["review_timeout_s"], cwd=cwd, env=env)
+            codex_text = None
+            if out_path and os.path.isfile(out_path):
+                with open(out_path, encoding="utf-8", errors="replace") as f:
+                    codex_text = f.read()
         if r.timed_out:
             return "timeout"
         if r.rc != 0:
             return "exit"
         text = r.out
+        if provider == "codex":
+            text = codex_text if codex_text is not None else r.out
         if provider == "claudeAgent":
             try:
                 j = json.loads(r.out)

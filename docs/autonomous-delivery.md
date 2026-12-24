@@ -72,6 +72,12 @@ At 85% of the five-hour window Claude lanes pause until it resets. Opus is
 capped at 20% of dispatches. Targets, gain and caps are in `lanes.toml` under
 `[pacing]`.
 
+### Quota readings
+
+A session with no five-hour block repeats a lagging weekly value, so
+`used_pct` is the highest reading of the current window from the 24 hours up to
+the newest one, not the newest itself.
+
 ### The pace curve
 
 The line is not straight in time; it follows when work actually happens.

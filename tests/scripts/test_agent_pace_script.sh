@@ -286,6 +286,41 @@ quota 1 10 3 0 3.5
 run 0 status --json
 check "j['quota_skipped'] == 0" "a clean quota file reported skipped lines"
 
+# ── Lagging readings ──
+# readings "AGE_MIN SEVEN_PCT RESETS_H [FIVE_PCT [FIVE_RESETS_H]]"...: the quota log's two row shapes.
+readings() {
+    python3 - "$AGENT_PACE_QUOTA" "$now_epoch" "$@" <<'PY'
+import json, sys
+path, now, *specs = sys.argv[1:]
+now, rows = int(now), []
+for spec in specs:
+    age, seven, seven_h, *five = spec.split()
+    row = {"at": now - int(float(age) * 60), "seven_day_pct": float(seven),
+           "seven_day_resets_at": now + int(float(seven_h) * 3600)}
+    if five:
+        row.update(five_hour_pct=float(five[0]),
+                   five_hour_resets_at=now + int(float(five[1] if len(five) > 1 else 3) * 3600))
+    rows.append(row)
+open(path, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+}
+# Most rows have no five-hour value and repeat an old weekly percent. A reset
+# time a second apart is the same window.
+readings "120 47 84.0003 10" "11 17 84" "6 17 84" "1 17 84"
+run 0 status --json
+check "j['used_pct'] == 47 and j['state'] == 'on' and j['quota_age_min'] == 1" "a lagging reading lowered used_pct"
+# Neither another window's percent nor one over a day old counts.
+readings "1500 80 84 10" "300 90 -84" "1 17 84"
+run 0 status --json
+check "j['used_pct'] == 17" "an old reading or another window's reading set used_pct"
+# A session idle over the reset goes on reporting the closed window.
+readings "20 3 167 10" "1 92 -1"
+run 0 status --json
+check "j['used_pct'] == 3 and j['state'] != 'rolled'" "a reading of the closed window replaced the open one"
+
+quota 1 10 3 47 3.5
+
+
 # ── Pace curve: weighted by when work happens ──
 # One reading is far too little history, so the line stays linear and says so.
 quota 1 10 3 47 3.5

@@ -41,6 +41,11 @@ QUOTA_STORE = Path(os.environ.get("AGENT_PACE_QUOTA_STORE")
 
 RISKS = ("R0", "R1", "R2", "R3")
 WINDOW_S = 7 * 86400
+# Reset times this close belong to one window.
+SAME_WINDOW_S = 600
+# The weekly quota never falls within a window, so the highest reading this
+# recent wins. Bounded so an upstream correction is not masked all week.
+RECENT_S = 86400
 # Epochs outside these bounds are corrupt, not merely old or far off.
 EPOCH_MIN = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc).timestamp()
 EPOCH_MAX = dt.datetime(2100, 1, 1, tzinfo=dt.timezone.utc).timestamp()
@@ -286,6 +291,23 @@ def newest_with(rows, key):
     return best
 
 
+def weekly_reading(rows, now):
+    """(at, used_pct, resets_at) for the current weekly window, or None. Idle
+    sessions repeat a lagging percent, and past a reset the closed window."""
+    newest = newest_with(rows, "seven_day_pct")
+    if not newest:
+        return None
+    recent = [(r, to_epoch(r.get("seven_day_resets_at"))) for r in rows
+              if number(r.get("seven_day_pct")) is not None and to_epoch(r["at"]) >= newest[0] - RECENT_S]
+    at, r = newest_with([r for r, resets in recent if resets is not None and resets > now], "seven_day_pct") or newest
+    resets = to_epoch(r.get("seven_day_resets_at"))
+    used = number(r["seven_day_pct"])
+    if resets is not None:
+        used = max(number(x["seven_day_pct"]) for x, other in recent
+                   if other is not None and abs(other - resets) < SAME_WINDOW_S)
+    return at, used, resets
+
+
 def clamp(x, lo, hi):
     return max(lo, min(hi, x))
 
@@ -339,11 +361,11 @@ def flat_curve(reason, history_h, floor):
 
 def group_windows(points):
     """(resets, [(at, pct)]) per seven-day window. Readings of one window can
-    disagree on its reset by a few seconds, so resets closer than ten minutes
-    apart are one window."""
+    disagree on its reset by a few seconds, so resets closer than
+    SAME_WINDOW_S apart are one window."""
     out = []
     for resets, at, pct, fresh in sorted(points):
-        if out and resets - out[-1][2] < 600:
+        if out and resets - out[-1][2] < SAME_WINDOW_S:
             out[-1][1].append((at, pct, fresh))
             out[-1][2] = resets
         else:
@@ -491,11 +513,9 @@ def pace_state(cfg, now):
         s["five_hour_paused"] = (not rolled and (known_open or not s["five_hour_stale"])
                                  and s["five_hour_pct"] >= float(p["five_hour_pause_pct"]))
 
-    seven = newest_with(rows, "seven_day_pct")
+    seven = weekly_reading(rows, now)
     if seven:
-        at, r = seven
-        used = number(r["seven_day_pct"])
-        resets = to_epoch(r.get("seven_day_resets_at"))
+        at, used, resets = seven
         s["used_pct"] = used
         if resets is not None and resets <= now:
             s.update(state="rolled", window_start=iso(resets - WINDOW_S), window_resets_at=iso(resets))

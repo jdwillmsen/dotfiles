@@ -53,7 +53,7 @@ ID_UNSAFE = re.compile(r"[^A-Za-z0-9:_.@/-]")
 ID_CREDENTIAL = re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|ASIA|AIza|eyJ)[A-Za-z0-9_.-]{16,}")
 # A person is typing in these: the terminal, and T3 Code, which drives its
 # sessions through the TypeScript SDK. Everything else is pipeline-launched.
-INTERACTIVE_ENTRYPOINTS = ("cli", "sdk-ts")
+INTERACTIVE_ENTRYPOINTS = ("cli", "sdk-ts", "t3-code")
 TIMED_TYPES = ("user", "assistant", "system", "attachment")
 INTERRUPTED = "[Request interrupted by user"
 # Matched against Bash commands to count outcomes; the command is never stored.
@@ -701,7 +701,7 @@ def weekly_quota():
 def quota_view():
     q = latest_quota()
     if not q:
-        return "no readings yet (logged by the status line during interactive sessions)"
+        return "no readings yet (logged by the status line and the providers snapshot)"
     age_h = max(0, now().timestamp() - q["at"]) / 3600
     return {"seven_day_pct": q.get("seven_day_pct"), "five_hour_pct": q.get("five_hour_pct"),
             "age_hours": round(age_h, 1)}
@@ -774,6 +774,32 @@ def local_providers():
     return [r for r in read_jsonl(STATE / "providers.jsonl") if is_amount(r.get("at")) and isinstance(r.get("provider"), str)]
 
 
+def log_quota_from_cache(cache):
+    """T3 Code sessions draw no status line, so its Claude cache is the only
+    quota feed while nobody has a terminal session open."""
+    if not isinstance(cache, dict) or cache.get("instanceId") != "claudeAgent":
+        return
+    limits = cache.get("usageLimits") if isinstance(cache.get("usageLimits"), dict) else {}
+    at = parse_ts(limits.get("checkedAt"))
+    if at is None:
+        return
+    row = {"at": int(at)}
+    for w in provider_windows(limits):
+        if w["id"] not in QUOTA_WINDOWS:
+            continue
+        row[f"{w['id']}_pct"] = w["used_pct"]
+        resets = parse_ts(w.get("resets_at"))
+        if resets is not None:
+            row[f"{w['id']}_resets_at"] = int(resets)
+    # A cache T3 has not refreshed would otherwise be logged again and again.
+    if len(row) == 1 or any(r["at"] >= row["at"] for r in local_quota()):
+        return
+    STATE.mkdir(parents=True, exist_ok=True)
+    fd = os.open(STATE / "quota.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a") as fh:
+        fh.write(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
+
+
 def snapshot_providers():
     """Append one reading per provider cache T3 Code keeps. Returns the readings."""
     at = int(now().timestamp())
@@ -783,6 +809,7 @@ def snapshot_providers():
             cache = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
+        log_quota_from_cache(cache)
         reading = provider_reading(cache, at)
         if reading and reading["provider"] not in ("_invalid", "_redacted", ""):
             readings.append(reading)

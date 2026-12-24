@@ -1,8 +1,9 @@
 [Unit]
-Description=Half-hourly agent metrics provider-limit snapshot
+Description=Quarter-hourly agent metrics provider-limit snapshot
 
 [Timer]
-OnCalendar=*-*-* *:00,30:00
+# Under the 30 minutes after which agent-pace treats a quota reading as stale.
+OnCalendar=*-*-* *:00,15,30,45:00
 Unit=agent-metrics-providers.service
 # A missed run is not caught up: the readings are a time series of "now",
 # so a late one would only repeat the next.

@@ -22,7 +22,7 @@ What it sets up, and why it is shaped this way:
 | zram | zstd, 25% of RAM, priority 100 | Compressed RAM-backed swap. First tier because a swap-out is a RAM-to-RAM compress rather than disk I/O. |
 | Swapfile | 16 GiB at `/swapfile`, priority 10 | Absorbs true overflow only, after zram is exhausted. Persisted in `/etc/fstab`. |
 | Tuning | `vm.swappiness=60`, `vm.vfs_cache_pressure=50` | Swappiness is deliberately *high*. The usual "set it low" advice assumes a disk-backed tier; with zram in front, the kernel should reach for swap freely. Lower cache pressure keeps dentry/inode cache warm across large source trees. |
-| OOM | `systemd-oomd` enabled | Pressure-based (PSI) kills target the single runaway cgroup. The kernel OOM killer instead picks the largest process, which on a dev box is the editor or a mid-flight agent rather than the thing actually leaking. |
+| OOM | `systemd-oomd` enabled | Pressure-based (PSI) kills take out one cgroup. Which cgroups it may choose from, and the hard caps behind it, are set by [`provision-persistence.sh`](#memory-containment). |
 
 The non-obvious part is the kernel package. The `linux-image-virtual` flavour
 that cloud images ship does not include the `zram` module, so `zram-tools`
@@ -59,13 +59,104 @@ detached tmux server has no active login session to hide behind. See
 tmux-resurrect/continuum into the full model, and why each layer alone is
 insufficient.
 
-It also writes a `user@<uid>.service.d/50-oom-recovery.conf` drop-in. Linger
-does not revive a user manager that dies, and `systemd-oomd` can choose the
-manager itself as its victim, taking every service and agent down until the next
-login. The drop-in sets `Restart=always`, so services come back within seconds,
-and raises the memory-pressure kill limit from the distro's 50% to 80%, so heavy
-swapping slows the box before anything is killed. Work in flight at the time of a
-kill is still lost.
+It also sets up the memory containment below.
+
+## Memory containment
+
+The goal when memory runs out: one agent or build dies, the box stays reachable,
+and the user manager (T3 Code and every other agent) keeps running.
+
+| Setting | On | Does |
+|---|---|---|
+| `Restart=always` | `user@<uid>.service` | Brings the manager back within seconds if it dies anyway. Linger only starts it at boot. |
+| `ManagedOOMMemoryPressure=auto` | `user@<uid>.service` | Stops `systemd-oomd` choosing victims from the whole user manager, its own `init.scope` included, which the distro default allows. |
+| `ManagedOOMMemoryPressure=kill`, `MemorySwapMax=4G` | `app-t3code-agents.slice` | `oomd` kills one agent scope after the slice stays over 60% pressure for 20s. Only agent scopes are candidates. |
+| `MemoryMax=90%`, `MemorySwapMax=6G` | `user-<uid>.slice` | Kernel backstop for shells and services outside the agents slice. Needs no daemon. |
+| `oomd-watch-agents.timer` | system | Every minute, re-arms `oomd` on the agents slice if it stopped watching. |
+
+Why it is shaped this way:
+
+- T3 Code already runs each agent in its own `t3code-*.scope` with
+  `OOMPolicy=stop`, so a kill stops that agent and no other. It also sets
+  `MemoryHigh` and `MemoryMax` on the slice. With swap capped, a slice stuck at
+  `MemoryHigh` is throttled and the kernel never kills, so `oomd` is needed.
+- The kernel backstop picks the process with the highest score: size plus
+  `OOMScoreAdjust`. Agents and their builds run at 300, other user services at
+  200, T3 Code and the manager at 100. That makes T3 unlikely to be picked, not
+  immune.
+- The 16 GiB swapfile stays. The swap caps bound what the user can put in it,
+  and need no `swapoff` on a busy box.
+- `ManagedOOMSwap=kill` on `-.slice` is left out: it acts only past 90% of all
+  swap, which these caps keep user processes from reaching.
+
+Not covered: containers and system services (`system.slice`) have no cap; a
+renamed T3 Code slice would leave agents with only the backstop; and work in
+flight in a killed agent is lost.
+
+### Applying to a running box
+
+Run it when few agents are working. Nothing is restarted.
+
+Before (abort if any line is over its limit; a cap below current use would kill
+at once or stall):
+
+```bash
+u=/sys/fs/cgroup/user.slice/user-$(id -u).slice
+grep '^anon ' $u/memory.stat          # under 10000000000
+cat $u/memory.swap.current            # under 4000000000
+cat $u/user@$(id -u).service/app.slice/app-t3code.slice/app-t3code-agents.slice/memory.swap.current  # under 3000000000
+systemctl --user show t3code.service -p MainPID   # note it
+```
+
+Apply with `sudo scripts/provision-persistence.sh`. It ends by printing
+`Restart=always`, `ManagedOOMMemoryPressure=auto`, a `MemoryMax=` of about 15e9
+and `MemorySwapMax=6442450944`.
+
+Verify after a few seconds (abort and roll back on any miss):
+
+```bash
+cat $u/memory.max $u/memory.swap.max  # a number, then 6442450944
+cat $u/user@$(id -u).service/app.slice/app-t3code.slice/app-t3code-agents.slice/memory.swap.max  # 4294967296
+oomctl                                # lists app-t3code-agents.slice, not user@<uid>.service
+systemctl list-timers oomd-watch-agents.timer     # one timer
+systemctl --user show t3code.service -p MainPID   # unchanged
+```
+
+If `oomctl` still lists `user@<uid>.service`, run
+`sudo systemctl restart systemd-oomd` and check again after a minute.
+
+Proof, with no agent working, since `oomd` may pick another scope:
+
+```bash
+systemd-run --user --scope --unit=oom-proof --slice=app-t3code-agents.slice -p OOMPolicy=stop \
+  timeout 180 python3 -c 'import os,time
+k=[]
+while True:
+    k.append(os.urandom(64<<20)); time.sleep(0.2)'
+journalctl -u systemd-oomd -n 3
+```
+
+Expected within about two minutes: the command is killed, the journal says
+`Killed .../oom-proof.scope due to memory pressure`, SSH stays usable and T3's
+`MainPID` is unchanged. Abort from a second shell with
+`systemctl --user kill -s KILL oom-proof.scope` if SSH stalls for 30s.
+
+### Rolling back
+
+```bash
+uid=$(id -u)
+sudo systemctl disable --now oomd-watch-agents.timer
+sudo rm /etc/systemd/system/oomd-watch-agents.{service,timer} /usr/local/lib/devbox/oomd-watch-agents
+sudo rm /etc/systemd/system/user@$uid.service.d/50-oom-recovery.conf \
+  /etc/systemd/system/user-$uid.slice.d/50-oom-containment.conf \
+  /etc/systemd/user/app-t3code-agents.slice.d/50-oom-containment.conf
+rm -f /run/user/$uid/systemd/user.control/app-t3code-agents.slice.d/50-ManagedOOMMemoryPressure.conf
+sudo systemctl daemon-reload && systemctl --user daemon-reload
+cat /sys/fs/cgroup/user.slice/user-$uid.slice/memory.{,swap.}max   # max, max
+systemctl show user@$uid.service -p Restart -p ManagedOOMMemoryPressure  # no, kill
+```
+
+No reboot is needed. Linger stays enabled.
 
 ## Workload monitoring
 

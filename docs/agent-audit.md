@@ -93,9 +93,12 @@ filed it was missed.
 
 ## Previous-window data and history
 
-Claude Code deletes transcripts after `cleanupPeriodDays` (90 here). A
-quarterly run's previous window reaches back six months, past that limit. Each
-run therefore saves its metrics JSON, and when a stored run covers exactly the
+Transcripts are kept indefinitely: `cleanupPeriodDays` is enforced at 36500,
+because Claude Code has no "never". Until 2026-12-24 it was 90, so most
+transcripts from before late September 2026 are gone. A window that starts
+before the oldest surviving transcript counts as partial.
+
+Each run also saves its metrics JSON, and when a stored run covers exactly the
 previous window, its numbers are used instead of the partly deleted
 transcripts. The report says which source it used. The JSON history also feeds
 the trend line (up to six earlier runs of the same window).

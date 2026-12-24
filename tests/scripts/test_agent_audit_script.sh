@@ -313,6 +313,9 @@ cp "$settings" "$settings.orig"
 jq '.cleanupPeriodDays = 100000' "$settings.orig" >"$settings"
 run --window weekly --end 2026-10-05 --no-jira --no-insights
 [ "$(jget "$js2" 'j["previous"]["calls_main"]')" = "999" ] || fail "saved counts were replaced by a partial rescan"
+run --window quarterly --end 2026-10-01 --dry-run --no-jira --no-insights
+grep -qF "starts before the oldest transcript kept" "$(field report)" \
+    || fail "a window older than every surviving transcript was called covered"
 mv "$settings.orig" "$settings"
 grep -qF 'prev None' <<<"$out" && fail "CLI summary printed a missing previous cost as None" "$out"
 grep -q '^| Est. cost at API rates (USD) | [^|]* | n/a | – |$' "$fx/.local/share/agent-audit/reports/2026-10-04-weekly.md" \

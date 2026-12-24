@@ -20,8 +20,8 @@ session labelling all read from this store. The design is in
    its subagent files changed in the last 3 days (`--since`), and builds one
    row for each.
 4. Upserts rows by session id into `sessions/YYYY-MM.jsonl`. A session that
-   is not rescanned keeps its row, which is how history outlives Claude
-   Code's 90-day transcript cleanup.
+   is not rescanned keeps its row, so history survives a
+   transcript that has been deleted.
 5. Folds finished hours of the quota log into `quota/YYYY-MM.jsonl`.
 6. Runs `agent-eval enrich` (joins outcomes to pull requests by ticket key; a
    failure is reported as `eval_enrich: failed` and never fails the run, and

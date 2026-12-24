@@ -7,13 +7,14 @@ here="$(cd "$(dirname "$0")/../.." && pwd)"
 # The modify script's only template directive sits inside a single-quoted string,
 # so running it unrendered is valid bash and behaves exactly as a non-gaming role
 # does; the gaming render is covered by test_gaming_role.sh.
-existing='{"theme":"light","model":"haiku"}'
+existing='{"theme":"light","model":"haiku","cleanupPeriodDays":90}'
 out="$(printf '%s' "$existing" | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
 # Windows ships a python3 Store-stub that fails on exec; probe for a real one.
 PY=python3
 "$PY" -c "" >/dev/null 2>&1 || PY=python
 echo "$out" | "$PY" -c 'import json,sys; d=json.load(sys.stdin); \
  assert d["theme"]=="light", "user theme lost"; \
+ assert d["cleanupPeriodDays"]==36500, "a short transcript retention on disk survived"; \
  assert d["model"]=="haiku", "user model overwritten"; \
  assert d["statusLine"]["command"]=="claude-status", "statusLine missing"; \
  assert d["statusLine"]["refreshInterval"]==10, "refreshInterval default missing"; \

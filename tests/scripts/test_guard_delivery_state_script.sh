@@ -305,6 +305,51 @@ allowed "the user bus beside the timer" Bash command 'XDG_RUNTIME_DIR=/run/user/
 allowed "an eval ledger of its own" Bash command 'AGENT_EVAL_STATE=/tmp/s agent-eval report'
 allowed "reading XDG beside the captain" Bash command 'export PATH="$PATH:/x"; echo "$XDG_STATE_HOME"; merge-captain status'
 allowed "allexport reading a name" Bash command 'set -a; echo "$MERGE_CAPTAIN_STATE"'
+# Prose in a commit or pull request may quote an assignment; anything the shell would run may not.
+allowed "commit message quoting export" Bash command 'git commit -m "docs: how; export MERGE_CAPTAIN_GH"'
+allowed "commit message with env=" Bash command "git -C /tmp/w commit -am 'refuse env={MERGE_CAPTAIN_GH: x}; export MERGE_CAPTAIN_GH'"
+allowed "commit message from a heredoc" Bash command $'git commit -m "$(cat <<\'EOF\'\nfix: x\n\nenv: MERGE_CAPTAIN_GH=1 (don\'t)\nexport MERGE_CAPTAIN_GH\nEOF\n)"'
+allowed "PR body quoting it" Bash command $'gh pr create --title \'export MERGE_CAPTAIN_GH\' --body "line\nenv: MERGE_CAPTAIN_GH"'
+allowed "PR body on stdin" Bash command $'gh pr edit 1 --body-file - <<\'EOF\'\nexport MERGE_CAPTAIN_GH\nEOF'
+blocked "export after a commit" Bash command 'git commit -m "x" && export MERGE_CAPTAIN_GH'
+blocked "substitution in a message" Bash command 'git commit -m "$(export MERGE_CAPTAIN_GH=x; merge-captain run)"'
+blocked "backticks in a message" Bash command 'git commit -m "`export MERGE_CAPTAIN_GH`"'
+blocked "a command after the heredoc ends" Bash command $'git commit -m "$(cat <<\'EOF\'\nx\nEOF\nexport MERGE_CAPTAIN_GH\ncat <<\'EOF\'\ny\nEOF\n)"'
+blocked "an inline override of git" Bash command 'MERGE_CAPTAIN_GH=x git commit -m "y"'
+blocked "a git alias running a shell" Bash command "git -c alias.x='!export MERGE_CAPTAIN_GH; merge-captain run' x"
+blocked "a rebase exec" Bash command "git rebase --exec 'echo env=MERGE_CAPTAIN_GH merge-captain' main"
+blocked "a heredoc fed to a shell" Bash command $'bash <<\'EOF\'\nexport MERGE_CAPTAIN_GH\nEOF'
+blocked "an unquoted heredoc that runs" Bash command $'gh pr create --body-file - <<EOF\n$(export MERGE_CAPTAIN_GH)\nEOF'
+blocked "a command after the body" Bash command $'git commit -F - <<\'EOF\'\nx\nEOF\nexport MERGE_CAPTAIN_GH'
+blocked "a quote hidden in a comment" Bash command $'true # \'\nexport MERGE_CAPTAIN_GH\ngit commit -m \'x\''
+blocked "git redefined" Bash command 'git() { $3; }; git commit -m "env=MERGE_CAPTAIN_GH"'
+# Text is prose only when this reads it the way the shell does; anything else stays.
+blocked "a delimiter part quoted" Bash command $'git commit -F - <<E"x"\ny\nEx\nexport MERGE_CAPTAIN_GH\nE'
+blocked "a delimiter with a dash" Bash command $'git commit -F - <<E-x\ny\nE-x\nexport MERGE_CAPTAIN_GH\nE'
+blocked "a quoted delimiter with a tail" Bash command $'git commit -F - <<\'E\'x\ny\nEx\nexport MERGE_CAPTAIN_GH\nE'
+blocked "a brace command substitution" Bash command 'git commit -m "${ export MERGE_CAPTAIN_GH; }"'
+blocked "a value substitution" Bash command 'git commit -m "${| export MERGE_CAPTAIN_GH; }"'
+blocked "a brace substitution in a body" Bash command $'git commit -F - <<E\n${ export MERGE_CAPTAIN_GH; }\nE'
+blocked "a substitution in bracket arithmetic" Bash command 'git commit -m "$[ $(export MERGE_CAPTAIN_GH) 1 ]"'
+blocked "a substitution in a default" Bash command 'git commit -m "${x:-$(export MERGE_CAPTAIN_GH)}"'
+blocked "a substitution in arithmetic" Bash command 'git commit -m "$(( $(export MERGE_CAPTAIN_GH) 1 ))"'
+blocked "a continued substitution" Bash command $'git commit -m "$\\\n(export MERGE_CAPTAIN_GH)"'
+blocked "a continued substitution in a body" Bash command $'git commit -F - <<E\n$\\\n(export MERGE_CAPTAIN_GH)\nE'
+blocked "a continued body line" Bash command $'git commit -F - <<E\nx\\\nE\ngit commit -m \'\nE\nexport MERGE_CAPTAIN_GH\necho \''
+blocked "a split heredoc operator" Bash command $'cat <\\\n<E\ngit commit -m \'\nE\nexport MERGE_CAPTAIN_GH\necho \''
+blocked "a delimiter before a parenthesis" Bash command $'git commit -m "$(cat <<\'E\'\nx\nE)"; export MERGE_CAPTAIN_GH; : "$(cat <<\'E\'\ny\nE\n)"'
+blocked "an expansion hiding a quote" Bash command $'echo ${x:- #\'}\ngit commit -m \'\nexport MERGE_CAPTAIN_GH\necho \''
+# Message text left in a line can be run again by what follows, so only whole lines of a few plain shapes drop it.
+blocked "the last argument run again" Bash command "git commit -m 'export MERGE_CAPTAIN_GH=x'; \$_; merge-captain run"
+blocked "the last argument in braces" Bash command "git commit -m 'export MERGE_CAPTAIN_GH=x'; \${_}; merge-captain run"
+blocked "the last argument evaluated" Bash command "git commit -m 'export MERGE_CAPTAIN_GH=x'; builtin eval \"\$_\""
+blocked "another command on the line" Bash command "git commit -m 'export MERGE_CAPTAIN_GH=x' && true"
+blocked "a pipe out of a commit" Bash command "git commit -m 'export MERGE_CAPTAIN_GH=x' | cat"
+blocked "git configured inline" Bash command "git -c core.pager=x commit -m 'env=MERGE_CAPTAIN_GH'"
+blocked "a subcommand outside the list" Bash command "git log -m 'env=MERGE_CAPTAIN_GH'"
+blocked "a variable in a message" Bash command 'git commit -m "$HOME; export MERGE_CAPTAIN_GH"'
+allowed "a commit after cd" Bash command "cd /tmp/w && git commit --message='env=MERGE_CAPTAIN_GH'; gh issue comment 3 -b 'env: MERGE_CAPTAIN_GH'"
+
 allowed "python reading one" Bash command "grep -n \"os.environ.get(\\\"MERGE_CAPTAIN_\" tests/scripts/x.py"
 allowed "grep for a subscript read" Bash command "grep -n 'os.environ\\[\"MERGE_CAPTAIN_' tests/scripts/x.py"
 allowed "rg for getenv" Bash command "rg 'environ.get.MERGE_CAPTAIN_' tests/"

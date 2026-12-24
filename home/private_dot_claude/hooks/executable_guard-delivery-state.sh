@@ -658,9 +658,102 @@ sets_override() {
     return 1
 }
 
+# A commit message or a pull request body only quotes what it says. This prints the command with that text taken out,
+# but only when the whole line is one of a few plain shapes: git commit or tag, gh pr or issue create, edit or comment,
+# and cd, joined by &&, ; or newlines, with nothing expanded outside single quotes. Anything else is printed unchanged,
+# because text left in the line can be run again by something after it, and there is no listing every way to do that.
+read -r -d '' DROP_PROSE <<'PY' || true
+import re, sys
+
+text = sys.stdin.read()
+
+# The two heredoc forms take a quoted plain word as delimiter, so the shell expands nothing in the body. Inside the
+# substitution no body line may even start with the delimiter, since the shell can end the heredoc on such a line.
+TOKEN = re.compile(r"""
+    (?P<space>[ \t]+)
+  | (?P<join>&&|;|\n)
+  | (?P<cat>"\$\(cat[ ]<<'(?P<c>\w+)'\n(?:(?!(?P=c)).*\n)*?(?P=c)\n\)")
+  | <<[ ]?'(?P<d>\w+)'\n(?P<doc>(?:.*\n)*?)(?P=d)(?=\n|\Z)
+  | (?P<plain>[A-Za-z0-9_./:=@%+,~-]+)
+  | (?P<quoted>'[^']*'|"[^"$`\\!]*")
+""", re.X)
+
+
+def prose():
+    """The spans of message text, or None when the line is not wholly one of the allowed shapes."""
+    commands, words, docs, word, i = [], [], [], [], 0
+    while i < len(text):
+        m = TOKEN.match(text, i)
+        if not m:
+            return None
+        i = m.end()
+        kind = m.lastgroup
+        if kind in ("plain", "quoted", "cat"):
+            word.append((kind, *m.span()))
+            continue
+        if word:
+            words.append(word)
+            word = []
+        if kind == "doc":
+            docs.append(m.span("doc"))
+        elif kind == "join":
+            commands.append((words, docs))
+            words, docs = [], []
+    commands.append((words + [word] if word else words, docs))
+
+    spans = []
+    for words, docs in commands:
+        names = ["".join(text[a:b] for _, a, b in w) for w in words]
+        if not names:
+            if docs:
+                return None
+            continue
+        if names[0] == "cd" and len(names) == 2 and not docs:
+            flags = None
+        elif names[0] == "git" and names[3 if names[1:2] == ["-C"] else 1:][:1] in (["commit"], ["tag"]):
+            flags, from_stdin = r"-[a-z]*m|--message", ("-F", "--file")
+        elif names[0] == "gh" and names[1:2] in (["pr"], ["issue"]) and names[2:3] in (["create"], ["edit"], ["comment"]):
+            flags, from_stdin = r"-[bt]|--body|--title", ("-F", "--body-file")
+        else:
+            return None
+        values = []
+        for k, w in enumerate(words if flags else []):
+            if re.fullmatch(flags, names[k]) and k + 1 < len(words):
+                values.append(words[k + 1])
+            elif w[0][0] == "plain" and re.fullmatch(rf"(?:{flags})=", text[w[0][1]:w[0][2]]):
+                values.append(w[1:])
+        values = [v for v in values if v and all(kind != "plain" for kind, _, _ in v)]
+        spans += [(a, b) for v in values for _, a, b in v]
+        # A substitution or a heredoc anywhere but where prose goes is not one of the shapes.
+        if any(kind == "cat" and (a, b) not in spans for w in words for kind, a, b in w):
+            return None
+        if docs and not (flags and any(x in from_stdin and y == "-" for x, y in zip(names, names[1:]))):
+            return None
+        spans += docs
+    return spans
+
+
+out, last = [], 0
+for a, b in sorted(prose() or []):
+    out += [text[last:a], " "]
+    last = b
+print("".join(out) + text[last:], end="")
+PY
+
+# The command without commit and pull request prose. Unchanged when that cannot be worked out.
+without_prose() {
+    local out
+    if [[ $1 == *git* || $1 == *gh* ]] && out=$(printf '%s' "$1" | python3 -I -c "$DROP_PROSE" 2>/dev/null); then
+        printf '%s' "$out"
+    else
+        printf '%s' "$1"
+    fi
+}
+
 check_command() {
     local cmd=$1 seg
-    if sets_override "$cmd"; then deny_override "$cmd"; fi
+    # Dropping prose costs a process, so it runs only for a command about to be refused.
+    if sets_override "$cmd" && sets_override "$(without_prose "$cmd")"; then deny_override "$cmd"; fi
     split_commands "$cmd"
     cmd=$SPLIT
     while IFS= read -r seg; do

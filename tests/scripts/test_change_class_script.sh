@@ -1401,4 +1401,49 @@ paths = ["x/**"]
 TOML
 grep -q 'reads plans and cannot be lowered' "$out" || fail "an exception lowered a plan rule" "$(cat "$out")"
 
+# ── Trivy ignore policy decides what blocks a merge, so it is R3 everywhere ──
+trivy_files=(trivy.yaml trivy.yml .trivyignore .trivyignore.yaml .trivyignore.yml .trivy/ignore.rego
+    .trivy/policies/base.rego)
+for f in "${trivy_files[@]}"; do
+    for path in "$f" "charts/proving-grounds/$f"; do
+        expect_files_tier "$path" R3
+        # No floor or exception may bring it down in any repository.
+        for repo in jdwillmsen/jdw-deployments jdwillmsen/gameops jdwillmsen/dotfiles jdwlabs/platform other/repo; do
+            repo_files "$repo" "$path"
+            grep -qx 'tier: R3' "$out" || fail "$path in $repo is not R3" "$(cat "$out")"
+        done
+    done
+done
+# Near misses: a script about the policy, look-alike names, and Rego elsewhere.
+for f in tools/tests/test-trivy-ignore.sh trivy.yaml.example docs/trivyignore.md my-trivy.yaml \
+    policies/ignore.rego x.trivy/ignore.rego; do
+    got="$(files_tier "$f")"
+    [ "$got" != R3 ] || fail "$f classified R3" "$(cat "$out")"
+done
+
+# A rename away from the name, and a deletion, are changes to the policy too.
+trivy_repo="$tmp/trivy"
+new_repo "$trivy_repo"
+mkdir -p "$trivy_repo/.trivy"
+printf 'package trivy\ndefault ignore = false\n' >"$trivy_repo/.trivy/ignore.rego"
+printf 'CVE-2000-0001\n' >"$trivy_repo/.trivyignore"
+printf 'ignore-policy: .trivy/ignore.rego\n' >"$trivy_repo/trivy.yaml"
+commit_all "$trivy_repo" base
+git -C "$trivy_repo" update-ref refs/remotes/origin/main HEAD
+git -C "$trivy_repo" mv .trivy/ignore.rego old-policy.txt
+git -C "$trivy_repo" rm -q .trivyignore
+commit_all "$trivy_repo" move
+run_in "$trivy_repo" 0 --rules "$rules" --explain
+grep -qx '  trivy-ignore,R3,.trivy/ignore.rego' "$out" || fail "a renamed Trivy policy was not R3" "$(cat "$out")"
+grep -qx '  trivy-ignore,R3,.trivyignore' "$out" || fail "a deleted .trivyignore was not R3" "$(cat "$out")"
+
+# The same through a PR diff, where a pure rename carries no hunks.
+mkdir -p "$tmp/trivy-bin"
+git -C "$trivy_repo" diff -M HEAD~1 >"$tmp/trivy.diff"
+printf '#!/bin/sh\ncat %s\n' "$tmp/trivy.diff" >"$tmp/trivy-bin/gh"
+chmod +x "$tmp/trivy-bin/gh"
+PATH="$tmp/trivy-bin:$PATH" run_in "$tmp" 0 --rules "$rules" --pr 1 --repo o/r --explain
+grep -qx '  trivy-ignore,R3,.trivy/ignore.rego' "$out" || fail "a PR renaming a Trivy policy was not R3" "$(cat "$out")"
+grep -qx '  trivy-ignore,R3,.trivyignore' "$out" || fail "a PR deleting .trivyignore was not R3" "$(cat "$out")"
+
 echo "test_change_class_script: OK"

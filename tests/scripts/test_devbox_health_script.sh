@@ -44,11 +44,15 @@ case "$args" in
     *"is-active tailscaled"*) echo "${TAILSCALED_STATE:-active}" ;;
     *"show app-t3code.slice "*) echo "${CAP:-9000}" ;;
     *"show app-t3code-agents.slice "*) echo "${SOFT:-9600}" ;;
-    *"list-units --type=scope"*) printf '%s loaded active running x\n' renamed-1.scope init.scope ;;
-    *"show renamed-1.scope -p ControlGroup"*) echo /u/app-t3code-agents.slice/x.slice/renamed-1.scope ;;
-    *"show renamed-1.scope "*) echo "${SCOPE_MAX:-4000}" ;;
-    *"show init.scope -p ControlGroup"*) echo /u/init.scope ;;
-    *"show init.scope "*) echo infinity ;;
+    # A name filter would hide the renamed scope, as the real command would.
+    *"list-units --type=scope"*t3code*) ;;
+    *"list-units --type=scope"*) printf '%s loaded active running x\n' renamed-1.scope gone-1.scope init.scope ;;
+    *"show renamed-1.scope "*) printf 'MemoryMax=%s\nControlGroup=/u/app-t3code-agents.slice/x.slice/renamed-1.scope\n' "${SCOPE_MAX:-4000}" ;;
+    # Exits between the listing and the query; asked twice it would look uncapped.
+    *"show gone-1.scope -p ControlGroup -p MemoryMax"*) printf 'MemoryMax=infinity\nControlGroup=\n' ;;
+    *"show gone-1.scope -p ControlGroup"*) echo /u/app-t3code-agents.slice/x.slice/gone-1.scope ;;
+    *"show gone-1.scope "*) echo infinity ;;
+    *"show init.scope "*) printf 'MemoryMax=infinity\nControlGroup=/u/init.scope\n' ;;
     *"cat t3code.service"*)   [ "${HAVE_T3:-1}" = 1 ] || exit 1 ;;
     *"cat t3-session-expiry.timer"*) [ "${HAVE_TIMER:-1}" = 1 ] || exit 1 ;;
     *"is-active t3code.service"*)  echo "${T3_ACTIVE:-active}" ;;
@@ -139,6 +143,20 @@ for broken in CAP=infinity CAP=9999 SOFT=infinity SCOPE_MAX=infinity; do
     export "${broken?}"; run; unset "${broken%%=*}"
     [ "$RC" -eq 1 ] || fail "$broken must fail" "$OUT"
 done
+# A provisioned host that lost the file fails; a small one that skipped it does not.
+rm "$tmp/etc/systemd/user/app-t3code.slice.d/50-oom-containment.conf"
+recovery="$tmp/etc/systemd/system/user@$(id -u).service.d"
+mkdir -p "$recovery"
+printf '[Service]\nRestart=always\n' >"$recovery/50-oom-recovery.conf"
+run
+[ "$RC" -eq 0 ] || fail "the interim restart-only file is not a lost cap" "$OUT"
+printf '[Service]\nRestart=always\nManagedOOMMemoryPressure=auto\n' >"$recovery/50-oom-recovery.conf"
+run
+[ "$RC" -eq 1 ] || fail "a removed cap file must fail" "$OUT"
+echo '# memory caps skipped: host too small' >>"$recovery/50-oom-recovery.conf"
+run
+[ "$RC" -eq 0 ] || fail "a deliberate skip must pass" "$OUT"
+has "skipped on purpose" || fail "the skip must be named" "$OUT"
 rm -r "${tmp:?}/etc"
 
 # ── the outage this script was written to catch ──

@@ -79,6 +79,12 @@ the user cap for T3 Code (about 1.4e9), the manager and shells, and 3.3e9
 outside it for system services, compressed swap and the kernel. The script
 derives the agents cap from `MemTotal`, so run it again after a VM resize.
 
+A host whose agents cap would be under one agent's 4 GiB (RAM below 9 GiB) gets
+no caps, only `Restart=always` and `ManagedOOMMemoryPressure=auto`, and loses any
+cap file an earlier run wrote. devbox2 is one: with 1967 MB the agents cap would
+be about 470 MiB, under the roughly 900 MB T3 Code already uses there. It has no
+protection from a runaway agent beyond the manager restarting.
+
 Why it is shaped this way:
 
 - `systemd-oomd` kills nothing here. On systemd 255 its kill of a
@@ -127,7 +133,9 @@ Run it when few agents are working. Nothing is restarted, but the caps reach
 running agents at once, so one already over a cap is killed or starts swapping.
 The byte limits below suit a 16 GB host; scale them for another size. Where
 `systemctl is-active systemd-oomd` says `inactive`, skip the `oomctl` steps.
-The script overwrites any earlier `50-oom-recovery.conf`.
+The script overwrites any earlier `50-oom-recovery.conf`. On a host too small for
+the caps, such as devbox2, skip the checks below: run the script and confirm it
+says the caps were skipped.
 
 Before (abort on any `OVER`):
 

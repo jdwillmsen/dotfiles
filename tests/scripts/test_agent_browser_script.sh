@@ -79,6 +79,10 @@ chrome_args="$(cat "$tmp/google-chrome.args")"
 grep -q -- '--remote-debugging-address=127.0.0.1' <<<"$chrome_args" || fail "CDP must bind to loopback" "$chrome_args"
 grep -q -- "--user-data-dir=$tmp/profile" <<<"$chrome_args" || fail "chrome must use the persistent profile" "$chrome_args"
 grep -q -- '--password-store=basic' <<<"$chrome_args" || fail "chrome must not wait on the desktop keyring" "$chrome_args"
+no_saving() {
+    python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); sys.exit(p["credentials_enable_service"] is not False or p["profile"]["password_manager_enabled"] is not False)' "$1/Default/Preferences"
+}
+no_saving "$tmp/profile" || fail "chrome must never offer to save a password"
 grep -q -- '--disable-background-timer-throttling' <<<"$chrome_args" || fail "background tabs must not be throttled" "$chrome_args"
 grep -q -- '-localhost' "$tmp/x11vnc.args" || fail "VNC must bind to localhost"
 grep -q '100.64.0.7:16080' "$tmp/websockify.args" || fail "viewer must bind to the tailnet address only"
@@ -125,6 +129,7 @@ grep -q 'slot: 1' <<<"$out" || fail "auto must pick isolated slot 1, never share
 grep -q 'cdp: http://127.0.0.1:19223' <<<"$out" || fail "slot 1 must shift the CDP port" "$out"
 grep -q 'viewer: http://100.64.0.7:16081' <<<"$out" || fail "slot 1 must get its own viewer" "$out"
 grep -q -- "--user-data-dir=$tmp/profile-slot1" "$tmp/google-chrome.args" || fail "slot 1 must use its own profile"
+no_saving "$tmp/profile-slot1" || fail "an isolated slot must never offer to save a password either"
 out="$(run start --slot auto)"
 grep -q 'slot: 2' <<<"$out" || fail "auto must skip a slot another lease holds" "$out"
 out="$(run status)"

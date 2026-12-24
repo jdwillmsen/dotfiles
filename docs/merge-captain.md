@@ -781,8 +781,19 @@ A `waiting` for `quota` or `review-unavailable` costs nothing; `blocked` with
   catalog and `--disable` flags remove every tool but `request_user_input`.
   Because that depends on the release, only `codex-cli 0.180.0` reviews: after an
   upgrade, list the tools again, then change `CODEX_VERSION`. The answer is read
-  from the `-o` file, never from stdout, and any tool event voids the review. The
-  sandbox shares the host network, which no remaining tool can use.
+  from the `-o` file, never from stdout; it must match the run's one finished
+  message, and any tool event voids the review. The login copy is made under
+  `TMPDIR`, which the service points at a runtime directory systemd removes after
+  each run.
+- Codex reviews only R0 and R1 changes, and only of public repositories: a
+  private one, or one whose visibility GitHub does not report, goes to another
+  lane. `[reviewers] codex_private_repos = true` adds private repositories.
+- Known and accepted limits of the codex reviewer: the author of an allowlisted
+  pull request can steer an R1 review to Codex through a commit trailer, which
+  bars the lanes named there; the sandbox shares the host network, localhost
+  included, which is acceptable only while no tool exists and the version stays
+  pinned; and the sandbox's scratch files, login copy included, can be read by
+  other processes of the same user while a review runs.
 - `opencode` reviewers are off by default. Findings, 2026-10-23: a plain
   `opencode run -m opencode/deepseek-v4.1-flash-free 'Reply OK'` works in a
   terminal-like environment, with a benign `OPENCODE_CONFIG_CONTENT`, and with the

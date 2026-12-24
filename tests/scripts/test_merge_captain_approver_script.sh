@@ -557,7 +557,7 @@ ptyapp() {  # replies(comma separated) args...: `merge-captain <args>` on a pty,
     local replies="$1"
     shift
     mc_env
-    env "${MCENV[@]}" python3 -I "$tmp/ptyrun2.py" "$replies" "$tmp/pty.out" "$tool" "$@"
+    env -i "${MCENV[@]}" python3 -I "$tmp/ptyrun2.py" "$replies" "$tmp/pty.out" "$tool" "$@"
     pty_rc="$(cat "$tmp/pty.out.rc")"
     pty_out="$(tr -d '\r' <"$tmp/pty.out")"
 }
@@ -664,7 +664,7 @@ mc_env_prod() {  # the usual environment, but with the tokens and state where a 
 prod() {  # args...: like mc, in that environment
     rc=0
     mc_env_prod
-    env "${MCENV[@]}" "$tool" "$@" >"$out" 2>"$err" || rc=$?
+    env -i "${MCENV[@]}" "$tool" "$@" >"$out" 2>"$err" || rc=$?
 }
 prod run
 grep -q 'acme/live,-,-,skipped,insecure-token-file' "$out" || fail "a run with overrides set still used credentials" "$(cat "$out")"
@@ -675,13 +675,13 @@ grep -q '^  state: insecure$' "$out" || fail "the approver loaded under an overr
 ! grep -qF -- "$TOK_ACME" "$out" "$err" || fail "status printed a token"
 # The old opt-in variable no longer does anything.
 mc_env_prod
-env "${MCENV[@]}" MERGE_CAPTAIN_TEST_HARNESS=1 "$tool" status >"$out" 2>"$err" || true
+env -i "${MCENV[@]}" MERGE_CAPTAIN_TEST_HARNESS=1 "$tool" status >"$out" 2>"$err" || true
 grep -q '^  acme,insecure,' "$out" || fail "an environment variable switched the override check off" "$(cat "$out")"
 # Saving credentials is refused too: the token would be sent to the overridden gh.
 newcase
 mc_env_prod
 MCENV+=(MERGE_CAPTAIN_TOKENS="$SHM/empty")
-env "${MCENV[@]}" python3 -I "$tmp/ptyrun.py" full "$TOK_NEW" "$tmp/pty.out" "$tool" auth acme || true
+env -i "${MCENV[@]}" python3 -I "$tmp/ptyrun.py" full "$TOK_NEW" "$tmp/pty.out" "$tool" auth acme || true
 pty_out="$(tr -d '\r' <"$tmp/pty.out")"
 [ "$(cat "$tmp/pty.out.rc")" = 1 ] && grep -q 'nothing was saved' <<<"$pty_out" && [ ! -e "$SHM/empty/acme" ] || fail "auth saved a token under an override" "$pty_out"
 ! grep -qF -- "$TOK_NEW" <<<"$pty_out" || fail "auth printed the token"
@@ -937,7 +937,7 @@ newcase_app
 apr_pr 154 R0
 echo x >"$S/sleep_after_review"
 mc_env
-env "${MCENV[@]}" MERGE_CAPTAIN_HARD_DEADLINE_S=8 "$tool" run >"$out" 2>"$err" || true
+env -i "${MCENV[@]}" MERGE_CAPTAIN_HARD_DEADLINE_S=8 "$tool" run >"$out" 2>"$err" || true
 grep -q '^hard_deadline: true$' "$out" || fail "the run did not hit its hard deadline" "$(cat "$out" "$err")"
 [ "$(wc -l <"$S/dismissed.jsonl")" = 1 ] || fail "the deadline left the approval standing" "$(cat "$S/dismissed.jsonl" 2>/dev/null)"
 [ "$(wc -l <"$STATE/approvals.jsonl")" = 3 ] && grep -q '"status": "withdrawn"' "$STATE/approvals.jsonl" || fail "ledger after a deadline" "$(cat "$STATE/approvals.jsonl")"
@@ -1127,11 +1127,11 @@ cmp -s "$TOKDIR/approver.key" "$tmp/src.pem" || fail "saving the saved key chang
 # Not under an agent, and not under a program that fakes a terminal.
 rm -rf "$TOKDIR"
 mc_env
-env "${MCENV[@]}" CLAUDECODE=1 python3 -I "$tmp/ptyrun2.py" "$APP_ID,$INST_ID" "$tmp/pty.out" "$tool" auth-app --key-file "$tmp/src.pem"
+env -i "${MCENV[@]}" CLAUDECODE=1 python3 -I "$tmp/ptyrun2.py" "$APP_ID,$INST_ID" "$tmp/pty.out" "$tool" auth-app --key-file "$tmp/src.pem"
 pty_out="$(tr -d '\r' <"$tmp/pty.out")"
 [ "$(cat "$tmp/pty.out.rc")" = 2 ] && grep -q 'not one made by an agent session' <<<"$pty_out" && [ ! -e "$TOKDIR" ] || fail "auth-app ran under an agent" "$pty_out"
 ln -sf "$(command -v python3)" "$tmp/script"
-env "${MCENV[@]}" "$tmp/script" -I "$tmp/ptyrun2.py" "$APP_ID,$INST_ID" "$tmp/pty.out" "$tool" auth-app --key-file "$tmp/src.pem"
+env -i "${MCENV[@]}" "$tmp/script" -I "$tmp/ptyrun2.py" "$APP_ID,$INST_ID" "$tmp/pty.out" "$tool" auth-app --key-file "$tmp/src.pem"
 pty_out="$(tr -d '\r' <"$tmp/pty.out")"
 [ "$(cat "$tmp/pty.out.rc")" = 2 ] && grep -q 'not one made by script' <<<"$pty_out" && [ ! -e "$TOKDIR" ] || fail "auth-app ran under a pty wrapper" "$pty_out"
 

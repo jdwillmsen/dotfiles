@@ -512,9 +512,15 @@ def load_config():
         if not positive_int(v):
             die(EXIT_FAIL, f"limit {k} must be a positive integer, got {v!r}")
         limits[k] = v
-    providers = (cfg.get("reviewers") or {}).get("providers", ["claudeAgent"])
+    reviewers = cfg.get("reviewers") or {}
+    if not isinstance(reviewers, dict) or set(reviewers) - {"providers", "codex_private_repos"}:
+        die(EXIT_FAIL, "[reviewers] takes only providers and codex_private_repos")
+    providers = reviewers.get("providers", ["claudeAgent"])
     if not isinstance(providers, list) or not providers or not all(p in PROVIDERS for p in providers):
         die(EXIT_FAIL, f"[reviewers] providers must be a non-empty list drawn from {','.join(PROVIDERS)}")
+    codex_private = reviewers.get("codex_private_repos", False)
+    if not isinstance(codex_private, bool):
+        die(EXIT_FAIL, f"[reviewers] codex_private_repos must be true or false, got {codex_private!r}")
     allow = (cfg.get("authors") or {}).get("allow")
     if not isinstance(allow, list) or not all(isinstance(a, str) and a.strip() for a in allow):
         die(EXIT_FAIL, "[authors] allow must be a list of login names")
@@ -557,7 +563,8 @@ def load_config():
     stage = rollback.get("stage", 0)
     if isinstance(stage, bool) or stage not in ROLLBACK_STAGES:
         die(EXIT_FAIL, f"[rollback] stage must be one of {','.join(map(str, ROLLBACK_STAGES))}, got {stage!r}")
-    return {"limits": limits, "allow": allow, "ignore": ignore, "providers": providers, "repos": repos,
+    return {"limits": limits, "allow": allow, "ignore": ignore, "providers": providers,
+            "codex_private_repos": codex_private, "repos": repos,
             "rollback_stage": stage, "fleet": fleet_config(cfg)}
 
 
@@ -1305,6 +1312,7 @@ CODEX_CATALOG_ENTRY = {
     "truncation_policy": {"mode": "tokens", "limit": 10000},
     "base_instructions": "You review a code diff. Answer exactly as the input asks."}
 CODEX_EVENT_ITEMS = ("agent_message", "reasoning")
+CODEX_TIERS = ("R0", "R1")
 
 
 def codex_binary(path):
@@ -1332,16 +1340,23 @@ def codex_login(dest):
     return True
 
 
-def codex_used_tool(events):
-    """True when the event stream shows anything but the model talking, or cannot be read."""
+def codex_messages(events):
+    """The text of each finished message, or None when the event stream shows anything but the model talking or
+    cannot be read."""
+    messages = []
     for line in events.splitlines():
         try:
             event = json.loads(line)
-            if str(event["type"]).startswith("item.") and event["item"]["type"] not in CODEX_EVENT_ITEMS:
-                return True
+            if not str(event["type"]).startswith("item."):
+                continue
+            item = event["item"]
+            if item["type"] not in CODEX_EVENT_ITEMS:
+                return None
+            if event["type"] == "item.completed" and item["type"] == "agent_message":
+                messages.append(item["text"])
         except (ValueError, KeyError, TypeError):
-            return True
-    return False
+            return None
+    return messages
 
 
 def read_answer(path):
@@ -1495,9 +1510,10 @@ def parse_verdict(text):
         obj = json.loads(fenced.group(1) if fenced else body, object_pairs_hook=unique_keys)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(obj, dict):
+    # A missing or renamed key must not read as "no findings", nor a second spelling of the verdict be ignored.
+    if not isinstance(obj, dict) or set(obj) != {"verdict", "findings"}:
         return None
-    verdict, findings = obj.get("verdict"), obj.get("findings", [])
+    verdict, findings = obj["verdict"], obj["findings"]
     if verdict not in ("approve", "changes") or not isinstance(findings, list):
         return None
     rows = []
@@ -2407,9 +2423,28 @@ class Captain:
             self.lanes = sorted(lanes, key=lambda x: -risk.get(x.get("max_risk"), 0))
         return self.lanes
 
-    def barred_lanes(self):
-        """Lanes whose provider this run may not use, so agent-pace never hands out a lane that cannot run."""
-        return sorted(x["id"] for x in self.lane_table() if x.get("provider") not in self.cfg["providers"])
+    def public_repo(self, repo):
+        """False when GitHub does not say so, whatever the reason."""
+        r = self.gh(["repo", "view", repo, "--json", "visibility"])
+        if not r.ok:
+            return False
+        try:
+            return json.loads(r.out)["visibility"] == "PUBLIC"
+        except (ValueError, KeyError, TypeError):
+            return False
+
+    def reviewer_providers(self, repo, tier):
+        """The providers that may review this change. Codex is held to low tiers and, unless the config widens it,
+        to public repositories, so a private diff does not reach a second vendor."""
+        providers = set(self.cfg["providers"])
+        if "codex" in providers and not (tier in CODEX_TIERS
+                                         and (self.cfg["codex_private_repos"] or self.public_repo(repo))):
+            providers.discard("codex")
+        return providers
+
+    def barred_lanes(self, providers):
+        """Lanes whose provider may not review this change, so agent-pace never hands out one that cannot run."""
+        return sorted(x["id"] for x in self.lane_table() if x.get("provider") not in providers)
 
     def implementer_lanes(self, details):
         """Lanes the commit trailers say wrote this change, strongest first. Empty when none can be told."""
@@ -2419,11 +2454,11 @@ class Captain:
         return [x for x in self.lane_table()
                 if claimed & (model_forms(x.get("model") or "") | model_forms(x["id"]))]
 
-    def assign(self, tier, ticket, exclude, same_family=False, implementers=()):
+    def assign(self, tier, ticket, providers, exclude, same_family=False, implementers=()):
         args = [self.pace_bin, "assign", "--class", "review", "--risk", tier, "--json"]
         if ticket:
             args += ["--ticket", ticket]
-        barred = {*exclude, *self.barred_lanes(), *(x["id"] for x in implementers)}
+        barred = {*exclude, *self.barred_lanes(providers), *(x["id"] for x in implementers)}
         if implementers:
             args += ["--implementer", implementers[0]["id"]]
             if tier == "R1" and not same_family:
@@ -2486,7 +2521,7 @@ class Captain:
             log(f"codex is not {CODEX_VERSION}; its tools are unverified, so it does not review")
             return "unsupported"
         with tempfile.TemporaryDirectory(prefix="merge-captain-codex-",
-                                         dir=os.environ.get("XDG_RUNTIME_DIR") or None) as box:
+                                         dir=os.environ.get("TMPDIR") or os.environ.get("XDG_RUNTIME_DIR") or None) as box:
             os.mkdir(f"{box}/out", 0o700)
             if not codex_login(f"{box}/auth.json"):
                 return "unsupported"
@@ -2499,7 +2534,8 @@ class Captain:
             return "timeout"
         if r.rc != 0:
             return "exit"
-        if codex_used_tool(r.out) or answer is None:
+        # The answer file keeps only the last message, so an earlier one that disagrees would go unseen.
+        if answer is None or codex_messages(r.out) != [answer]:
             return "unreadable"
         return parse_verdict(answer) or "unreadable"
 
@@ -2584,6 +2620,7 @@ class Captain:
         implementers = self.implementer_lanes(details)
         implementer_ids = [x["id"] for x in implementers]
         self.step("implementer", ",".join(implementer_ids) or "unknown")
+        providers = self.reviewer_providers(repo, tier)
         tried, same_family = [], False
         for _ in range(MAX_REVIEW_TRIES):
             self.review_budget(repo, n, head)
@@ -2591,16 +2628,16 @@ class Captain:
                 raise Stop("skipped", "paused")
             # Renewed here so a slow reviewer starts with most of the lease left.
             self.keep_lead()
-            res, own_lane = self.assign(tier, ticket, tried, implementers=implementers), False
+            res, own_lane = self.assign(tier, ticket, providers, tried, implementers=implementers), False
             if tier == "R1" and (res or {}).get("result") == "none":
                 # Nothing of another family can run; a same-family review beats waiting on an idle lane.
-                retry = self.assign(tier, ticket, tried, same_family=True, implementers=implementers)
+                retry = self.assign(tier, ticket, providers, tried, same_family=True, implementers=implementers)
                 if retry and retry.get("result") == "assigned":
                     res, same_family = retry, True
             if tier == "R3" and implementers and (res or {}).get("result") == "none":
                 # Only the strongest lane may review R3, and it writes most R3 work. The reviewer call starts with no
                 # memory of the work, which the owner accepts as independent; they still approve each R3 themselves.
-                retry = self.assign(tier, ticket, tried)
+                retry = self.assign(tier, ticket, providers, tried)
                 if retry and retry.get("result") == "assigned":
                     # Another lane may have come free since the first call.
                     res, own_lane = retry, retry.get("lane") in implementer_ids
@@ -2628,14 +2665,19 @@ class Captain:
                 # agent-pace was told, but a reviewer must never be the lane that wrote the change.
                 self.record_eval(aid, tier, status="interrupted", note="lane wrote the change")
                 continue
-            if provider not in self.cfg["providers"]:
+            if provider not in providers:
                 # Nothing was run, so it takes no call from the cap, and it is not the lane's fault, so it must
                 # not count toward its cooldown either.
-                self.record_eval(aid, tier, status="interrupted", note="provider not supported by merge-captain")
+                self.record_eval(aid, tier, status="interrupted", note="provider not allowed for this review")
                 continue
             self.review_calls += 1
             self.step("review", f"lane {lane}")
             outcome = self.run_reviewer(provider, model, prompt)
+            if outcome == "unsupported":
+                # A reviewer that could not start says nothing about this head, so it must not push it into backoff.
+                self.review_calls -= 1
+                self.record_eval(aid, tier, status="interrupted", note="review unsupported")
+                continue
             if isinstance(outcome, str):
                 self.record_eval(aid, tier, status="interrupted", note=f"review {outcome}")
                 self.record_attempt(repo, n, head, lane, outcome)

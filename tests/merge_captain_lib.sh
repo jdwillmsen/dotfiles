@@ -50,7 +50,7 @@ out="$tmp/out"
 err="$tmp/err"
 TOKDIR="$tmp/tokens"
 NOW="2026-10-23T20:00:00Z"
-mkdir -p "$bin" "$tmp/home" "$S"
+mkdir -p "$bin" "$tmp/home" "$tmp/scratch" "$tmp/runtime" "$S"
 export STUB_DIR="$S"
 
 # ── Stubs ──
@@ -300,6 +300,11 @@ if head2 == ["label", "create"]:
         json.dump(labels, f)
     sys.exit(0)
 if head2 == ["repo", "view"]:
+    if args[-1] == "visibility":
+        v = open(f"{S}/visibility").read().strip() if os.path.exists(f"{S}/visibility") else "PUBLIC"
+        if v == "fail":
+            sys.exit(1)
+        say({} if v == "missing" else {"visibility": v})
     say({"defaultBranchRef": {"name": "main"}})
 if args[:2] == ["api", "rate_limit"]:
     # rate_limit.json is {"core": n, "graphql": n} for every token; rate_limit_<sha256 of a token>.json overrides it
@@ -543,7 +548,7 @@ argv = sys.argv[1:]
 binds = {argv[i + 2]: argv[i + 1] for i, a in enumerate(argv) if a in ("--bind", "--ro-bind")}
 def read(dst):
     return open(binds[dst]).read()
-call = {"argv": argv, "env": dict(os.environ), "stdin": sys.stdin.read(), "binds": binds,
+call = {"argv": argv, "env": sorted(os.environ), "stdin": sys.stdin.read(), "binds": binds,
         "auth": json.loads(read("/srv/home/auth.json")), "catalog": json.loads(read("/srv/catalog.json")),
         "auth_mode": oct(os.stat(binds["/srv/home/auth.json"]).st_mode & 0o777)}
 with open(S + "/codex.calls", "a") as f:
@@ -560,14 +565,19 @@ if mode == "tool":
     event("item.completed", type="command_execution", command="cat auth.json")
 if mode == "badevents":
     print("not json")
-event("item.completed", type="agent_message", text=ok)
+changes = '{"verdict":"changes","findings":[{"severity":"high","file":"a","issue":"CODEXFINDING"}]}'
+text = {"empty": "", "malformed": "Looks good to me. " + ok, "changes": changes}.get(mode, ok)
+if mode == "twice":
+    event("item.completed", type="agent_message", text=changes)
+if mode != "silent":
+    event("item.completed", type="agent_message", text=ok if mode == "mismatch" else text)
+if mode == "mismatch":
+    text = '{"verdict":"changes","findings":[]}'
 if mode == "symlink":
     open(S + "/elsewhere", "w").write(ok)
     os.symlink(S + "/elsewhere", answer)
 elif mode != "missing":
-    text = {"empty": "", "malformed": "Looks good to me. " + ok,
-            "changes": '{"verdict":"changes","findings":[{"severity":"high","file":"a","issue":"CODEXFINDING"}]}'}
-    open(answer, "w").write(text.get(mode, ok))
+    open(answer, "w").write(text)
 sys.exit(1 if mode == "exit" else 0)
 PY
 sed -i "s|__S__|$S|g" "$bin/codex" "$bin/bwrap"
@@ -781,7 +791,11 @@ newcase() {
 : >"$tmp/all_gh.log"
 DEFAULT_TOKEN="${GP}testsecretvalue0000000000000"
 mc_env() {  # rebuilt per call: a test may point CFG somewhere else
-    MCENV=(MERGE_CAPTAIN_CONFIG="$CFG" MERGE_CAPTAIN_STATE="$STATE" MERGE_CAPTAIN_NOW="$NOW" MERGE_CAPTAIN_TOKENS="$TOKDIR"
+    # env -i drops a case's own per-call overrides, so they are carried over; nothing else of the caller's is.
+    local v
+    MCENV=()
+    for v in $(compgen -e MERGE_CAPTAIN_; compgen -e STUB_; compgen -e no_proxy; compgen -e NO_PROXY); do MCENV+=("$v=${!v}"); done
+    MCENV+=(MERGE_CAPTAIN_CONFIG="$CFG" MERGE_CAPTAIN_STATE="$STATE" MERGE_CAPTAIN_NOW="$NOW" MERGE_CAPTAIN_TOKENS="$TOKDIR"
         MERGE_CAPTAIN_T3_DB="$S/t3.sqlite"
         MERGE_CAPTAIN_GH="$bin/gh" MERGE_CAPTAIN_CLASS="$bin/change-class" MERGE_CAPTAIN_PACE="$bin/agent-pace"
         MERGE_CAPTAIN_OPENSSL="$bin/openssl" MERGE_CAPTAIN_API_URL="${APIURL:-http://127.0.0.1:9}" CLAUDECODE= CLAUDE_CODE_ENTRYPOINT=
@@ -789,14 +803,14 @@ mc_env() {  # rebuilt per call: a test may point CFG somewhere else
         MERGE_CAPTAIN_CODEX="$bin/codex" MERGE_CAPTAIN_BWRAP="$bin/bwrap"
         AGENT_PACE_LANES="$tmp/lanes.toml" STUB_DIR="$S" AGENT_EVAL_STATE="$S/evalstate" HOME="$tmp/home"
         GH_TOKEN="$DEFAULT_TOKEN" SOME_API_KEY="${SK}testtesttesttesttest" PLATFORMCTL_JDWLABS_NVIDIA_API_KEY=nv-keep-me
-        PATH="/usr/bin:/bin")
+        TMPDIR="$tmp/scratch" XDG_RUNTIME_DIR="$tmp/runtime" PATH="/usr/bin:/bin")
     # Which machine of a fleet this call runs on; unset, the real host name is used.
     if [ -n "${MCHOST:-}" ]; then MCENV+=(MERGE_CAPTAIN_HOST="$MCHOST"); fi
 }
 mc() {
     rc=0
     mc_env
-    env "${MCENV[@]}" "$tool" "$@" >"$out" 2>"$err" || rc=$?
+    env -i "${MCENV[@]}" "$tool" "$@" >"$out" 2>"$err" || rc=$?
 }
 want() {  # $1 expected exit code, rest = merge-captain args
     local w="$1"
@@ -910,7 +924,7 @@ ptyrun() {  # mode token args...: `merge-captain auth <args>` on a pty (full), o
     local mode="$1" token="$2"
     shift 2
     mc_env
-    env "${MCENV[@]}" python3 -I "$tmp/ptyrun.py" "$mode" "$token" "$tmp/pty.out" "$tool" "$@"
+    env -i "${MCENV[@]}" python3 -I "$tmp/ptyrun.py" "$mode" "$token" "$tmp/pty.out" "$tool" "$@"
     pty_rc="$(cat "$tmp/pty.out.rc")"
     pty_out="$(tr -d '\r' <"$tmp/pty.out")"
 }

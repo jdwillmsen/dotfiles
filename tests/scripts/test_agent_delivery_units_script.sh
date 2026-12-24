@@ -29,7 +29,10 @@ grep -qx 'NoNewPrivileges=yes' "$svc" || fail "merge-captain hardening missing"
 # PrivateTmp puts a user unit in its own user namespace, inside which bwrap may not create the codex sandbox.
 # The runtime directory stands in for it: only this user can write there.
 ! grep -q '^PrivateTmp=' "$svc" || fail "PrivateTmp would stop every codex review"
-grep -qx 'Environment=TMPDIR=%t' "$svc" || fail "merge-captain scratch files must not sit in the shared /tmp"
+grep -qx 'RuntimeDirectory=merge-captain' "$svc" && grep -qx 'RuntimeDirectoryMode=0700' "$svc" &&
+    grep -qx 'Environment=TMPDIR=%t/merge-captain' "$svc" ||
+    fail "merge-captain scratch files must sit in a directory systemd removes after the run"
+! grep -q '^RuntimeDirectoryPreserve=' "$svc" || fail "a preserved runtime directory would keep the codex login copy"
 grep -qx 'Environment=PATH=%h/.local/bin:%h/.local/npm-bin:/usr/local/bin:/usr/bin:/bin' "$svc" ||
     fail "merge-captain needs a PATH that reaches gh and the model CLIs"
 grep -qxF 'OnCalendar=*:0/15' "$timer" || fail "merge-captain timer calendar"

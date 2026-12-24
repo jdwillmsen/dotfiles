@@ -851,6 +851,10 @@ for bad in (["pr", "merge", "5"], ["api", "-X", "DELETE", "x"], ["api", "x", "-f
 for ok in (["pr", "view", "5"], ["api", "user"], ["api", "graphql", "-f", "query=query{x}"], ["pr", "diff", "5"]):
     cap.guard_read(ok)
 pv = mc.parse_verdict
+for bad in ('{"verdict":"approve"}', '{"verdict":"approve","issues":[{"severity":"high"}]}',
+            '{"verdict":"approve","findings":[],"issues":[{"severity":"high"}]}',
+            '{"verdict":"approve","Verdict":"changes","findings":[]}'):
+    assert pv(bad) is None, bad
 assert pv('{"verdict":"approve","findings":[]}') == ("approve", [])
 assert pv("nothing") is None and pv('{"verdict":"nope"}') is None and pv('{"verdict":"approve","findings":3}') is None
 assert pv('{"verdict":"approve","findings":[{"severity":"medium"}]}')[0] == "changes"
@@ -859,7 +863,7 @@ ok = '{"verdict":"approve","findings":[]}'
 assert pv(f" \n{ok}\n ") == pv(f"```json\n{ok}\n```") == pv(f"```\n{ok}\n```") == ("approve", [])
 for bad in (f"x {ok}", f"{ok} I request changes.", ok + ok, f"[{ok}]", f"```json\n{ok}\n```\nno",
             f"```json\n{ok}\n```\n```json\n{ok}\n```", '{"a": {"verdict": "approve"}}',
-            '{"verdict":"approve","findings":[{"severity":"high","severity":"low"}]}', ok + " " * 1_000_001 + "x",
+            '{"verdict":"approve","findings":[{"severity":"high","severity":"low"}]}', ok + " " * 1_000_001,
             "[" * 100_000):
     assert pv(bad) is None, bad[:80]
 aa = mc.Captain.author_allowed

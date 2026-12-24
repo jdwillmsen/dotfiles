@@ -44,8 +44,11 @@ case "$args" in
     *"is-active tailscaled"*) echo "${TAILSCALED_STATE:-active}" ;;
     *"show app-t3code.slice "*) echo "${CAP:-9000}" ;;
     *"show app-t3code-agents.slice "*) echo "${SOFT:-9600}" ;;
-    *"list-units --type=scope"*) echo "t3code-claude-1.scope loaded active running x" ;;
-    *"show t3code-claude-1.scope "*) echo "${SCOPE_MAX:-4000}" ;;
+    *"list-units --type=scope"*) printf '%s loaded active running x\n' renamed-1.scope init.scope ;;
+    *"show renamed-1.scope -p ControlGroup"*) echo /u/app-t3code-agents.slice/x.slice/renamed-1.scope ;;
+    *"show renamed-1.scope "*) echo "${SCOPE_MAX:-4000}" ;;
+    *"show init.scope -p ControlGroup"*) echo /u/init.scope ;;
+    *"show init.scope "*) echo infinity ;;
     *"cat t3code.service"*)   [ "${HAVE_T3:-1}" = 1 ] || exit 1 ;;
     *"cat t3-session-expiry.timer"*) [ "${HAVE_TIMER:-1}" = 1 ] || exit 1 ;;
     *"is-active t3code.service"*)  echo "${T3_ACTIVE:-active}" ;;
@@ -136,7 +139,7 @@ for broken in CAP=infinity CAP=9999 SOFT=infinity SCOPE_MAX=infinity; do
     export "${broken?}"; run; unset "${broken%%=*}"
     [ "$RC" -eq 1 ] || fail "$broken must fail" "$OUT"
 done
-rm -r "$tmp/etc"
+rm -r "${tmp:?}/etc"
 
 # ── the outage this script was written to catch ──
 T3_ACTIVE=inactive run

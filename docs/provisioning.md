@@ -94,17 +94,27 @@ Why it is shaped this way:
 
 A killed child stops its whole agent: T3 starts scopes with `OOMPolicy=stop`,
 so the agent process, its MCP servers and every running command and background
-task end. Files on disk stay. A build that needs more than 4 GiB inside an
-agent is killed too; run it from a plain shell.
+task end. Files on disk stay.
+
+A build that needs more than 4 GiB inside an agent is killed too. Run it from a
+plain shell in its own capped scope, ranked to die before any agent:
+
+```bash
+systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=2G -p OOMPolicy=stop \
+  choom -n 500 -- <build command>
+```
 
 Not covered:
 
 - Containers and system services (`system.slice`) have no cap.
 - When several agents together, none over its own cap, reach the shared cap, the
   kernel kills the largest process, which may belong to an innocent one.
-- T3 Code is unlikely to be picked at the user cap, not immune.
+- An uncapped build of many small processes in a plain shell ranks below the
+  agents and T3 Code. At the user cap the kernel kills agents first, then T3
+  Code, and the build survives. Use the scope above.
 - File-cache thrashing against a cap has not been tested.
-- A renamed T3 Code slice or scope loses its cap. `devbox-health` reports it.
+- A renamed T3 Code slice or scope loses its cap. `devbox-health` reports it
+  when it runs.
 
 ### Applying to a running box
 

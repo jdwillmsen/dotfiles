@@ -5,7 +5,9 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 pace="$here/home/dot_local/bin/executable_agent-pace"
-policy="$here/home/dot_config/agents/lanes.toml"
+policy="$here/tests/scripts/fixtures/lanes.toml"
+live_policy="$here/home/dot_config/agents/lanes.toml"
+python3 -I -c "import sys, tomllib; d = tomllib.load(open(sys.argv[1], 'rb')); assert sum(l['share'] for l in d['lane']) == 100" "$live_policy" || fail "live lanes.toml shares must sum to 100"
 
 fail() {
     echo "FAIL: $1"

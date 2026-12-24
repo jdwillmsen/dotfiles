@@ -1408,49 +1408,47 @@ def build_prompt(tier, tags, reasons, title, diff):
                          title=scrub_prompt(" ".join(str(title).split())), diff=scrub_prompt(diff))
 
 
-def json_objects(text):
-    """Top-level JSON objects in free text, in order. Tolerates prose around them."""
-    dec = json.JSONDecoder()
-    out, i = [], 0
-    while True:
-        i = text.find("{", i)
-        if i < 0:
-            return out
-        try:
-            obj, end = dec.raw_decode(text, i)
-        except ValueError:
-            i += 1
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
-        i = end
+FENCED = re.compile(r"\A```(?:json)?[ \t]*\n(.*)\n```\Z", re.S)
+MAX_ANSWER_CHARS = 1_000_000
+
+
+def unique_keys(pairs):
+    """A repeated key would let the last one silently win, so `changes` could read back as `approve`."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("repeated key")
+    return obj
 
 
 def parse_verdict(text):
-    """(verdict, findings) from reviewer text, or None when it is not a usable
-    answer. Disagreeing answers resolve to `changes`, never `approve`."""
-    found = [o for o in json_objects(text) if "verdict" in o]
-    if not found:
+    """(verdict, findings) from reviewer text, or None when it is not a usable answer. The whole text must be
+    one JSON object, alone or in one code fence: an object picked out of prose or out of a cut-off answer can
+    say the opposite of what the reviewer concluded."""
+    if len(text) > MAX_ANSWER_CHARS:
         return None
-    verdicts, rows = [], []
-    for obj in found:
-        verdict, findings = obj.get("verdict"), obj.get("findings", [])
-        if verdict not in ("approve", "changes") or not isinstance(findings, list):
+    body = text.strip()
+    fenced = FENCED.match(body)
+    try:
+        obj = json.loads(fenced.group(1) if fenced else body, object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    verdict, findings = obj.get("verdict"), obj.get("findings", [])
+    if verdict not in ("approve", "changes") or not isinstance(findings, list):
+        return None
+    rows = []
+    for f in findings:
+        if not isinstance(f, dict):
             return None
-        for f in findings:
-            if not isinstance(f, dict):
-                return None
-            sev = f.get("severity")
-            # A lone surrogate cannot be written to the state file or sent to GitHub.
-            file, issue, fix = (str(f.get(k) or "").encode("utf-8", "replace").decode()
-                                for k in ("file", "issue", "fix"))
-            row = {"severity": sev if sev in ("high", "medium", "low") else "medium", "file": file,
-                   "line": f.get("line") if isinstance(f.get("line"), int) else None, "issue": issue, "fix": fix}
-            # Every answer's findings are kept, so a later one cannot drop what an earlier one reported.
-            if row not in rows:
-                rows.append(row)
-        verdicts.append(verdict)
-    verdict = "changes" if "changes" in verdicts else "approve"
+        sev = f.get("severity")
+        # A lone surrogate cannot be written to the state file or sent to GitHub.
+        file, issue, fix = (str(f.get(k) or "").encode("utf-8", "replace").decode()
+                            for k in ("file", "issue", "fix"))
+        row = {"severity": sev if sev in ("high", "medium", "low") else "medium", "file": file,
+               "line": f.get("line") if isinstance(f.get("line"), int) else None, "issue": issue, "fix": fix}
+        if row not in rows:
+            rows.append(row)
     if verdict == "approve" and any(r["severity"] in ("high", "medium") for r in rows):
         verdict = "changes"
     return verdict, rows
@@ -2414,7 +2412,7 @@ class Captain:
             if not isinstance(j, dict) or j.get("is_error") or not isinstance(j.get("result"), str):
                 return "unreadable"
             text = j["result"]
-        parsed = parse_verdict(text[:1_000_000])
+        parsed = parse_verdict(text)
         return parsed if parsed else "unreadable"
 
     def record_eval(self, aid, tier, *, status="completed", note=None, findings=None, pr_url=None):

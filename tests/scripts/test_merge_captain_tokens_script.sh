@@ -855,8 +855,13 @@ assert pv('{"verdict":"approve","findings":[]}') == ("approve", [])
 assert pv("nothing") is None and pv('{"verdict":"nope"}') is None and pv('{"verdict":"approve","findings":3}') is None
 assert pv('{"verdict":"approve","findings":[{"severity":"medium"}]}')[0] == "changes"
 assert pv('{"verdict":"approve","findings":[{"severity":"???"}]}')[0] == "changes", "unknown severity is not low"
-assert pv('x {"verdict":"approve","findings":[]} y {"verdict":"changes","findings":[]}')[0] == "changes"
-assert pv('{"a": {"verdict": "approve"}}') is None, "only top-level objects count"
+ok = '{"verdict":"approve","findings":[]}'
+assert pv(f" \n{ok}\n ") == pv(f"```json\n{ok}\n```") == pv(f"```\n{ok}\n```") == ("approve", [])
+for bad in (f"x {ok}", f"{ok} I request changes.", ok + ok, f"[{ok}]", f"```json\n{ok}\n```\nno",
+            f"```json\n{ok}\n```\n```json\n{ok}\n```", '{"a": {"verdict": "approve"}}',
+            '{"verdict":"approve","findings":[{"severity":"high","severity":"low"}]}', ok + " " * 1_000_001 + "x",
+            "[" * 100_000):
+    assert pv(bad) is None, bad[:80]
 aa = mc.Captain.author_allowed
 allow = ["jdwillmsen", "renovate[bot]"]
 assert aa({"login": "JDWillmsen"}, allow) and aa({"login": "app/renovate", "is_bot": True}, allow)

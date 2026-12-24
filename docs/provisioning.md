@@ -22,7 +22,7 @@ What it sets up, and why it is shaped this way:
 | zram | zstd, 25% of RAM, priority 100 | Compressed RAM-backed swap. First tier because a swap-out is a RAM-to-RAM compress rather than disk I/O. |
 | Swapfile | 16 GiB at `/swapfile`, priority 10 | Absorbs true overflow only, after zram is exhausted. Persisted in `/etc/fstab`. |
 | Tuning | `vm.swappiness=60`, `vm.vfs_cache_pressure=50` | Swappiness is deliberately *high*. The usual "set it low" advice assumes a disk-backed tier; with zram in front, the kernel should reach for swap freely. Lower cache pressure keeps dentry/inode cache warm across large source trees. |
-| OOM | `systemd-oomd` enabled | Pressure-based (PSI) kills take out one cgroup. Which cgroups it may choose from, and the hard caps behind it, are set by [`provision-persistence.sh`](#memory-containment). |
+| OOM | `systemd-oomd` enabled | Pressure-based (PSI) kills, where a unit asks for them. The user's memory caps, which the kernel enforces, come from [`provision-persistence.sh`](#memory-containment). |
 
 The non-obvious part is the kernel package. The `linux-image-virtual` flavour
 that cloud images ship does not include the `zram` module, so `zram-tools`
@@ -68,97 +68,128 @@ and the user manager (T3 Code and every other agent) keeps running.
 
 | Setting | On | Does |
 |---|---|---|
-| `Restart=always` | `user@<uid>.service` | Brings the manager back within seconds if it dies anyway. Linger only starts it at boot. |
-| `ManagedOOMMemoryPressure=auto` | `user@<uid>.service` | Stops `systemd-oomd` choosing victims from the whole user manager, its own `init.scope` included, which the distro default allows. |
-| `ManagedOOMMemoryPressure=kill`, `MemorySwapMax=4G` | `app-t3code-agents.slice` | `oomd` kills one agent scope after the slice stays over 60% pressure for 20s. Only agent scopes are candidates. |
-| `MemoryMax=90%`, `MemorySwapMax=6G` | `user-<uid>.slice` | Kernel backstop for shells and services outside the agents slice. Needs no daemon. |
-| `oomd-watch-agents.timer` | system | Every minute, re-arms `oomd` on the agents slice if it stopped watching. |
+| `MemoryMax=4G`, `MemorySwapMax=1G` | every `t3code-*.scope` | An agent that runs away, builds included, hits its own cap and the kernel kills inside it. |
+| `MemoryMax=` 512 MiB under T3's `MemoryHigh`, `MemorySwapMax=4G` | `app-t3code.slice` | Bounds all agents together. |
+| `MemoryMax=80%`, `MemorySwapMax=6G` | `user-<uid>.slice` | Backstop for shells and services outside the agents. |
+| `ManagedOOMMemoryPressure=auto` | `user@<uid>.service` | Stops `systemd-oomd` choosing victims from the user manager, its own `init.scope` included. |
+| `Restart=always` | `user@<uid>.service` | Brings the manager back if it dies anyway. Linger only starts it at boot. |
+
+On the 16 GB VM: agents 9.8e9 bytes, user 13.4e9. That leaves about 3.6e9 under
+the user cap for T3 Code (about 1.4e9), the manager and shells, and 3.3e9
+outside it for system services, compressed swap and the kernel. The script
+derives the agents cap from `MemTotal`, so run it again after a VM resize.
 
 Why it is shaped this way:
 
-- T3 Code already runs each agent in its own `t3code-*.scope` with
-  `OOMPolicy=stop`, so a kill stops that agent and no other. It also sets
-  `MemoryHigh` and `MemoryMax` on the slice. With swap capped, a slice stuck at
-  `MemoryHigh` is throttled and the kernel never kills, so `oomd` is needed.
-- The kernel backstop picks the process with the highest score: size plus
-  `OOMScoreAdjust`. Agents and their builds run at 300, other user services at
-  200, T3 Code and the manager at 100. That makes T3 unlikely to be picked, not
-  immune.
+- `systemd-oomd` kills nothing here. On systemd 255 its kill of a
+  multi-threaded cgroup reports failure after killing it, so it moves on to the
+  next candidate and can take them all.
+- T3 Code throttles the agents slice with `MemoryHigh`. A slice throttled with
+  its swap full stalls without ever reaching a kill, and T3 rewrites the value,
+  so the cap goes on the parent slice just below it.
+- The kernel kills the largest process, not the culprit. Without a cap per
+  agent, a runaway made of many small processes takes its neighbours first.
 - The 16 GiB swapfile stays. The swap caps bound what the user can put in it,
   and need no `swapoff` on a busy box.
-- `ManagedOOMSwap=kill` on `-.slice` is left out: it acts only past 90% of all
-  swap, which these caps keep user processes from reaching.
 
-Not covered: containers and system services (`system.slice`) have no cap; a
-renamed T3 Code slice would leave agents with only the backstop; and work in
-flight in a killed agent is lost.
+A killed child stops its whole agent: T3 starts scopes with `OOMPolicy=stop`,
+so the agent process, its MCP servers and every running command and background
+task end. Files on disk stay. A build that needs more than 4 GiB inside an
+agent is killed too; run it from a plain shell.
+
+Not covered:
+
+- Containers and system services (`system.slice`) have no cap.
+- When several agents together, none over its own cap, reach the shared cap, the
+  kernel kills the largest process, which may belong to an innocent one.
+- T3 Code is unlikely to be picked at the user cap, not immune.
+- File-cache thrashing against a cap has not been tested.
+- A renamed T3 Code slice or scope loses its cap. `devbox-health` reports it.
 
 ### Applying to a running box
 
-Run it when few agents are working. Nothing is restarted.
+Run it when few agents are working. Nothing is restarted, but the caps reach
+running agents at once, so one already over a cap is killed or starts swapping.
+The byte limits below suit a 16 GB host; scale them for another size. Where
+`systemctl is-active systemd-oomd` says `inactive`, skip the `oomctl` steps.
+The script overwrites any earlier `50-oom-recovery.conf`.
 
-Before (abort if any line is over its limit; a cap below current use would kill
-at once or stall):
+Before (abort on any `OVER`):
 
 ```bash
 u=/sys/fs/cgroup/user.slice/user-$(id -u).slice
-lim=$(awk '/^MemTotal:/{c=int($2*1024*0.9); print (c<1e10?c:1e10)}' /proc/meminfo)
-awk -v l="$lim" '$1=="anon"{print ($2<l?"ok":"OVER")}' $u/memory.stat  # ok
-cat $u/memory.swap.current            # under 4000000000
-cat $u/user@$(id -u).service/app.slice/app-t3code.slice/app-t3code-agents.slice/memory.swap.current  # under 3000000000
+t=$u/user@$(id -u).service/app.slice/app-t3code.slice
+chk() { awk -v l="$2" -v n="$1" '$1=="anon"{print ($2<l?"ok   ":"OVER ") n, $2}' "$1/memory.stat"; }
+chk "$u" 10000000000
+chk "$t" 8000000000
+for s in "$t"/app-t3code-agents.slice/*/*.scope; do chk "$s" 3000000000; done
+cat $u/memory.swap.current   # under 5000000000
+cat $t/memory.swap.current   # under 3000000000
+for s in "$t"/app-t3code-agents.slice/*/*.scope; do cat $s/memory.swap.current; done  # each under 800000000
 systemctl --user show t3code.service -p MainPID   # note it
 ```
 
 Apply with `sudo scripts/provision-persistence.sh`. It ends by printing
-`Restart=always`, `ManagedOOMMemoryPressure=auto`, a `MemoryMax=` of about 15e9
-and `MemorySwapMax=6442450944`.
+`Restart=always`, `ManagedOOMMemoryPressure=auto`, the user slice's two limits
+and the agents' cap.
 
-Verify after a few seconds (abort and roll back on any miss):
+Verify (abort and roll back on any miss):
 
 ```bash
-cat $u/memory.max $u/memory.swap.max  # a number, then 6442450944
-cat $u/user@$(id -u).service/app.slice/app-t3code.slice/app-t3code-agents.slice/memory.swap.max  # 4294967296
-oomctl                                # lists app-t3code-agents.slice, not user@<uid>.service
-systemctl list-timers oomd-watch-agents.timer     # one timer
+cat $u/memory.max $u/memory.swap.max   # about 13.4e9, then 6442450944
+cat $t/memory.max $t/memory.swap.max   # about 9.8e9, then 4294967296
+for s in "$t"/app-t3code-agents.slice/*/*.scope; do cat $s/memory.max; done  # 4294967296
 systemctl --user show t3code.service -p MainPID   # unchanged
+devbox-health | grep -E 'agent|soft'   # all ok
+oomctl                                 # lists nothing under user@<uid>.service
 ```
 
 If `oomctl` still lists `user@<uid>.service`, run
-`sudo systemctl restart systemd-oomd` and check again after a minute.
+`sudo systemctl try-restart systemd-oomd` and check again after a minute.
 
-Proof, with no agent working, since `oomd` may pick another scope:
+Proof, at a quiet time. The hog is several threaded processes, which is what
+agents and builds look like, and only its own scope may die:
 
 ```bash
-systemd-run --user --scope --unit=oom-proof --slice=app-t3code-agents.slice -p OOMPolicy=stop \
-  timeout 180 python3 -c 'import os,time
-k=[]
+systemd-run --user --scope --unit=t3code-oomproof --slice=app-t3code-agents.slice -p OOMPolicy=stop \
+  timeout 180 python3 -c 'import os, threading, time
+for i in range(3):
+    if os.fork() == 0:
+        break
+for i in range(8):
+    threading.Thread(target=time.sleep, args=(600,), daemon=True).start()
+k = []
 while True:
-    k.append(os.urandom(64<<20)); time.sleep(0.2)'
-journalctl -u systemd-oomd -n 3
+    k.append(os.urandom(32 << 20)); time.sleep(0.2)'
+journalctl -k -n 40 | grep -i oom
 ```
 
-Expected within about two minutes: the command is killed, the journal says
-`Killed .../oom-proof.scope due to memory pressure`, SSH stays usable and T3's
-`MainPID` is unchanged. Abort from a second shell with
-`systemctl --user kill -s KILL oom-proof.scope` if SSH stalls for 30s.
+Expected within about a minute: the kernel reports a kill in
+`t3code-oomproof.scope`, the scope is gone, every other agent is still listed by
+`systemctl --user list-units 't3code-*'`, and T3's `MainPID` is unchanged. Abort
+from a second shell with `systemctl --user kill -s KILL t3code-oomproof.scope`.
 
 ### Rolling back
 
 ```bash
 uid=$(id -u)
-sudo systemctl disable --now oomd-watch-agents.timer
-sudo systemctl stop oomd-watch-agents.service  # a run in flight would re-arm
-sudo rm /etc/systemd/system/oomd-watch-agents.{service,timer} /usr/local/lib/devbox/oomd-watch-agents
-sudo rm /etc/systemd/system/user@$uid.service.d/50-oom-recovery.conf \
-  /etc/systemd/system/user-$uid.slice.d/50-oom-containment.conf \
-  /etc/systemd/user/app-t3code-agents.slice.d/50-oom-containment.conf
-rm -f /run/user/$uid/systemd/user.control/app-t3code-agents.slice.d/50-ManagedOOMMemoryPressure.conf
+printf '[Service]\nRestart=always\n' |  # keeps the manager coming back
+  sudo tee /etc/systemd/system/user@$uid.service.d/50-oom-recovery.conf >/dev/null
+sudo rm /etc/systemd/system/user-$uid.slice.d/50-oom-containment.conf \
+  /etc/systemd/user/app-t3code.slice.d/50-oom-containment.conf \
+  '/etc/systemd/user/t3code-.scope.d/50-oom-containment.conf'
 sudo systemctl daemon-reload && systemctl --user daemon-reload
-cat /sys/fs/cgroup/user.slice/user-$uid.slice/memory.{,swap.}max   # max, max
-systemctl show user@$uid.service -p Restart -p ManagedOOMMemoryPressure  # no, kill
+u=/sys/fs/cgroup/user.slice/user-$uid.slice
+t=$u/user@$uid.service/app.slice/app-t3code.slice
+grep . $u/memory.{,swap.}max $t/memory.{,swap.}max $t/app-t3code-agents.slice/*/*.scope/memory.{,swap.}max  # all max
+systemctl show user@$uid.service -p Restart -p ManagedOOMMemoryPressure  # always, kill
+oomctl
 ```
 
-No reboot is needed. Linger stays enabled.
+This puts back the distribution's setting: `systemd-oomd` watches all of
+`user@<uid>.service` again and kills from it above 50% pressure, which is how
+the manager died before. `oomctl` should list it; if it does not, run
+`sudo systemctl try-restart systemd-oomd`. No reboot is needed and linger stays.
 
 ## Workload monitoring
 

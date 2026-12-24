@@ -34,15 +34,17 @@ fi
 # ROOT exists so the tests can run this script against a scratch tree.
 ROOT=${ROOT:-}
 units=$ROOT/etc/systemd
-watch_bin=$ROOT/usr/local/lib/devbox/oomd-watch-agents
 runtime_dir=/run/user/$target_uid
 as_user() { runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="$runtime_dir" "$@"; }
 
+# Everything below is enforced by the kernel. systemd-oomd is kept out: on
+# systemd 255 its kill of a multi-threaded cgroup reports failure after killing
+# it, so it moves on and can take every candidate in one pass.
+
 step "Keeping user@$target_uid.service out of systemd-oomd's reach"
 # The distro has oomd watch this whole cgroup, so its own init.scope is a kill
-# candidate, and losing that takes down every service and agent at once. Linger
-# only starts the manager at boot, hence Restart=. The 50- prefix must sort
-# after the distro's 10-oomd-user-service-defaults.conf to win.
+# candidate. Linger only starts the manager at boot, hence Restart=. The 50-
+# prefix must sort after the distro's 10-oomd-user-service-defaults.conf.
 mkdir -p "$units/system/user@$target_uid.service.d"
 cat >"$units/system/user@$target_uid.service.d/50-oom-recovery.conf" <<'EOF'
 [Service]
@@ -51,65 +53,40 @@ ManagedOOMMemoryPressure=auto
 EOF
 
 step "Capping everything $TARGET_USER runs"
-# Backstop for what runs outside the agents slice. There is deliberately no
-# MemoryHigh: it would throttle here forever instead of reaching the kill.
-# The swap cap stands in for a smaller swapfile without needing a swapoff.
+# Backstop for what runs outside the agents' slice. The rest of RAM is for
+# system services, the kernel and compressed swap, which no cgroup is charged
+# for. The swap cap stands in for a smaller swapfile without needing a swapoff.
 mkdir -p "$units/system/user-$target_uid.slice.d"
 cat >"$units/system/user-$target_uid.slice.d/50-oom-containment.conf" <<'EOF'
 [Slice]
-MemoryMax=90%
+MemoryMax=80%
 MemorySwapMax=6G
 EOF
 
-step "Containing agents to their own slice"
-# T3 Code puts each agent in its own scope under this slice and sets a
-# MemoryHigh below its MemoryMax. Once swap is full that throttles without ever
-# invoking the kernel OOM killer, so oomd has to watch the slice and kill one
-# scope.
-mkdir -p "$units/user/app-t3code-agents.slice.d"
-cat >"$units/user/app-t3code-agents.slice.d/50-oom-containment.conf" <<'EOF'
+step "Capping all agents together"
+# T3 Code sets MemoryHigh on its agents slice to max(RAM - 6G, RAM / 2). A
+# throttled slice stalls without ever reaching a kill, and T3 rewrites the
+# value, so cap its parent slice just below: the throttle is then never hit.
+mem_kb=$(awk '/^MemTotal:/{print $2}' "$ROOT/proc/meminfo")
+high_kb=$((mem_kb - 6 * 1024 * 1024))
+if [ "$high_kb" -lt $((mem_kb / 2)) ]; then high_kb=$((mem_kb / 2)); fi
+agents_max=$((high_kb / 1024 - 512))M
+mkdir -p "$units/user/app-t3code.slice.d"
+cat >"$units/user/app-t3code.slice.d/50-oom-containment.conf" <<EOF
 [Slice]
+MemoryMax=$agents_max
 MemorySwapMax=4G
-ManagedOOMMemoryPressure=kill
 EOF
 
-step "Keeping oomd's watch on the agents slice"
-# A daemon-reload can silently drop oomd's watch while the unit still reports
-# ManagedOOMMemoryPressure=kill; setting the property again restores it.
-mkdir -p "$(dirname "$watch_bin")"
-cat >"$watch_bin" <<'EOF'
-#!/bin/sh
-slice=app-t3code-agents.slice
-systemctl --user is-active --quiet "$slice" || exit 0
-# Matched on the whole path: another user's slice has the same name.
-cgroup=$(systemctl --user show "$slice" -p ControlGroup --value)
-oomctl | grep -q "Path: $cgroup\$" && exit 0
-echo "systemd-oomd is not watching $slice, re-arming"
-exec systemctl --user set-property --runtime "$slice" ManagedOOMMemoryPressure=kill
-EOF
-chmod 755 "$watch_bin"
-cat >"$units/system/oomd-watch-agents.service" <<EOF
-[Unit]
-Description=Re-arm systemd-oomd's watch on the agents slice
-
-[Service]
-Type=oneshot
-User=$TARGET_USER
-Environment=XDG_RUNTIME_DIR=$runtime_dir
-ExecStart=/usr/local/lib/devbox/oomd-watch-agents
-LogLevelMax=notice
-EOF
-cat >"$units/system/oomd-watch-agents.timer" <<'EOF'
-[Unit]
-Description=Check every minute that systemd-oomd still watches the agents slice
-
-[Timer]
-OnActiveSec=5s
-OnUnitActiveSec=1min
-AccuracySec=5s
-
-[Install]
-WantedBy=timers.target
+step "Capping each agent"
+# The kernel kills the largest process, not the culprit, so a runaway made of
+# many small processes would take its neighbours first. Its own cap keeps the
+# kill inside the agent that ran it. The file applies to every t3code-*.scope.
+mkdir -p "$units/user/t3code-.scope.d"
+cat >"$units/user/t3code-.scope.d/50-oom-containment.conf" <<'EOF'
+[Scope]
+MemoryMax=4G
+MemorySwapMax=1G
 EOF
 
 step "Loading the new settings"
@@ -117,9 +94,9 @@ systemctl daemon-reload
 if [ -e "$ROOT$runtime_dir/systemd/private" ]; then
     as_user systemctl --user daemon-reload
 fi
-systemctl enable --now oomd-watch-agents.timer
 systemctl show "user@$target_uid.service" -p Restart -p ManagedOOMMemoryPressure
 systemctl show "user-$target_uid.slice" -p MemoryMax -p MemorySwapMax
+echo "agents together: MemoryMax=$agents_max"
 
 step "Done"
 echo "systemd --user, and anything under it (a detached tmux server), now"

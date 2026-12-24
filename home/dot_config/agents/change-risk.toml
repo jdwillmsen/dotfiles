@@ -161,6 +161,13 @@ tag = "data"
 tier = "R3"
 paths = ["**/migrations/**", "**/*migration*", "**/*.sql", "**/schema.prisma", "**/db/migrate/**"]
 
+# The only copy of what the AI tools delete, and the keys that open it.
+[[rule]]
+id = "session-archive"
+tag = "data"
+tier = "R3"
+paths = ["**/executable_session-archive", "**/session-archive-*.service", "**/session-archive-*.timer", "**/*reload-session-archive*"]
+
 [[rule]]
 id = "agent-rules"
 tag = "agent-rules"

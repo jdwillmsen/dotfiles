@@ -58,6 +58,7 @@ run_once_49-install-dev-tools.sh.tmpl
 .config/opencode/**
 .config/agent-metrics/**
 .config/aipick/**
+.config/claude-remote-control/**
 .config/systemd/**
 .config/streams.json
 .config/claude-jira.json

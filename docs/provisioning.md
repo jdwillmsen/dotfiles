@@ -45,7 +45,7 @@ became an abrupt OOM kill with no warning window.
 sudo scripts/provision-persistence.sh
 ```
 
-Idempotent; re-run it any time (a no-op once linger is already enabled).
+Idempotent; re-run it any time, since it never restarts the running user manager.
 Environment override: `TARGET_USER` (defaults to the user that invoked
 `sudo`).
 
@@ -58,6 +58,14 @@ detached tmux server has no active login session to hide behind. See
 [`persistence.md`](persistence.md) for how this combines with tmux and
 tmux-resurrect/continuum into the full model, and why each layer alone is
 insufficient.
+
+It also writes a `user@<uid>.service.d/50-oom-recovery.conf` drop-in. Linger
+does not revive a user manager that dies, and `systemd-oomd` can choose the
+manager itself as its victim, taking every service and agent down until the next
+login. The drop-in sets `Restart=always`, so services come back within seconds,
+and raises the memory-pressure kill limit from the distro's 50% to 80%, so heavy
+swapping slows the box before anything is killed. Work in flight at the time of a
+kill is still lost.
 
 ## Workload monitoring
 

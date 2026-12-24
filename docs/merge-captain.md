@@ -30,7 +30,12 @@ configured repository, ending at the first step that fails:
 2. Classify with `change-class`; a failed classification skips the PR. The head is
    read again afterwards and must be the one the gates evaluated, otherwise the PR
    waits (`head moved during classification`).
-3. `live` repos only: create and set the `risk/Rn` and `tag/*` labels.
+3. `live` repos only: create and set the `risk/Rn` and `tag/*` labels. A `risk/`
+   label above change-class's tier that the captain did not set itself raises the
+   PR to that tier and stays; remove the label to lower it again. A label never
+   lowers a tier, and one raised while a review runs stops that merge. Which label the
+   captain set is recorded per host, so after a fleet failover check that a raised
+   label stayed.
 4. Above the repo's `max_tier` (R3 always): `needs-human` label plus one comment
    per head commit, unless an owner chat approval for this head is on record; then
    the PR goes on through steps 5 to 8 at its own tier.
@@ -679,6 +684,8 @@ Other files in the state directory, all written by the captain only:
   together with the ledgers (below).
 - `attempts.jsonl`: failed review calls, for the 6-hour backoff.
 - `human.jsonl`: which `needs-human` comments were posted, so each head gets one.
+- `tier-labels.jsonl`: the tier of each risk label the captain set, so a label someone
+  else raised is told apart from its own.
 - `chat-approvals.jsonl`: owner chat approvals, one row per recorded message or
   card answer (`repo, pr, head, thread, message, quote, at, recorded_at`; a card row also has
   `card`, with the request id as `message` and the question as `quote`), written by

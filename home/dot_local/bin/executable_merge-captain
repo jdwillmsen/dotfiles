@@ -2870,11 +2870,11 @@ class Captain:
 
     @staticmethod
     def stuck_approval(repo, n, head):
-        """The review id (maybe None) of an approval whose last withdrawal failed, else False: GitHub may still
-        count it, so a later refusal to merge must try to take it back again."""
+        """The review id (maybe None) of an approval that may still stand, confirmed or with a failed withdrawal,
+        else False: GitHub may still count it, so a later refusal to merge must take it back."""
         rows = [r for r in read_jsonl(APPROVALS) if r.get("repo") == repo and r.get("pr") == n and r.get("head") == head
                 and r.get("status") in ("confirmed", "withdrawn", "withdraw-failed")]
-        return rows[-1].get("review_id") if rows and rows[-1].get("status") == "withdraw-failed" else False
+        return rows[-1].get("review_id") if rows and rows[-1].get("status") != "withdrawn" else False
 
     # -- one pull request ----------------------------------------------------
 

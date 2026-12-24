@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Reload trigger — systemd caches unit files, so a chezmoi-applied edit stays
+# inert until daemon-reload runs. Re-run whenever a unit changes.
+# {{ include "dot_config/systemd/user/session-archive-backup.service" | sha256sum }}
+# {{ include "dot_config/systemd/user/session-archive-backup.timer" | sha256sum }}
+# {{ include "dot_config/systemd/user/session-archive-check.service" | sha256sum }}
+# {{ include "dot_config/systemd/user/session-archive-check.timer" | sha256sum }}
+
+if [ "$(uname -s)" != "Linux" ]; then
+    echo "session-archive: not Linux — skipping"
+    exit 0
+fi
+if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
+    echo "session-archive: no systemd user manager — skipping"
+    exit 0
+fi
+
+# A scratch-dest apply (CI, tests/smoke.sh) must not touch the live user's units.
+manager_home="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^HOME=//p')"
+if [ -n "$manager_home" ] && [ "$manager_home" != "$HOME" ]; then
+    echo "session-archive: applying to $HOME, not the user manager's $manager_home — skipping"
+    exit 0
+fi
+
+systemctl --user daemon-reload
+# Unlike the other timers, these are never enabled here: each machine starts
+# its archive with `session-archive enable`, after a first complete backup.
+echo "session-archive: units reloaded; state: $(systemctl --user is-enabled session-archive-backup.timer 2>/dev/null || true)"

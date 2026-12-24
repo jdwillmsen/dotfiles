@@ -51,6 +51,7 @@
 56-generate-claude-jira.sh
 57-enable-agent-propose.sh
 58-enable-agent-delivery.sh
+60-reload-session-archive.sh
 .config/git/work-identity
 .tmux.conf
 .tmux/**
@@ -73,6 +74,7 @@
 .local/bin/memory-lint
 .local/bin/fleet-update
 .local/bin/merge-captain
+.local/bin/session-archive
 .local/bin/stream
 .local/bin/t3-live
 .local/bin/t3-session-expiry

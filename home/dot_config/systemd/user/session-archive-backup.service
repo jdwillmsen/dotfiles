@@ -1,0 +1,21 @@
+[Unit]
+Description=Session archive nightly backup
+Documentation=file://%h/.local/share/chezmoi/docs/session-archive.md
+# Written by `session-archive setup`, so a machine without an archive does nothing.
+ConditionPathExists=%h/.config/session-archive/config.json
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/session-archive backup
+# A user manager starts with a bare PATH.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# The first upload reads everything; later ones take minutes.
+TimeoutStartSec=6h
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=15
+CPUWeight=20
+# The page cache of the copies counts too, so this also keeps the backup from
+# pushing the agents' memory to swap.
+MemoryHigh=25%
+MemoryMax=50%

@@ -1,0 +1,1070 @@
+#!/usr/bin/env python3
+"""session-archive — keep every AI session on this machine in an append-only restic archive.
+
+Reads the data directories of the AI tools and sends an encrypted snapshot to
+the archive server. It has no command that removes a snapshot, and the server
+refuses such requests anyway. Nothing runs on a schedule until `enable`.
+
+  session-archive                      status: last backup, last check, what to do next
+  session-archive setup --server URL --ca FILE
+                                       save the server, create the repository key, create the repository
+  session-archive backup               copy live databases, then upload one snapshot
+  session-archive check                the monthly check: newest sessions present, samples readable
+  session-archive restore-test --target DIR
+                                       restore everything to an empty DIR and compare it with the live files
+  session-archive enable | disable     turn the nightly backup and monthly check on or off
+  session-archive accept-removal PATH  a tool's directory or database was removed on purpose:
+                                       stop reporting that it is gone
+  session-archive restic ARGS...       run an allowed restic command with this machine's login
+
+Exit codes: 0 done, 1 finished but something needs attention, 2 could not run.
+"""
+import sys
+
+# Before the other imports: fcntl does not exist on Windows.
+if not sys.platform.startswith("linux"):
+    print("error: session-archive runs on Linux only for now")
+    print("fix: nothing is archived from this machine; see docs/session-archive.md")
+    sys.exit(2)
+
+import argparse
+import base64
+import bz2
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import random
+import re
+import secrets
+import shutil
+import signal
+import socket
+import sqlite3
+import stat
+import ssl
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HOME = Path(os.path.realpath(Path.home()))
+CONFIG = HOME / ".config/session-archive"
+STATE = HOME / ".local/state/session-archive"
+STAGING = STATE / "staging"
+STATUS = STATE / "status.json"
+HOST = socket.gethostname().split(".")[0]
+TIMERS = ["session-archive-backup.timer", "session-archive-check.timer"]
+SERVICES = ["session-archive-backup.service", "session-archive-check.service"]
+
+RESTIC_VERSION = "0.20.0"
+RESTIC_SHA256 = {  # of the .bz2 release file
+    "amd64": "0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7",
+}
+# An allow list, so a restic command that changes history is refused here too.
+RESTIC_ALLOWED = {"cat", "check", "diff", "dump", "find", "key", "list", "ls",
+                  "restore", "snapshots", "stats", "unlock", "version"}
+
+# Whole data directories minus what is named here, so a new kind of file is
+# kept by default. Paths are relative to the directory.
+ROOTS = {
+    ".claude": ["plugins", "skills", "cache"],
+    ".codex": ["packages", "cache", "plugins", "skills", ".tmp", "tmp", "models_cache.json"],
+    ".cursor": ["extensions", "statsig-cache.json"],
+    ".gemini": [],
+    ".grok": ["bin", "vendor", "bundled", "docs", "skills", "installed-plugins"],
+    ".local/share/opencode": ["bin"],
+    ".local/share/muse": [],
+    ".local/share/agent-archive": [],
+    ".qwen": ["updates", "extensions", "extension-store", "skills"],
+    # server-browser is a browser profile with cookies.
+    ".t3/userdata": ["secrets", "speech", "bin", "server-browser"],
+    ".vscode-server/data/User/globalStorage/github.copilot-chat": [],
+}
+# The same for directories that come and go, one per VS Code workspace. Named to
+# the last level, because the folders beside them belong to other extensions.
+ROOT_GLOBS = [".vscode-server/data/User/workspaceStorage/*/GitHub.copilot-chat"]
+# Old database copies, which can hold threads deleted since. Nothing writes to
+# them, so they are uploaded as they are and may disappear without a warning.
+OLD_COPIES = [".t3/*.sqlite*", ".t3/backup-*", ".local/share/opencode-db-backup-*"]
+
+LOGIN_FILES = {"auth.json", ".credentials.json", "mcp-auth.json", "oauth_creds.json",
+               "acp_token.json", "antigravity-oauth-token"}
+# Claude Code writes one such login per running session.
+LOGIN_SUFFIX = ".key"
+TEXT_SUFFIXES = {".json", ".jsonl", ".md", ".txt", ".log", ".zst", ".png", ".jpg", ".sh", ".py"}
+SQLITE_MAGIC = b"SQLite format 3\0"
+SIDECARS = ("-wal", "-shm", "-journal")
+
+# Where each tool writes one file per session, for the monthly check.
+SESSION_FILES = {
+    "claude": [".claude/projects/**/*.jsonl"],
+    "codex": [".codex/sessions/**/*.jsonl*", ".codex/archived_sessions/*.jsonl*"],
+    "grok": [".grok/sessions/*/*/*.json*"],
+    "cursor": [".cursor/acp-sessions/*/store.db", ".cursor/chats/**/store.db",
+               ".cursor/projects/*/agent-transcripts/**/*.jsonl"],
+    "qwen": [".qwen/projects/**/*.jsonl"],
+    "antigravity": [".t3/userdata/providers/antigravity/*/antigravity-acp/conversations/*",
+                    ".gemini/antigravity/conversations/*"],
+}
+# Tools that keep all sessions in one database: file, the newest session created
+# before a given time with its creation time, and a lookup by its id.
+SESSION_DBS = {
+    "t3": (".t3/userdata/statev2.sqlite",
+           "SELECT thread_id, strftime('%s', created_at) FROM orchestration_v2_projection_threads"
+           " WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', ?, 'unixepoch')"
+           " AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1",
+           "SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ?"),
+    "opencode": (".local/share/opencode/opencode.db",
+                 "SELECT id, time_created / 1000 FROM session WHERE time_created < ? * 1000"
+                 " ORDER BY time_created DESC LIMIT 1",
+                 "SELECT 1 FROM session WHERE id = ?"),
+}
+STALE_DAYS = 60
+# Runs are nightly, so this allows a late run but not a missed one.
+MAX_AGE_HOURS = 36
+# The copy reads and writes the disk that T3 runs on, so it is paced. Disk
+# priorities cannot do that: they have no effect with the "none" scheduler.
+COPY_BYTES_PER_SECOND = 40 * 1000**2
+COPY_STEP_PAGES = 2048
+# Time to copy one database, plus a second for every 4 MB of it.
+COPY_SECONDS = int(os.environ.get("SESSION_ARCHIVE_COPY_SECONDS", 120))
+FREE_RESERVE = int(os.environ.get("SESSION_ARCHIVE_FREE_RESERVE", 2 * 1024**3))
+
+
+class Fatal(Exception):
+    def __init__(self, message, fix=""):
+        super().__init__(message)
+        self.fix = fix
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def rel(path):
+    path = str(path)
+    return "~" + path[len(str(HOME)):] if path.startswith(str(HOME) + "/") else path
+
+
+def private_dir(path):
+    path.mkdir(parents=True, exist_ok=True)
+    path.chmod(0o700)
+    return path
+
+
+def write_private(path, text):
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    tmp.replace(path)
+
+
+def load_status():
+    try:
+        return json.loads(STATUS.read_text())
+    except FileNotFoundError:
+        return {}
+    except ValueError as e:
+        raise Fatal(f"{rel(STATUS)} is not valid JSON: {e}", "move it away and run a backup")
+
+
+def save_status(**parts):
+    private_dir(STATE)
+    status = load_status()
+    status.update(host=HOST, **parts)
+    write_private(STATUS, json.dumps(status, indent=1) + "\n")
+
+
+def begin(name):
+    """Record that a run started, so one that is killed does not leave the last result standing."""
+    started = now().isoformat(timespec="seconds")
+    save_status(**{name: {"started": started, "finished": None, "ok": False, "problems": []}})
+    return started
+
+
+def stopped(problems):
+    """In a finally block: problems, with the exception that ended the run if none explains it."""
+    error = sys.exc_info()[1]
+    return [f"stopped: {error!r}"[:300]] if error and not problems else problems
+
+
+def is_running():
+    try:
+        with open(STATE / "lock") as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def hours_since(stamp):
+    return (now() - dt.datetime.fromisoformat(stamp)).total_seconds() / 3600
+
+
+def overdue(status):
+    last = status.get("last_ok")
+    if not last:
+        return ["no complete backup yet"]
+    age = hours_since(last)
+    return [f"the last complete backup is {age:.0f} hours old"] if age > MAX_AGE_HOURS else []
+
+
+def lock():
+    """One backup or check at a time. The check waits, because both run unattended."""
+    private_dir(STATE)
+    handle = open(STATE / "lock", "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("waiting for another session-archive run to finish", file=sys.stderr)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
+# ── restic ──
+
+def restic_binary():
+    override = os.environ.get("SESSION_ARCHIVE_RESTIC")
+    if override:
+        return override
+    target = HOME / f".local/share/session-archive/restic-{RESTIC_VERSION}"
+    if target.exists():
+        return str(target)
+    arch = {"x86_64": "amd64"}.get(os.uname().machine)
+    if arch not in RESTIC_SHA256:
+        raise Fatal(f"no pinned restic for {os.uname().machine}", "add its checksum to this script")
+    name = f"restic_{RESTIC_VERSION}_linux_{arch}.bz2"
+    url = f"https://github.com/restic/restic/releases/download/v{RESTIC_VERSION}/{name}"
+    try:
+        with urllib.request.urlopen(url, timeout=120) as r:
+            packed = r.read()
+    except OSError as e:
+        raise Fatal(f"could not download {url}: {e}", "check the network and run it again")
+    if hashlib.sha256(packed).hexdigest() != RESTIC_SHA256[arch]:
+        raise Fatal(f"checksum of {name} does not match the pinned one", "do not run that file")
+    private_dir(target.parent)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_bytes(bz2.decompress(packed))
+    tmp.chmod(0o755)
+    tmp.replace(target)
+    return str(target)
+
+
+def restic_env():
+    config = CONFIG / "config.json"
+    if not config.exists():
+        raise Fatal("this machine is not set up", "session-archive setup --server URL --ca FILE")
+    server = json.loads(config.read_text())["server"]
+    login = CONFIG / f"{HOST}.login"
+    key = CONFIG / "repository.key"
+    for f in (login, key):
+        if not f.exists():
+            raise Fatal(f"{rel(f)} is missing", "see docs/session-archive.md, Set up a machine")
+        if stat.S_IMODE(f.stat().st_mode) & 0o077:
+            raise Fatal(f"{rel(f)} can be read by other users", f"chmod 600 {rel(f)}")
+    env = dict(os.environ)
+    # A plain path is a repository on this disk, which the tests use.
+    repository = f"{server}/{HOST}" if server.startswith("/") else f"rest:{server}/{HOST}/"
+    env.update(RESTIC_REPOSITORY=repository,
+               RESTIC_REST_USERNAME=HOST, RESTIC_REST_PASSWORD=login.read_text().strip(),
+               RESTIC_PASSWORD_FILE=str(key), RESTIC_CACERT=str(CONFIG / "ca.crt"),
+               RESTIC_CACHE_DIR=str(HOME / ".cache/session-archive"),
+               # One progress line a minute: the default is many a second, all
+               # held in memory here.
+               RESTIC_PROGRESS_FPS="0.016", GOMAXPROCS=env.get("GOMAXPROCS", "2"), GOGC="50")
+    return env
+
+
+def restic(*args, check=True, **kwargs):
+    kwargs.setdefault("stdout", subprocess.PIPE)
+    r = subprocess.run([restic_binary(), *args], env=restic_env(), stderr=subprocess.PIPE,
+                       **kwargs)
+    if check and r.returncode:
+        raise Fatal(f"restic {args[0]} failed ({r.returncode}): {reason(r.stderr)}",
+                    "session-archive restic snapshots")
+    return r
+
+
+def reason(raw):
+    """What went wrong: restic can print a stack trace after the message."""
+    fatal = re.search(r'Fatal: [^"\n]+', raw.decode(errors="replace"))
+    if fatal:
+        return fatal.group(0)[:300]
+    lines = [ln for ln in raw.decode(errors="replace").splitlines() if ln.strip()]
+    return lines[-1][:300] if lines else "no output"
+
+
+def latest_snapshot():
+    found = json.loads(restic("snapshots", "--json", "--host", HOST, "latest").stdout or b"[]")
+    if not found:
+        raise Fatal("the archive has no snapshot of this machine", "session-archive backup")
+    return found[-1]
+
+
+# ── what to archive ──
+
+def roots():
+    """(directories that exist, names of the ones seen before that are gone)."""
+    present = {name: Path(os.path.realpath(HOME / name)) for name in ROOTS if (HOME / name).is_dir()}
+    for g in ROOT_GLOBS:
+        for p in sorted(HOME.glob(g)):
+            if p.is_dir():
+                present[str(p.relative_to(HOME))] = Path(os.path.realpath(p))
+    known = load_status().get("known_roots", [])
+    return present, [name for name in known if name in ROOTS and name not in present]
+
+
+def gone_databases():
+    """Tools whose database was here before and is not now: it probably moved."""
+    known = load_status().get("known_dbs", [])
+    return [f"{tool}: its database is gone: ~/{SESSION_DBS[tool][0]}" for tool in known
+            if tool in SESSION_DBS and not (HOME / SESSION_DBS[tool][0]).exists()]
+
+
+def old_copies():
+    return sorted(p for pattern in OLD_COPIES for p in HOME.glob(pattern))
+
+
+def excluded_paths(present):
+    return {base / sub for name, base in present.items() for sub in ROOTS.get(name, [])}
+
+
+def is_login(name):
+    return name in LOGIN_FILES or name.endswith(LOGIN_SUFFIX)
+
+
+def is_sqlite(path):
+    if path.suffix in TEXT_SUFFIXES or path.name.endswith(SIDECARS):
+        return False
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return False
+        with path.open("rb") as f:
+            return f.read(16) == SQLITE_MAGIC
+    except OSError:
+        return False  # restic reports it if it is really unreadable
+
+
+def databases(present):
+    skip = excluded_paths(present)
+    for base in present.values():
+        for folder, dirs, files in os.walk(base):
+            folder = Path(folder)
+            dirs[:] = [d for d in dirs if folder / d not in skip]
+            for name in files:
+                path = folder / name
+                if not is_login(name) and path not in skip and is_sqlite(path):
+                    yield path
+
+
+def staged(path):
+    return STAGING / str(path).lstrip("/")
+
+
+def empty_staging():
+    if STAGING.exists():
+        shutil.rmtree(STAGING)
+    private_dir(STAGING)
+
+
+def open_ro(path):
+    return sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=60)
+
+
+def verify_db(path, pragma):
+    """A problem, or "" when the database is good."""
+    try:
+        db = sqlite3.connect(path)
+        try:
+            result = db.execute(f"PRAGMA {pragma}").fetchone()[0]
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        return f"{pragma}: {e}"
+    return "" if result == "ok" else f"{pragma}: {str(result)[:200]}"
+
+
+def copy_db(source):
+    """Copy one live database. Returns a problem, or "" when the copy is good.
+
+    The work is done in a child process, because SQLite can wait for a lock
+    without end and without noticing a signal.
+    """
+    try:
+        size = sum(p.stat().st_size for p in (source, Path(f"{source}-wal")) if p.exists())
+        if shutil.disk_usage(STAGING).free - size < FREE_RESERVE:
+            return f"not enough free disk space for a copy of {size >> 20} MiB"
+        target = staged(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return f"copy failed: {e}"
+    seconds = COPY_SECONDS + size // (4 * 1000**2)
+    try:
+        r = subprocess.run([sys.executable, os.path.realpath(__file__), "_copy-db",
+                            str(source), str(target)],
+                           timeout=seconds, capture_output=True, text=True)
+    except subprocess.TimeoutExpired:
+        for part in (target, *(Path(f"{target}{s}") for s in SIDECARS)):
+            part.unlink(missing_ok=True)
+        return f"copy failed: not finished after {seconds} s, the database may be locked"
+    if r.returncode:
+        return f"copy failed: {(r.stderr.strip().splitlines() or ['no output'])[-1][:200]}"
+    return r.stdout.strip()
+
+
+def copy_db_child(source, target):
+    """Print a problem, or nothing when the copy is good."""
+    try:
+        src, dst = open_ro(source), sqlite3.connect(target)
+        out = os.open(target, os.O_RDONLY)
+        try:
+            dst.execute("PRAGMA synchronous=OFF")
+            pages = -1
+            if src.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+                # A copy in steps starts again whenever the tool writes, and T3
+                # writes all the time. An open read transaction prevents that,
+                # because every step then sees the same state. Without a WAL it
+                # would block the tool, so other databases are copied at once.
+                pages = COPY_STEP_PAGES
+                src.isolation_level = None
+                src.execute("BEGIN")
+                src.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+            page_size = src.execute("PRAGMA page_size").fetchone()[0]
+            begun = time.monotonic()
+
+            def pace(_status, remaining, total):
+                # Written out step by step, or the kernel sends it all at once.
+                os.fsync(out)
+                due = (total - remaining) * page_size / COPY_BYTES_PER_SECOND
+                time.sleep(max(0, begun + due - time.monotonic()))
+
+            src.backup(dst, pages=pages, progress=pace)
+            # Otherwise the copy needs its own -wal file to be opened.
+            dst.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            os.close(out)
+            src.close()
+            dst.close()
+        print(verify_db(target, "quick_check"))
+    except (sqlite3.Error, OSError) as e:
+        print(f"copy failed: {e}")
+    return 0
+
+
+def pattern(path):
+    """A path as a literal restic exclude pattern."""
+    return re.sub(r"([\\*?\[])", r"\\\1", str(path)).replace("$", "$$")
+
+
+# ── commands ──
+
+def try_server(url, ca):
+    """Fail within seconds: restic itself retries a refused certificate for 15 minutes."""
+    login = CONFIG / f"{HOST}.login"
+    context = ssl.create_default_context(cadata=ca)
+    # restic does not apply these extra rules, so they must not decide here.
+    context.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+    token = base64.b64encode(f"{HOST}:{login.read_text().strip()}".encode()).decode()
+    request = urllib.request.Request(f"{url}/{HOST}/config", method="HEAD",
+                                     headers={"Authorization": f"Basic {token}"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                         urllib.request.HTTPSHandler(context=context))
+    try:
+        opener.open(request, timeout=20).close()
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise Fatal(f"the server refused this machine's login ({e.code})",
+                        "check the login on the NAS: runbook, step 4")
+        if e.code != 404:  # no repository yet
+            raise Fatal(f"{url} answered {e.code}", "check the address")
+    except (OSError, ValueError) as e:
+        cause = getattr(e, "reason", e)
+        if isinstance(cause, ssl.SSLError):
+            raise Fatal(f"the certificate of {url} is not accepted: {cause}",
+                        "check --ca and the address in the certificate")
+        raise Fatal(f"cannot reach {url}: {cause}", "check the address and that the server runs")
+
+
+def cmd_setup(args):
+    url = args.server.rstrip("/")
+    if not url.startswith("https://"):
+        raise Fatal("the server address must start with https://")
+    login = CONFIG / f"{HOST}.login"
+    if not login.exists():
+        raise Fatal(f"{rel(login)} is missing", "create the login first: NAS runbook, step 4.1")
+    ca = Path(args.ca).read_text()
+    if "BEGIN CERTIFICATE" not in ca:
+        raise Fatal(f"{args.ca} is not a PEM certificate")
+    try_server(url, ca)
+    private_dir(CONFIG)
+    write_private(CONFIG / "ca.crt", ca)
+    write_private(CONFIG / "config.json", json.dumps({"server": url}) + "\n")
+    key = CONFIG / "repository.key"
+    if not key.exists():
+        # Never replaced: without this key or the recovery key the archive
+        # cannot be read.
+        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_urlsafe(32) + "\n")
+    r = restic("cat", "config", check=False)
+    if r.returncode == 10:  # restic's code for "repository does not exist"
+        restic("init")
+        print(f"created: repository {HOST}")
+    elif r.returncode:
+        raise Fatal(f"cannot open the repository ({r.returncode}): {reason(r.stderr)}",
+                    "check the address, the login on the NAS and the certificate")
+    else:
+        print(f"exists: repository {HOST}, and this machine's key opens it")
+    print("next: session-archive backup")
+    return 0
+
+
+def cmd_backup(_args):
+    held = lock()
+    started = begin("backup")
+    problems, vanished, summary, snapshot, copied, copy_seconds = [], 0, {}, "", 0, 0.0
+    try:
+        restic_env()
+        present, missing = roots()
+        if not present:
+            raise Fatal("none of the AI tools' directories exist", "check $HOME")
+        # Removes only locks left behind by a killed run. It comes first because
+        # it waits up to 15 minutes for the server, before any disk is used.
+        restic("unlock")
+        problems += [f"directory is gone: ~/{name}" for name in missing]
+        problems += gone_databases()
+        empty_staging()
+        copying = time.monotonic()
+        manifest, excludes = [], sorted(excluded_paths(present))
+        for db in databases(present):
+            problem = copy_db(db)
+            manifest.append({"source": str(db), "copy": str(staged(db)), "problem": problem})
+            if problem:
+                # The live files stay in the snapshot, next to whatever was copied.
+                problems.append(f"{rel(db)}: {problem}")
+            else:
+                copied += 1
+                excludes += [db, *(Path(f"{db}{s}") for s in SIDECARS)]
+        copy_seconds = time.monotonic() - copying
+        write_private(STAGING / "manifest.json", json.dumps(manifest, indent=1) + "\n")
+        exclude_file = STATE / "excludes"
+        write_private(exclude_file, "".join(
+            f"{p}\n" for p in [*sorted(LOGIN_FILES), f"*{LOGIN_SUFFIX}", *(pattern(p) for p in excludes)]))
+        r = restic("backup", "--json", "--host", HOST, "--group-by", "host",
+                   "--exclude-file", str(exclude_file), "--",
+                   str(STAGING), *map(str, present.values()), *map(str, old_copies()), check=False)
+        for line in r.stdout.splitlines():
+            if b'"summary"' in line:
+                summary = json.loads(line)
+        snapshot = summary.get("snapshot_id", "")
+        if r.returncode not in (0, 3) or not snapshot:
+            raise Fatal(f"restic backup failed ({r.returncode}): {reason(r.stderr)}",
+                        "nothing new was archived; fix the cause and run it again")
+        found, vanished = unreadable(r.stderr)
+        problems += found
+        if r.returncode == 3 and not found and not vanished:
+            problems.append(f"restic reported unread files: {reason(r.stderr)}")
+        known = sorted(set(load_status().get("known_roots", [])) | (set(present) & set(ROOTS)))
+        dbs = {tool for tool, (name, *_) in SESSION_DBS.items() if (HOME / name).exists()}
+        save_status(known_roots=known, known_dbs=sorted(dbs | set(load_status().get("known_dbs", []))))
+    except Fatal as e:
+        problems.append(str(e))
+        raise
+    finally:
+        shutil.rmtree(STAGING, ignore_errors=True)
+        result = {"started": started,
+                  "finished": now().isoformat(timespec="seconds"),
+                  "ok": bool(snapshot) and not problems, "snapshot": snapshot[:8],
+                  "files": summary.get("total_files_processed", 0),
+                  "added_bytes": summary.get("data_added_packed", 0),
+                  "databases": copied, "copy_seconds": round(copy_seconds),
+                  "vanished": vanished, "problems": stopped(problems)}
+        save_status(backup=result, **({"last_ok": result["finished"]} if result["ok"] else {}))
+        held.close()
+    print(f"backup: {'ok' if result['ok'] else 'partial'}, snapshot {result['snapshot']}, "
+          f"{result['files']} files, {result['added_bytes'] / 1e6:.1f} MB added")
+    print(f"databases: {copied} copied in {copy_seconds:.0f} s")
+    print(f"deleted while the backup ran: {vanished} files")
+    print_problems(problems)
+    return 1 if problems else 0
+
+
+def unreadable(stderr):
+    """(problems, number of files that were deleted while the backup ran)."""
+    problems, vanished, seen = [], 0, set()
+    for line in stderr.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("message_type") != "error":
+            continue
+        item = row.get("item", "")
+        if item in seen:  # reported once by the scan and once by the upload
+            continue
+        seen.add(item)
+        # Tools delete temporary files all the time; that is not a fault.
+        if item.startswith("/") and is_gone(item):
+            vanished += 1
+        else:
+            message = (row.get("error") or {}).get("message", "unknown error")
+            problems.append(f"not read: {rel(item)}: {message[:200]}")
+    return problems, vanished
+
+
+def is_gone(path):
+    """Really deleted. Any other error, such as no permission, means it was not read."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def snapshot_time(snap):
+    return dt.datetime.fromisoformat(re.sub(r"\.\d+", "", snap["time"]).replace("Z", "+00:00"))
+
+
+def archived_files(snapshot_id):
+    listing = subprocess.Popen([restic_binary(), "ls", "--json", snapshot_id], env=restic_env(),
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    files = set()
+    for line in listing.stdout:
+        row = json.loads(line)
+        if row.get("type") == "file":
+            files.add(row["path"])
+    if listing.wait():
+        raise Fatal("restic ls failed", f"session-archive restic ls {snapshot_id}")
+    return files
+
+
+def sha256(stream):
+    digest = hashlib.sha256()
+    while chunk := stream.read(1 << 20):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def dump_sha256(snapshot_id, path):
+    p = subprocess.Popen([restic_binary(), "dump", snapshot_id, str(path)], env=restic_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    digest = sha256(p.stdout)
+    return digest if p.wait() == 0 else ""
+
+
+def cmd_check(_args):
+    held = lock()
+    started = begin("check")
+    problems, notes, lines = [], [], []
+    try:
+        snap = latest_snapshot()
+        taken = snapshot_time(snap)
+        age = (now() - taken).total_seconds() / 3600
+        if age > MAX_AGE_HOURS:
+            problems.append(f"the newest snapshot is {age:.0f} hours old")
+        problems += overdue(load_status()) + gone_databases()
+        # Copies and uploads take a while, so a file from just before the
+        # snapshot may rightly be missing.
+        cutoff = taken.timestamp() - 3600
+        files = archived_files(snap["id"])
+        for tool, globs in SESSION_FILES.items():
+            check_tool_files(tool, globs, snap["id"], files, cutoff, problems, notes, lines)
+        for tool in SESSION_DBS:
+            check_tool_db(tool, snap["id"], files, cutoff, problems, notes, lines)
+        month = f"{now().month}/12"
+        restic("unlock")
+        r = restic("check", f"--read-data-subset={month}", check=False)
+        if r.returncode:
+            problems.append(f"restic check failed ({r.returncode}): {reason(r.stderr)}")
+        else:
+            lines.append(f"repository: ok, part {month} of the data read")
+    except Fatal as e:
+        problems.append(str(e))
+        raise
+    finally:
+        problems = stopped(problems)
+        save_status(check={"started": started,
+                           "finished": now().isoformat(timespec="seconds"),
+                           "ok": not problems, "problems": problems, "notes": notes})
+        held.close()
+    print(f"check: {'ok' if not problems else 'failed'}, snapshot {snap['id'][:8]}")
+    print("\n".join(f"  {ln}" for ln in lines))
+    print_problems(problems)
+    for note in notes:
+        print(f"note: {note}")
+    return 1 if problems else 0
+
+
+def check_tool_files(tool, globs, snapshot_id, files, cutoff, problems, notes, lines):
+    live = []
+    for g in globs:
+        for p in HOME.glob(g):
+            try:
+                s = p.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(s.st_mode) and s.st_mtime < cutoff and not p.name.endswith(SIDECARS):
+                live.append((s.st_mtime, Path(os.path.realpath(p))))
+    if not live:
+        return
+    live.sort()
+    mtime, newest = live[-1]
+    if not {str(newest), str(staged(newest))} & files:
+        problems.append(f"{tool}: the newest session is not in the archive: {rel(newest)}")
+        return
+    age = (now().timestamp() - mtime) / 86400
+    note_age(tool, age, notes)
+    # A database copy never has the same bytes as the live file.
+    plain = [p for _, p in live[:max(1, len(live) // 2)] if str(p) in files]
+    if plain:
+        sample = random.choice(plain)
+        before = sample.stat().st_mtime_ns
+        with sample.open("rb") as f:
+            want = sha256(f)
+        if sample.stat().st_mtime_ns == before and dump_sha256(snapshot_id, sample) != want:
+            problems.append(f"{tool}: an older session does not match the archive: {rel(sample)}")
+            return
+    lines.append(f"{tool}: ok, {len(live)} files, newest {age:.0f} days old"
+                 + (", one older session compared" if plain else ""))
+
+
+def note_age(tool, age, notes):
+    if age > STALE_DAYS:
+        notes.append(f"{tool}: newest session is {age:.0f} days old; if you used it since, "
+                     "it stores sessions somewhere else now")
+
+
+def check_tool_db(tool, snapshot_id, files, cutoff, problems, notes, lines):
+    name, newest_sql, exists_sql = SESSION_DBS[tool]
+    live = Path(os.path.realpath(HOME / name))
+    if not live.exists():
+        return
+    copy = staged(live)
+    if str(copy) not in files:
+        problems.append(f"{tool}: the database copy is not in the archive")
+        return
+    try:
+        db = open_ro(live)
+        try:
+            newest = db.execute(newest_sql, (cutoff,)).fetchone()
+        finally:
+            db.close()
+        if shutil.disk_usage(STATE).free - live.stat().st_size < FREE_RESERVE:
+            problems.append(f"{tool}: not enough free disk space to restore the database")
+            return
+        empty_staging()
+        target = STAGING / "restored.db"
+        with target.open("wb") as out:
+            restic("dump", snapshot_id, str(copy), stdout=out)
+        problem = verify_db(target, "quick_check")
+        if problem:
+            problems.append(f"{tool}: restored database: {problem}")
+            return
+        db = sqlite3.connect(target)
+        try:
+            if newest and not db.execute(exists_sql, newest[:1]).fetchone():
+                problems.append(f"{tool}: the newest session is not in the archived database")
+                return
+        finally:
+            db.close()
+        if newest:
+            note_age(tool, (now().timestamp() - float(newest[1])) / 86400, notes)
+        lines.append(f"{tool}: ok, database restored, "
+                     + ("newest session found" if newest else "no session to look for"))
+    except sqlite3.Error as e:
+        problems.append(f"{tool}: cannot look up sessions, its database may have changed: {e}")
+    finally:
+        shutil.rmtree(STAGING, ignore_errors=True)
+
+
+def cmd_restore_test(args):
+    """The gate for removing older copies, so whatever cannot be shown to be right is a problem."""
+    target = Path(args.target).absolute()
+    if target.exists() and any(target.iterdir()):
+        raise Fatal(f"{target} is not empty", "give a new directory")
+    held = lock()
+    started = begin("restore_test")
+    problems, snapshot = [], ""
+    counts = {"same": 0, "changed since": 0, "deleted since": 0, "databases ok": 0}
+    try:
+        snap = latest_snapshot()
+        snapshot = snap["id"][:8]
+        last = load_status().get("backup", {})
+        if not last.get("ok") or last.get("snapshot") != snapshot:
+            problems.append("the newest snapshot is not from a complete backup")
+        need = json.loads(restic("stats", "--json", snap["id"]).stdout)["total_size"]
+        private_dir(target)
+        free = shutil.disk_usage(target).free
+        if free - need < FREE_RESERVE:
+            raise Fatal(f"restoring needs {need / 1e9:.1f} GB and {free / 1e9:.1f} GB is free",
+                        "use a directory on a larger disk")
+        r = restic("restore", snap["id"], "--target", str(target), "--verify", check=False)
+        if r.returncode:
+            problems.append(f"restic restore reported errors ({r.returncode}): {reason(r.stderr)}")
+        staging_root = under(target, STAGING)
+        copies = test_databases(target, problems, counts)
+        for folder, _dirs, files in os.walk(target):
+            for name in files:
+                restored = Path(folder) / name
+                if restored.is_relative_to(staging_root) or not stat.S_ISREG(restored.lstat().st_mode):
+                    continue
+                result = compare(restored, Path("/") / restored.relative_to(target))
+                if result in counts:
+                    counts[result] += 1
+                else:
+                    problems.append(result)
+        find_missing(target, copies, snapshot_time(snap).timestamp() - 3600, problems)
+        if not counts["same"]:
+            problems.append("no restored file could be compared with a live one")
+    except Fatal as e:
+        problems.append(str(e))
+        raise
+    finally:
+        problems = stopped(problems)
+        save_status(restore_test={"started": started, "finished": now().isoformat(timespec="seconds"),
+                                  "ok": not problems, "snapshot": snapshot, "counts": counts,
+                                  "problems": problems})
+        held.close()
+    print(f"restore-test: {'ok' if not problems else 'failed'}, snapshot {snapshot}, "
+          + ", ".join(f"{v} {k}" for k, v in counts.items()))
+    print_problems(problems)
+    print(f"next: open one session per tool from {target}, then delete that directory; "
+          "it holds readable sessions")
+    return 1 if problems else 0
+
+
+def under(target, path):
+    return target / str(path).lstrip("/")
+
+
+def test_databases(target, problems, counts):
+    """Check every copy the backup says it made. Returns the live files they stand for."""
+    try:
+        manifest = json.loads(under(target, STAGING / "manifest.json").read_text())
+    except (OSError, ValueError) as e:
+        problems.append(f"the list of database copies cannot be read: {e}")
+        return set()
+    stand_for = set()
+    for row in manifest:
+        copy = under(target, row["copy"])
+        if row["problem"]:
+            problem = f"not copied by the backup: {row['problem']}"
+        elif not is_sqlite(copy):
+            problem = "the copy is missing or is not a database"
+        else:
+            problem = verify_db(copy, "integrity_check")
+        if problem:
+            problems.append(f"{rel(row['source'])}: {problem}")
+        else:
+            counts["databases ok"] += 1
+        if not row["problem"]:
+            stand_for |= {row["source"], *(row["source"] + s for s in SIDECARS)}
+    return stand_for
+
+
+def find_missing(target, copies, cutoff, problems):
+    """Live files that are older than the snapshot, belong in it and were not restored."""
+    present, gone = roots()
+    problems += [f"directory is gone: ~/{name}" for name in gone]
+    skip = excluded_paths(present)
+
+    def unreadable_folder(e):
+        problems.append(f"cannot compare {rel(e.filename)}: {e.strerror}")
+
+    for base in [*present.values(), *old_copies()]:
+        if base.is_file():
+            walk = [(base.parent, [], [base.name])]
+        else:
+            walk = os.walk(base, onerror=unreadable_folder)
+        for folder, dirs, files in walk:
+            folder = Path(folder)
+            dirs[:] = [d for d in dirs if folder / d not in skip and not is_login(d)]
+            for name in files:
+                path = folder / name
+                if is_login(name) or path in skip or str(path) in copies:
+                    continue
+                try:
+                    s = path.lstat()
+                except OSError as e:
+                    if not is_gone(path):
+                        problems.append(f"cannot compare {rel(path)}: {e.strerror}")
+                    continue
+                # The change time too, because a moved file keeps its old date.
+                if stat.S_ISREG(s.st_mode) and max(s.st_mtime, s.st_ctime) < cutoff \
+                        and not os.path.lexists(under(target, path)):
+                    problems.append(f"not in the archive: {rel(path)}")
+
+
+def compare(restored, live):
+    try:
+        a, b = restored.stat(), live.lstat()
+        if b.st_mtime_ns > a.st_mtime_ns:
+            return "changed since"
+        if (a.st_size, a.st_mtime_ns) != (b.st_size, b.st_mtime_ns):
+            return f"size or date differs from the live file: {rel(live)}"
+        with restored.open("rb") as x, live.open("rb") as y:
+            return "same" if sha256(x) == sha256(y) else f"differs from the live file: {rel(live)}"
+    except (FileNotFoundError, NotADirectoryError):
+        return "deleted since"
+    except OSError as e:
+        return f"cannot compare {rel(live)}: {e}"
+
+
+def cmd_accept_removal(args):
+    """Only ever run by hand: a tool that disappears by accident must stay a problem."""
+    path = os.path.abspath(os.path.expanduser(args.path))
+    held = lock()
+    try:
+        status = load_status()
+        roots_left, dbs_left = status.get("known_roots", []), status.get("known_dbs", [])
+        gone_roots = [n for n in roots_left if path == str(HOME / n)]
+        # A database goes together with the directory that held it.
+        gone_dbs = [t for t in dbs_left if t in SESSION_DBS
+                    and (path == str(HOME / SESSION_DBS[t][0])
+                         or any(SESSION_DBS[t][0].startswith(f"{n}/") for n in gone_roots))]
+        if not gone_roots and not gone_dbs:
+            raise Fatal(f"{rel(path)} is not reported as gone", "session-archive")
+        if os.path.lexists(path):
+            raise Fatal(f"{rel(path)} still exists", "nothing to accept; it is still archived")
+        accepted = [*status.get("accepted_removals", []),
+                    {"path": rel(path), "at": now().isoformat(timespec="seconds")}]
+        save_status(known_roots=[n for n in roots_left if n not in gone_roots],
+                    known_dbs=[t for t in dbs_left if t not in gone_dbs],
+                    accepted_removals=accepted)
+    finally:
+        held.close()
+    print(f"accepted: {rel(path)} was removed on purpose; what is archived of it stays")
+    print("next: session-archive backup")
+    return 0
+
+
+def systemctl(*args):
+    try:
+        r = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
+    except FileNotFoundError:
+        raise Fatal("systemctl is missing", "the timers need systemd")
+    if r.returncode:
+        raise Fatal(f"systemctl {args[0]} failed: {r.stderr.strip()[:300]}",
+                    "systemctl --user status " + TIMERS[0])
+
+
+def cmd_enable(_args):
+    if not load_status().get("last_ok"):
+        raise Fatal("no complete backup yet", "session-archive backup")
+    systemctl("enable", "--now", *TIMERS)
+    print("enabled: nightly backup and monthly check")
+    return 0
+
+
+def cmd_disable(_args):
+    systemctl("disable", "--now", *TIMERS)
+    # Stopping a timer leaves a run that it started going.
+    systemctl("stop", *SERVICES)
+    print("disabled: timers and any run they started are stopped; the archive keeps what it has")
+    if is_running():
+        print("note: a run started by hand is still going; stop it with Ctrl-C where it runs")
+    return 0
+
+
+def cmd_restic(args):
+    command = args.args[0] if args.args else ""
+    if command not in RESTIC_ALLOWED:
+        raise Fatal(f"restic command not allowed: {command or '(none)'}",
+                    "allowed: " + ", ".join(sorted(RESTIC_ALLOWED)))
+    # Replaces this process, so restic can ask for a password on the terminal.
+    binary = restic_binary()
+    os.execve(binary, [binary, *args.args], restic_env())
+
+
+def print_problems(problems):
+    print(f"problems: {len(problems)}")
+    for p in problems[:20]:
+        print(f"  {p}")
+    if len(problems) > 20:
+        print(f"  ... and {len(problems) - 20} more in {rel(STATUS)}")
+
+
+def cmd_status(_args):
+    status = load_status()
+    configured = (CONFIG / "config.json").exists()
+    try:
+        timer = subprocess.run(["systemctl", "--user", "is-enabled", TIMERS[0]],
+                               capture_output=True, text=True).stdout.strip() or "unknown"
+    except FileNotFoundError:
+        timer = "unknown, systemctl is missing"
+    print(f"machine: {HOST}")
+    print(f"set up: {'yes' if configured else 'no'}")
+    print(f"nightly timer: {timer}")
+    print(f"last complete backup: {status.get('last_ok', 'never')}")
+    problems = overdue(status) if configured else []
+    running = is_running()
+    for name in ("backup", "check", "restore_test"):
+        run, label = status.get(name), name.replace("_", "-")
+        if not run:
+            print(f"{label}: never run")
+        elif run["finished"]:
+            print(f"{label}: {'ok' if run['ok'] else 'needs attention'}, {run['finished']}")
+        elif running:
+            print(f"{label}: running since {run['started']}")
+        else:
+            print(f"{label}: needs attention, started {run['started']}")
+            problems.append(f"{label}: the run was killed before it finished")
+        problems += [f"{label}: {p}" for p in (run or {}).get("problems", [])]
+    print_problems(problems)
+    for removal in status.get("accepted_removals", []):
+        print(f"removal accepted: {removal['path']}, {removal['at']}")
+    if not configured:
+        print("next: docs/session-archive.md, Set up a machine")
+    elif not status.get("last_ok"):
+        print("next: session-archive backup")
+    elif not status.get("restore_test", {}).get("ok"):
+        print("next: session-archive restore-test --target DIR")
+    return 1 if problems else 0
+
+
+def main():
+    if sys.argv[1:2] == ["_copy-db"]:
+        return copy_db_child(*sys.argv[2:])
+    parser = argparse.ArgumentParser(prog="session-archive", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command")
+    for name, run in (("status", cmd_status), ("backup", cmd_backup), ("check", cmd_check),
+                      ("enable", cmd_enable), ("disable", cmd_disable)):
+        sub.add_parser(name).set_defaults(run=run)
+    p = sub.add_parser("setup")
+    p.add_argument("--server", required=True, help="https://ADDRESS:PORT")
+    p.add_argument("--ca", required=True, help="PEM file of the internal CA")
+    p.set_defaults(run=cmd_setup)
+    p = sub.add_parser("restore-test")
+    p.add_argument("--target", required=True, help="an empty or new directory")
+    p.set_defaults(run=cmd_restore_test)
+    p = sub.add_parser("accept-removal")
+    p.add_argument("path", help="the path that is reported as gone")
+    p.set_defaults(run=cmd_accept_removal)
+    p = sub.add_parser("restic")
+    p.add_argument("args", nargs=argparse.REMAINDER)
+    p.set_defaults(run=cmd_restic)
+    args = parser.parse_args()
+    os.umask(0o077)
+    # So that a timeout or a shutdown still records the run as failed.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        return getattr(args, "run", cmd_status)(args)
+    except Fatal as e:
+        print(f"error: {e}")
+        if e.fix:
+            print(f"fix: {e.fix}")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

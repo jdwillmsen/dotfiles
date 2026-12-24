@@ -32,6 +32,7 @@ import base64
 import bz2
 import datetime as dt
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
@@ -92,9 +93,10 @@ ROOT_GLOBS = [".vscode-server/data/User/workspaceStorage/*/GitHub.copilot-chat"]
 OLD_COPIES = [".t3/*.sqlite*", ".t3/backup-*", ".local/share/opencode-db-backup-*"]
 
 LOGIN_FILES = {"auth.json", ".credentials.json", "mcp-auth.json", "oauth_creds.json",
-               "acp_token.json", "antigravity-oauth-token"}
-# Claude Code writes one such login per running session.
-LOGIN_SUFFIX = ".key"
+               "acp_token.json", "antigravity-oauth-token",
+               "acp-auth-state.json", "codex-login.log"}
+# Claude Code writes one .key login per running session.
+LOGIN_PATTERNS = ["*.key", "acp-login-*.log"]
 TEXT_SUFFIXES = {".json", ".jsonl", ".md", ".txt", ".log", ".zst", ".png", ".jpg", ".sh", ".py"}
 SQLITE_MAGIC = b"SQLite format 3\0"
 SIDECARS = ("-wal", "-shm", "-journal")
@@ -337,7 +339,25 @@ def excluded_paths(present):
 
 
 def is_login(name):
-    return name in LOGIN_FILES or name.endswith(LOGIN_SUFFIX)
+    """For files only: a folder with such a name can hold sessions."""
+    return name in LOGIN_FILES or any(fnmatch.fnmatchcase(name, p) for p in LOGIN_PATTERNS)
+
+
+def login_excludes(present):
+    """Exclude patterns for the login files, in the order restic applies them.
+
+    A restic pattern also matches folders, so folders with such a name are let in
+    again one by one. A login file that appears during the run still stays out.
+    """
+    names = [*sorted(LOGIN_FILES), *LOGIN_PATTERNS]
+    lines, skip = list(names), excluded_paths(present)
+    for base in [*present.values(), *old_copies()]:
+        for folder, dirs, _files in os.walk(base):
+            dirs[:] = [d for d in dirs if Path(folder) / d not in skip]
+            for d in filter(is_login, dirs):
+                for path in (Path(folder) / d, staged(Path(folder) / d)):
+                    lines += [f"!{pattern(path)}", *(f"{pattern(path)}/**/{n}" for n in names)]
+    return lines
 
 
 def is_sqlite(path):
@@ -556,7 +576,7 @@ def cmd_backup(_args):
         write_private(STAGING / "manifest.json", json.dumps(manifest, indent=1) + "\n")
         exclude_file = STATE / "excludes"
         write_private(exclude_file, "".join(
-            f"{p}\n" for p in [*sorted(LOGIN_FILES), f"*{LOGIN_SUFFIX}", *(pattern(p) for p in excludes)]))
+            f"{p}\n" for p in [*login_excludes(present), *(pattern(p) for p in excludes)]))
         r = restic("backup", "--json", "--host", HOST, "--group-by", "host",
                    "--exclude-file", str(exclude_file), "--",
                    str(STAGING), *map(str, present.values()), *map(str, old_copies()), check=False)
@@ -573,7 +593,8 @@ def cmd_backup(_args):
             problems.append(f"restic reported unread files: {reason(r.stderr)}")
         known = sorted(set(load_status().get("known_roots", [])) | (set(present) & set(ROOTS)))
         dbs = {tool for tool, (name, *_) in SESSION_DBS.items() if (HOME / name).exists()}
-        save_status(known_roots=known, known_dbs=sorted(dbs | set(load_status().get("known_dbs", []))))
+        save_status(known_roots=known, known_dbs=sorted(dbs | set(load_status().get("known_dbs", []))),
+                    accepted_removals=still_removed(load_status()))
     except Fatal as e:
         problems.append(str(e))
         raise
@@ -887,7 +908,7 @@ def find_missing(target, copies, cutoff, problems):
             walk = os.walk(base, onerror=unreadable_folder)
         for folder, dirs, files in walk:
             folder = Path(folder)
-            dirs[:] = [d for d in dirs if folder / d not in skip and not is_login(d)]
+            dirs[:] = [d for d in dirs if folder / d not in skip]
             for name in files:
                 path = folder / name
                 if is_login(name) or path in skip or str(path) in copies:
@@ -919,6 +940,12 @@ def compare(restored, live):
         return f"cannot compare {rel(live)}: {e}"
 
 
+def still_removed(status):
+    """Accepted removals, without those that have come back since."""
+    return [r for r in status.get("accepted_removals", [])
+            if not os.path.lexists(os.path.expanduser(r["path"]))]
+
+
 def cmd_accept_removal(args):
     """Only ever run by hand: a tool that disappears by accident must stay a problem."""
     path = os.path.abspath(os.path.expanduser(args.path))
@@ -933,8 +960,9 @@ def cmd_accept_removal(args):
                          or any(SESSION_DBS[t][0].startswith(f"{n}/") for n in gone_roots))]
         if not gone_roots and not gone_dbs:
             raise Fatal(f"{rel(path)} is not reported as gone", "session-archive")
-        if os.path.lexists(path):
-            raise Fatal(f"{rel(path)} still exists", "nothing to accept; it is still archived")
+        if not is_gone(path):
+            raise Fatal(f"{rel(path)} still exists or cannot be looked at",
+                        "check the path and its permissions; there is no removal to accept")
         accepted = [*status.get("accepted_removals", []),
                     {"path": rel(path), "at": now().isoformat(timespec="seconds")}]
         save_status(known_roots=[n for n in roots_left if n not in gone_roots],
@@ -1020,7 +1048,7 @@ def cmd_status(_args):
             problems.append(f"{label}: the run was killed before it finished")
         problems += [f"{label}: {p}" for p in (run or {}).get("problems", [])]
     print_problems(problems)
-    for removal in status.get("accepted_removals", []):
+    for removal in still_removed(status):
         print(f"removal accepted: {removal['path']}, {removal['at']}")
     if not configured:
         print("next: docs/session-archive.md, Set up a machine")

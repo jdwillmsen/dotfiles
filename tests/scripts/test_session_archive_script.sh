@@ -75,6 +75,13 @@ put(".vscode-server/data/User/workspaceStorage/w/other.extension/session", "SECR
 put(".vscode-server/data/User/workspaceStorage/w/state.vscdb", "SECRET")
 put(".vscode-server/data/User/globalStorage/other.extension/token", "SECRET")
 put(".claude/sessions/1.2.key", "SECRET")
+put(".codex/log/codex-login.log", "SECRET"); put(".codex/log/codex-tui.log")
+put(".t3/userdata/providers/a/log/acp-login-20260101_1-2.log", "SECRET")
+put(".t3/userdata/providers/a/log/acp-session.log"); put(".t3/userdata/providers/a/cache/acp-auth-state.json", "SECRET")
+# A folder can have a login file's name and still hold sessions.
+put(".claude/$x [1].key/a.jsonl"); put(".claude/$x [1].key/deep/inner.key/b.jsonl")
+put(".claude/$x [1].key/1.2.key", "SECRET"); put(".claude/$x [1].key/deep/inner.key/deep/1.2.key", "SECRET")
+put(".claude/$x [1].key/deep/auth.json", "SECRET"); put(".t3/backup-1/old.key/c.jsonl")
 def db(path, *sql):
     p = os.path.join(home, path); os.makedirs(os.path.dirname(p), exist_ok=True)
     c = sqlite3.connect(p); c.execute("PRAGMA journal_mode=WAL")
@@ -86,6 +93,7 @@ db(".t3/userdata/statev2.sqlite",
 db(".local/share/opencode/opencode.db", "CREATE TABLE session(id, time_created)",
    "INSERT INTO session VALUES('s1', 1000)").close()
 db(".cursor/chats/$odd [name]/store.db", "CREATE TABLE a(b)").close()
+db(".codex/state.key/d.db", "CREATE TABLE a(b)").close()
 db(".t3/statev2-pre-1.sqlite", "CREATE TABLE a(b)").close()
 PY
 mkdir -p "$conf" "$tmp/repo"
@@ -122,12 +130,14 @@ files="$(listing)"
 for f in .claude/projects/p/new.jsonl .claude/unknown-new-thing/file .codex/sessions/2026/a.jsonl \
     .t3/userdata/logs/provider/a.log .qwen/projects/p/chats/a.jsonl workspaceStorage/w/GitHub.copilot-chat/a.json \
     .t3/statev2-pre-1.sqlite "/staging$HOME/.t3/userdata/statev2.sqlite" 'odd [$HOME]*.jsonl' \
-    "/staging$HOME/.cursor/chats/\$odd [name]/store.db"; do
+    "/staging$HOME/.cursor/chats/\$odd [name]/store.db" codex-tui.log acp-session.log \
+    '.claude/$x [1].key/a.jsonl' '.claude/$x [1].key/deep/inner.key/b.jsonl' .t3/backup-1/old.key/c.jsonl \
+    "/staging$HOME/.codex/state.key/d.db"; do
     grep -qF -- "$f" <<<"$files" || fail "not archived: $f" "$files"
 done
 paths="$(grep "^/" <<<"$files")"
 for f in auth.json .credentials.json oauth_creds.json acp_token.json antigravity-oauth-token control.key \
-    /secrets plugins speech server-browser other.extension state.vscdb 1.2.key "$HOME/.t3/userdata/statev2.sqlite-wal"; do
+    /secrets plugins speech server-browser other.extension state.vscdb 1.2.key codex-login.log acp-login- acp-auth-state.json "$HOME/.t3/userdata/statev2.sqlite-wal"; do
     ! grep -F -- "$f" <<<"$paths" || fail "must not be archived: $f"
 done
 ! grep -xF "$HOME/.cursor/chats/\$odd [name]/store.db" <<<"$paths" || fail "raw database archived too"
@@ -139,7 +149,7 @@ run restic dump latest "$HOME/.local/state/session-archive/staging$HOME/.t3/user
 touch "$tmp/stop"; wait "$writer"
 
 # ── restore ──
-expect 0 restore-test --target "$tmp/restore"; has "restore-test: ok"; has "3 databases ok"
+expect 0 restore-test --target "$tmp/restore"; has "restore-test: ok"; has "4 databases ok"
 expect 2 restore-test --target "$tmp/restore"; has "not empty"
 echo tampered >"$HOME/.claude/projects/p/old.jsonl.tmp"
 touch -r "$HOME/.claude/projects/p/old.jsonl" "$HOME/.claude/projects/p/old.jsonl.tmp"
@@ -177,11 +187,25 @@ mv "$HOME/.t3/userdata" "$tmp/userdata"
 expect 1 backup; has "directory is gone: ~/.t3/userdata"; has "t3: its database is gone"
 expect 1 backup; has "directory is gone: ~/.t3/userdata"
 expect 2 accept-removal "$HOME/.grok"; has "~/.grok is not reported as gone"
+mv "$HOME/.t3" "$tmp/t3"
+expect 2 accept-removal "$HOME/.t3"; has "~/.t3 is not reported as gone"
+mv "$tmp/t3" "$HOME/.t3"
+if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$HOME/.t3"
+    expect 2 accept-removal "$HOME/.t3/userdata"; has "~/.t3/userdata still exists or cannot be looked at"
+    chmod 700 "$HOME/.t3"
+fi
 expect 0 accept-removal "$HOME/.t3/userdata"; has "accepted: ~/.t3/userdata"
 expect 0 backup
 expect 0 restore-test --target "$tmp/restore3"
 expect 0 check; expect 0; has "removal accepted: ~/.t3/userdata, 20"
 expect 2 accept-removal "$HOME/.t3/userdata"
+mv "$tmp/userdata" "$HOME/.t3/userdata"
+expect 0; ! grep -F "removal accepted" <<<"$out" || fail "status shows a removal of something that is back"
+expect 0 backup
+mv "$HOME/.t3/userdata" "$tmp/userdata"
+expect 0; ! grep -F "removal accepted" <<<"$out" || fail "an old removal was accepted again"
+expect 1 backup; has "directory is gone: ~/.t3/userdata"
 mv "$tmp/userdata" "$HOME/.t3/userdata"
 expect 0 backup
 rm -r "$HOME/.vscode-server/data/User/workspaceStorage/w"

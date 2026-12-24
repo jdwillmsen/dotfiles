@@ -212,6 +212,9 @@ if head2 == ["pr", "view"]:
             open(f"{S}/head_reads_{n}", "w").write(str(reads))
             if reads >= int(k):
                 pr = dict(pr, labels=[x for x in pr.get("labels", []) if x.get("name") != "approved/owner-chat"])
+        # raise_after_review_N: someone adds risk/R3 while the review runs.
+        if rd(f"raise_after_review_{n}") and os.path.exists(f"{S}/claude.calls"):
+            pr = dict(pr, labels=[*pr.get("labels", []), {"name": "risk/R3"}])
         seq = rd(f"head_seq_{n}")
         if seq:
             lines = seq.split()
@@ -2496,6 +2499,65 @@ grep -q '^label create tag/ci' "$S/gh.log" && fail "an existing label was create
 [ "$(python3 -c "import json;print(sum(1 for l in json.load(open('$S/pr_58.json'))['labels'] if l['name'].startswith('risk/')))")" = 1 ] ||
     fail "exactly one risk/* label expected"
 
+# A higher label the captain did not set raises the tier: the pull request is left to the owner, label kept.
+newcase
+fx pr 59 'labels=[{"name":"risk/R3"}]'
+fx class 59 R1
+want 0 explain acme/live#59
+grep -q '^would: needs-human' "$out" || fail "explain ignored a raised tier" "$(cat "$out")"
+want 0 run
+expect 59 needs-human "raised-by-label"
+grep -q '^pr edit 59 .*--remove-label risk/R3' "$S/gh.log" && fail "a raised tier was lowered" "$(cat "$S/gh.log")"
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged a pull request raised to R3"
+want 0 run
+expect 59 needs-human "raised-by-label"
+# A label the captain set for an earlier push follows the classifier down, until someone sets it again.
+newcase
+fx pr 59
+fx class 59 R3
+want 0 run
+expect 59 needs-human
+fx class 59 R1
+fx pace 1 lane=claude-sonnet provider=claudeAgent model=claude-sonnet-5-5
+fx rev claude 1 changes
+want 0 run
+expect 59 blocked "review changes"
+grep -q '^pr edit 59 .*--add-label risk/R1.*--remove-label risk/R3' "$S/gh.log" || fail "the captain's own label stuck" "$(cat "$S/gh.log")"
+fx pr 59 'labels=[{"name":"risk/R1"},{"name":"risk/R3"}]'
+want 0 run
+expect 59 needs-human "raised-by-label"
+
+# Someone's R2 counts even beside the captain's own older R3.
+newcase
+fx pr 59
+fx class 59 R3
+want 0 run
+fx pr 59 'labels=[{"name":"risk/R2"},{"name":"risk/R3"}]'
+fx class 59 R1
+want 0 explain acme/live#59
+grep -q 'R1 to R2 by its label' "$out" || fail "a raise beside the captain's own label was dropped" "$(cat "$out")"
+# A record left high by a run cut short is corrected, so a later raise is not taken for the captain's own label.
+newcase
+fx pr 59
+fx class 59 R3
+want 0 run
+fx pr 59 'labels=[{"name":"risk/R1"}]'
+fx class 59 R1
+fx pace 1 lane=claude-sonnet provider=claudeAgent model=claude-sonnet-5-5
+fx rev claude 1 changes
+want 0 run
+expect 59 blocked "review changes"
+fx pr 59 'labels=[{"name":"risk/R1"},{"name":"risk/R3"}]'
+want 0 run
+expect 59 needs-human "raised-by-label"
+# A raise that lands while the review runs stops the merge.
+newcase
+approve_setup 59 R1
+echo 1 >"$S/raise_after_review_59"
+want 0 run
+expect 59 waiting "risk label raised during the run"
+[ "$(count '^pr merge' "$S/gh.log")" = 0 ] || fail "merged a pull request raised during its review"
+
 # ── Head handling ──
 newcase
 approve_setup 60 R1
@@ -3813,7 +3875,7 @@ for state, want in (("MERGED", "merged"), ("OPEN", "blocked")):
                                         "labels": []}))
     cap2.gh = fake_gh
     try:
-        cap2.merge("a/b", 5, sha2, {}, "why", None)
+        cap2.merge("a/b", 5, sha2, {"tier": "R0"}, "why", None)
     except mc.Stop as stop:
         assert stop.action == want, (state, stop.action, stop.reason)
     else:
@@ -4111,6 +4173,14 @@ expect 31 merged "approved by merge-captain-approver"
 grep -q "\"body\": \"merge-captain approval: tier R0, no review required (R0), sha $(head_of 31)\"" "$S/reviews_posted.jsonl" ||
     fail "R0 approval body" "$(cat "$S/reviews_posted.jsonl")"
 grep -q '"lane": "no review required (R0)"' "$STATE/approvals.jsonl" || fail "R0 approval ledger lane" "$(cat "$STATE/approvals.jsonl")"
+
+# A risk label raised while the review runs stops the App's approval too.
+newcase_app
+apr_pr 39 R1
+echo 1 >"$S/raise_after_review_39"
+want 0 run
+expect 39 waiting "risk label raised during the run"
+no_app_activity "a raise during the review"
 
 # A review that found problems is never followed by an approval.
 newcase_app

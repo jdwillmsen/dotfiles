@@ -69,6 +69,7 @@ REVIEWS = STATE / "reviews.jsonl"
 ATTEMPTS = STATE / "attempts.jsonl"
 APPROVALS = STATE / "approvals.jsonl"
 HUMAN = STATE / "human.jsonl"
+TIER_LABELS = STATE / "tier-labels.jsonl"
 CHAT_APPROVALS = STATE / "chat-approvals.jsonl"
 ROLLOUTS = STATE / "rollouts.jsonl"
 LOCK = STATE / "lock"
@@ -2031,6 +2032,28 @@ class Captain:
         tags = [t for t in tags if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", t)]
         return tier, tags, reasons
 
+    @staticmethod
+    def raised_tier(repo, n, labels, tier):
+        """The highest tier a risk label asks for above change-class's, leaving out the label this tool set last, else
+        None. The captain and every agent share one GitHub login, so its own record is the only way to tell a label
+        someone chose from one an earlier, riskier push left behind. A lost record reads as chosen: a label can hold
+        a pull request back, never let it through."""
+        mine = Captain.own_label(repo, n)
+        return max((t for t in TIERS[TIERS.index(tier) + 1:] if f"risk/{t}" in labels and t != mine),
+                   key=TIERS.index, default=None)
+
+    @staticmethod
+    def own_label(repo, n):
+        """The tier of the risk label this tool set last on the pull request, or None."""
+        mine = [r.get("tier") for r in read_jsonl(TIER_LABELS) if r.get("repo") == repo and r.get("pr") == n]
+        return mine[-1] if mine and mine[-1] in TIERS else None
+
+    @staticmethod
+    def stop_if_raised(names, tier, lane):
+        """The review takes minutes; a risk label raised meanwhile must not be approved or merged at the old tier."""
+        if any(f"risk/{t}" in names for t in TIERS[TIERS.index(tier) + 1:]):
+            raise Stop("waiting", "risk label raised during the run", lane)
+
     def label_names(self, repo):
         if repo not in self.label_cache:
             j = self.gh_json(["label", "list", "--repo", repo, "--json", "name", "--limit", "500"], "labels")
@@ -2726,6 +2749,7 @@ class Captain:
             raise Stop("waiting", "head moved before approval")
         if state.get("state") != "OPEN" or state.get("isDraft") or names & set(SKIP_LABELS):
             raise Stop("skipped", "no longer eligible")
+        self.stop_if_raised(names, tier, lane)
         creds = load_approver()
         if creds["state"] != "ready":
             self.step("approver", creds["problem"] or creds["state"])
@@ -2916,11 +2940,21 @@ class Captain:
         classified, _ = self.fetch_head(repo, n)
         if classified != head:
             raise Stop("waiting", "head moved during classification")
+        computed, raised = tier, self.raised_tier(repo, n, labels, tier)
+        if raised:
+            self.step("raised", f"{tier} to {raised} by its label")
+            reasons = [*reasons, {"rule": "raised-by-label", "tier": raised, "where": f"label risk/{raised}"}]
+            d["tier"] = tier = raised
 
         if self.live:
             wanted = [f"risk/{tier}"] + [f"tag/{t}" for t in tags]
             self.ensure_labels(repo, wanted)
             stale = sorted(x for x in labels if x.startswith("risk/") and x != f"risk/{tier}")
+            # Recorded before the edit, and again when the record is above the computed tier: a stale high record
+            # would make a later raise look like this tool's own label.
+            own = self.own_label(repo, n)
+            if (not raised and f"risk/{tier}" not in labels) or (own and TIERS.index(own) > TIERS.index(computed)):
+                append_jsonl(TIER_LABELS, {"repo": repo, "pr": n, "tier": computed, "at": iso(self.now)})
             self.edit_labels(repo, n, [w for w in wanted if w not in labels], stale)
 
         ceiling = rc["max_tier"]
@@ -3006,6 +3040,7 @@ class Captain:
             raise Stop("waiting", "head moved before merge", lane)
         if state.get("state") != "OPEN" or state.get("isDraft") or names & set(SKIP_LABELS):
             raise Stop("skipped", "no longer eligible", lane)
+        self.stop_if_raised(names, d["tier"], lane)
         if required_label and required_label not in names:
             raise Stop("skipped", "chat approval withdrawn", lane)
         if still_approved is not None and not still_approved():

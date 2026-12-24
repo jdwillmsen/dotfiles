@@ -59,7 +59,7 @@ ManagedOOMMemoryPressure=auto
 WANT
 check_file 'etc/systemd/system/user-4242.slice.d/50-oom-containment.conf' <<'WANT'
 [Slice]
-MemoryMax=80%
+MemoryMax=85%
 MemorySwapMax=6G
 WANT
 # 16375584 kB less 6G is above half of it; 512M below that is 9335M.

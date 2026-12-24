@@ -213,21 +213,28 @@ auto_slot() {  # first isolated slot no live lease holds, preferring one whose p
 # A card sign-in must not leave a "Save password?" bubble that one tap would
 # accept. Written only while Chrome is down, which would otherwise overwrite it.
 no_password_prompts() {
-    python3 -I - "$PROFILE/Default/Preferences" <<'PY'
-import json, os, sys
+    python3 -I - "$PROFILE" <<'PY'
+import glob, json, os, sys
 
-path = sys.argv[1]
-try:
-    with open(path, encoding="utf-8") as f:
-        prefs = json.load(f)
-except FileNotFoundError:
-    prefs = {}
-prefs["credentials_enable_service"] = False
-prefs.setdefault("profile", {})["password_manager_enabled"] = False
-os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-with os.fdopen(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-    json.dump(prefs, f)
-os.replace(path + ".tmp", path)
+root = sys.argv[1]
+# Chrome may be on any profile, so each one it has made gets the setting.
+paths = [os.path.join(root, "Default", "Preferences")]
+paths += sorted(glob.glob(os.path.join(glob.escape(root), "Profile *", "Preferences")))
+for path in paths:
+    try:
+        try:
+            with open(path, encoding="utf-8") as f:
+                prefs = json.load(f)
+        except FileNotFoundError:
+            prefs = {}
+        prefs["credentials_enable_service"] = False
+        prefs.setdefault("profile", {})["password_manager_enabled"] = False
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with os.fdopen(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(prefs, f)
+        os.replace(path + ".tmp", path)
+    except (OSError, ValueError, TypeError, AttributeError):
+        print(f"warning: could not turn off password saving in {path}; left as it was")
 PY
 }
 
@@ -242,7 +249,8 @@ bring_up() {
 
     alive xvfb || { launch xvfb Xvfb ":$DISPLAY_NUM" -screen 0 1440x900x24 -nolisten tcp; sleep 1; }
     alive chrome || {
-        no_password_prompts || err bad_profile "cannot turn off password saving in $PROFILE" "fix or remove $PROFILE/Default/Preferences"
+        # A damaged profile is Chrome's to repair; it must not keep the browser down.
+        no_password_prompts || echo "warning: could not turn off password saving in $PROFILE"
         # Background tabs must keep running at full speed: every lease but the
         # one in front is a background tab.
         # The basic password store keeps Chrome off the desktop keyring. With no

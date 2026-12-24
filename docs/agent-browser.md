@@ -88,9 +88,11 @@ The profile persists, so each site needs a login roughly once per session lifeti
 ever touching a secret, install your password manager's extension in this profile, or
 use a passkey: the secret goes from the manager to the site directly.
 
-Chrome's own password saving is turned off in every profile at each browser start, so a
-sign-in never offers to store the password. A running browser picks this up after
-`agent-browser stop --force` and `start`. Passwords already saved are left alone.
+Each browser start turns Chrome's own password saving off in every profile folder
+(`Default` and `Profile *`), so a sign-in never offers to store the password. A profile
+added while the browser runs gets it at the next start, and a running browser needs
+`agent-browser stop --force` and `start`. A damaged `Preferences` file is left untouched
+with a warning, and saving stays on in that profile. Passwords already saved are kept.
 
 ## Security model
 

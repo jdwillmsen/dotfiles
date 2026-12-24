@@ -128,11 +128,19 @@ done
 
 # Memory containment fails silently: a renamed T3 Code unit, or a changed soft
 # limit, leaves agents uncapped or stalled and nothing else says so.
-caps_file="${DEVBOX_HEALTH_ETC:-/etc}/systemd/user/app-t3code.slice.d/50-oom-containment.conf"
+etc="${DEVBOX_HEALTH_ETC:-/etc}"
+caps_file="$etc/systemd/user/app-t3code.slice.d/50-oom-containment.conf"
+recovery_file="$etc/systemd/system/user@$(id -u).service.d/50-oom-recovery.conf"
 is_bytes() { case "$1" in '' | *[!0-9]*) return 1 ;; esac; }
 prop() { systemctl --user show "$1" -p "$2" --value 2>/dev/null; }
 if [ ! -e "$caps_file" ]; then
-    note "agent memory caps" "not provisioned — see scripts/provision-persistence.sh"
+    if grep -q '^# memory caps skipped' "$recovery_file" 2>/dev/null; then
+        note "agent memory caps" "skipped on purpose — host too small"
+    elif grep -q '^ManagedOOMMemoryPressure=auto' "$recovery_file" 2>/dev/null; then
+        chk "agent memory caps" present missing
+    else
+        note "agent memory caps" "not provisioned — see scripts/provision-persistence.sh"
+    fi
 elif [ "$user_bus" = down ]; then
     unkn "agent memory caps" "user systemd bus unreachable (${bus_state:-no answer})"
 else
@@ -149,8 +157,12 @@ else
     uncapped=0
     # Every scope in the slice, so a renamed one cannot slip past unnoticed.
     for unit in $(systemctl --user list-units --type=scope --plain --no-legend 2>/dev/null | awk '{print $1}'); do
-        case "$(prop "$unit" ControlGroup)" in */app-t3code-agents.slice/*) ;; *) continue ;; esac
-        is_bytes "$(prop "$unit" MemoryMax)" || uncapped=$((uncapped + 1))
+        # One query, so a scope that exits mid-check reports no cgroup rather
+        # than an unlimited cap.
+        info="$(systemctl --user show "$unit" -p ControlGroup -p MemoryMax 2>/dev/null)"
+        case "$info" in *ControlGroup=*/app-t3code-agents.slice/*) ;; *) continue ;; esac
+        max="${info##*MemoryMax=}"
+        is_bytes "${max%%$'\n'*}" || uncapped=$((uncapped + 1))
     done
     chk "uncapped agent scopes" 0 "$uncapped"
 fi

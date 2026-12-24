@@ -41,53 +41,74 @@ as_user() { runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="$runtime_dir" "$@"
 # systemd 255 its kill of a multi-threaded cgroup reports failure after killing
 # it, so it moves on and can take every candidate in one pass.
 
+# The caps are sized from RAM. T3 Code sets MemoryHigh on its agents slice to
+# max(RAM - 6G, RAM / 2) and the shared cap sits 512M under it. Where that is
+# less than one agent's own 4G (RAM under 9 GiB), the caps would kill agents in
+# normal use, so such a host gets only the manager's recovery settings.
+mem_kb=$(awk '/^MemTotal:/{print $2}' "$ROOT/proc/meminfo")
+high_kb=$((mem_kb - 6 * 1024 * 1024))
+if [ "$high_kb" -lt $((mem_kb / 2)) ]; then high_kb=$((mem_kb / 2)); fi
+agents_mb=$((high_kb / 1024 - 512))
+capped=yes
+if [ "$agents_mb" -lt 4096 ]; then capped=no; fi
+
+recovery=$units/system/user@$target_uid.service.d/50-oom-recovery.conf
+user_caps=$units/system/user-$target_uid.slice.d/50-oom-containment.conf
+agents_caps=$units/user/app-t3code.slice.d/50-oom-containment.conf
+agent_caps=$units/user/t3code-.scope.d/50-oom-containment.conf
+
 step "Keeping user@$target_uid.service out of systemd-oomd's reach"
 # The distro has oomd watch this whole cgroup, so its own init.scope is a kill
 # candidate. Linger only starts the manager at boot, hence Restart=. The 50-
 # prefix must sort after the distro's 10-oomd-user-service-defaults.conf.
-mkdir -p "$units/system/user@$target_uid.service.d"
-cat >"$units/system/user@$target_uid.service.d/50-oom-recovery.conf" <<'EOF'
+mkdir -p "${recovery%/*}"
+cat >"$recovery" <<'EOF'
 [Service]
 Restart=always
 ManagedOOMMemoryPressure=auto
 EOF
 
-step "Capping everything $TARGET_USER runs"
-# Backstop for what runs outside the agents' slice. The rest of RAM is for
-# system services, the kernel and compressed swap, which no cgroup is charged
-# for. The swap cap stands in for a smaller swapfile without needing a swapoff.
-mkdir -p "$units/system/user-$target_uid.slice.d"
-cat >"$units/system/user-$target_uid.slice.d/50-oom-containment.conf" <<'EOF'
+if [ "$capped" = no ]; then
+    step "Skipping the memory caps"
+    echo "agents together would get ${agents_mb}M, less than one agent's 4G; only the"
+    echo "manager restart applies here, with no protection from a runaway agent."
+    # devbox-health reads this to tell a deliberate skip from a lost cap.
+    echo '# memory caps skipped: host too small' >>"$recovery"
+    rm -f "$user_caps" "$agents_caps" "$agent_caps"
+else
+    step "Capping everything $TARGET_USER runs"
+    # Backstop for what runs outside the agents' slice. The rest of RAM is for
+    # system services, the kernel and compressed swap, which no cgroup is
+    # charged for. The swap cap stands in for a smaller swapfile without
+    # needing a swapoff.
+    mkdir -p "${user_caps%/*}"
+    cat >"$user_caps" <<'EOF'
 [Slice]
 MemoryMax=80%
 MemorySwapMax=6G
 EOF
 
-step "Capping all agents together"
-# T3 Code sets MemoryHigh on its agents slice to max(RAM - 6G, RAM / 2). A
-# throttled slice stalls without ever reaching a kill, and T3 rewrites the
-# value, so cap its parent slice just below: the throttle is then never hit.
-mem_kb=$(awk '/^MemTotal:/{print $2}' "$ROOT/proc/meminfo")
-high_kb=$((mem_kb - 6 * 1024 * 1024))
-if [ "$high_kb" -lt $((mem_kb / 2)) ]; then high_kb=$((mem_kb / 2)); fi
-agents_max=$((high_kb / 1024 - 512))M
-mkdir -p "$units/user/app-t3code.slice.d"
-cat >"$units/user/app-t3code.slice.d/50-oom-containment.conf" <<EOF
+    step "Capping all agents together"
+    # A throttled slice stalls without ever reaching a kill, and T3 rewrites
+    # MemoryHigh, so cap its parent slice just below: the throttle is never hit.
+    mkdir -p "${agents_caps%/*}"
+    cat >"$agents_caps" <<EOF
 [Slice]
-MemoryMax=$agents_max
+MemoryMax=${agents_mb}M
 MemorySwapMax=4G
 EOF
 
-step "Capping each agent"
-# The kernel kills the largest process, not the culprit, so a runaway made of
-# many small processes would take its neighbours first. Its own cap keeps the
-# kill inside the agent that ran it. The file applies to every t3code-*.scope.
-mkdir -p "$units/user/t3code-.scope.d"
-cat >"$units/user/t3code-.scope.d/50-oom-containment.conf" <<'EOF'
+    step "Capping each agent"
+    # The kernel kills the largest process, not the culprit, so a runaway made
+    # of many small processes would take its neighbours first. Its own cap keeps
+    # the kill inside the agent that ran it. Applies to every t3code-*.scope.
+    mkdir -p "${agent_caps%/*}"
+    cat >"$agent_caps" <<'EOF'
 [Scope]
 MemoryMax=4G
 MemorySwapMax=1G
 EOF
+fi
 
 step "Loading the new settings"
 systemctl daemon-reload
@@ -96,7 +117,7 @@ if [ -e "$ROOT$runtime_dir/systemd/private" ]; then
 fi
 systemctl show "user@$target_uid.service" -p Restart -p ManagedOOMMemoryPressure
 systemctl show "user-$target_uid.slice" -p MemoryMax -p MemorySwapMax
-echo "agents together: MemoryMax=$agents_max"
+if [ "$capped" = yes ]; then echo "agents together: MemoryMax=${agents_mb}M"; fi
 
 step "Done"
 echo "systemd --user, and anything under it (a detached tmux server), now"

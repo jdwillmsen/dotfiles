@@ -88,10 +88,28 @@ if grep -qE '(^| )(start|stop|restart|try-restart|reload-or-restart|disable|mask
     fail "must not restart or stop anything live" "$(cat "$tmp/calls")"
 fi
 
-# On a small box half of RAM is the larger figure.
-echo 'MemTotal:        8388608 kB' >"$tmp/root/proc/meminfo"
+# RAM under 9 GiB would put the shared cap below one agent's own, so such a host
+# keeps only the recovery drop-in and loses any caps written before a resize.
+for kb in 2014208 9437183; do
+    echo "MemTotal: $kb kB" >"$tmp/root/proc/meminfo"
+    run_script
+    left=$(cd "$tmp/root" && find etc -type f)
+    [ "$left" = 'etc/systemd/system/user@4242.service.d/50-oom-recovery.conf' ] || fail "$kb kB: caps must go" "$left"
+    check_file 'etc/systemd/system/user@4242.service.d/50-oom-recovery.conf' <<'WANT'
+[Service]
+Restart=always
+ManagedOOMMemoryPressure=auto
+# memory caps skipped: host too small
+WANT
+    grep -q 'no protection from a runaway agent' "$tmp/out" || fail "$kb kB: the skip must be said" "$(cat "$tmp/out")"
+    grep -q 'systemctl daemon-reload' "$tmp/calls" || fail "$kb kB: must still reload"
+done
+
+echo 'MemTotal: 9437184 kB' >"$tmp/root/proc/meminfo"
 run_script
-grep -qx 'MemoryMax=3584M' "$tmp/root/etc/systemd/user/app-t3code.slice.d/50-oom-containment.conf" ||
-    fail "cap must stay below half of RAM on a small box"
+grep -qx 'MemoryMax=4096M' "$tmp/root/etc/systemd/user/app-t3code.slice.d/50-oom-containment.conf" ||
+    fail "9 GiB is the smallest host that gets caps"
+written=$(cd "$tmp/root" && find etc -type f | wc -l)
+[ "$written" = 4 ] || fail "expected 4 files at the threshold, got $written"
 
 echo "PASS"

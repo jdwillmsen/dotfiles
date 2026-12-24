@@ -529,6 +529,53 @@ PY
 ln -s claude "$bin/opencode"
 chmod +x "$bin"/gh "$bin"/change-class "$bin"/agent-pace "$bin"/agent-eval "$bin"/claude
 
+# The captain runs codex and its sandbox with an empty environment, so these stubs carry their scratch path.
+cat >"$bin/codex" <<'SH'
+#!/bin/sh
+cat "__S__/codex.version" 2>/dev/null || echo "codex-cli 0.180.0"
+SH
+# Stands in for bwrap running codex: records what it was asked for and writes the scenario's answer.
+cat >"$bin/bwrap" <<'PY'
+#!/usr/bin/python3
+import json, os, sys, time
+S = "__S__"
+argv = sys.argv[1:]
+binds = {argv[i + 2]: argv[i + 1] for i, a in enumerate(argv) if a in ("--bind", "--ro-bind")}
+def read(dst):
+    return open(binds[dst]).read()
+call = {"argv": argv, "env": dict(os.environ), "stdin": sys.stdin.read(), "binds": binds,
+        "auth": json.loads(read("/srv/home/auth.json")), "catalog": json.loads(read("/srv/catalog.json")),
+        "auth_mode": oct(os.stat(binds["/srv/home/auth.json"]).st_mode & 0o777)}
+with open(S + "/codex.calls", "a") as f:
+    f.write(json.dumps(call) + "\n")
+mode = open(S + "/codex.mode").read().strip() if os.path.exists(S + "/codex.mode") else "approve"
+answer = binds["/srv/out"] + "/answer"
+ok = '{"verdict":"approve","findings":[]}'
+def event(kind, **item):
+    print(json.dumps({"type": kind, **({"item": item} if item else {})}))
+if mode == "sleep":
+    time.sleep(30)
+event("turn.started")
+if mode == "tool":
+    event("item.completed", type="command_execution", command="cat auth.json")
+if mode == "badevents":
+    print("not json")
+event("item.completed", type="agent_message", text=ok)
+if mode == "symlink":
+    open(S + "/elsewhere", "w").write(ok)
+    os.symlink(S + "/elsewhere", answer)
+elif mode != "missing":
+    text = {"empty": "", "malformed": "Looks good to me. " + ok,
+            "changes": '{"verdict":"changes","findings":[{"severity":"high","file":"a","issue":"CODEXFINDING"}]}'}
+    open(answer, "w").write(text.get(mode, ok))
+sys.exit(1 if mode == "exit" else 0)
+PY
+sed -i "s|__S__|$S|g" "$bin/codex" "$bin/bwrap"
+chmod +x "$bin/codex" "$bin/bwrap"
+mkdir -p "$tmp/home/.codex"
+echo '{"auth_mode":"chatgpt","OPENAI_API_KEY":"api-key-fixture","tokens":{"id_token":"idt","access_token":"act","account_id":"acc","refresh_token":"refresh-fixture"}}' \
+    >"$tmp/home/.codex/auth.json"
+
 cat >"$tmp/fx.py" <<'PY'
 import json, os, sys
 S = os.environ["STUB_DIR"]
@@ -739,6 +786,7 @@ mc_env() {  # rebuilt per call: a test may point CFG somewhere else
         MERGE_CAPTAIN_GH="$bin/gh" MERGE_CAPTAIN_CLASS="$bin/change-class" MERGE_CAPTAIN_PACE="$bin/agent-pace"
         MERGE_CAPTAIN_OPENSSL="$bin/openssl" MERGE_CAPTAIN_API_URL="${APIURL:-http://127.0.0.1:9}" CLAUDECODE= CLAUDE_CODE_ENTRYPOINT=
         MERGE_CAPTAIN_EVAL="$bin/agent-eval" MERGE_CAPTAIN_CLAUDE="$bin/claude" MERGE_CAPTAIN_OPENCODE="$bin/opencode"
+        MERGE_CAPTAIN_CODEX="$bin/codex" MERGE_CAPTAIN_BWRAP="$bin/bwrap"
         AGENT_PACE_LANES="$tmp/lanes.toml" STUB_DIR="$S" AGENT_EVAL_STATE="$S/evalstate" HOME="$tmp/home"
         GH_TOKEN="$DEFAULT_TOKEN" SOME_API_KEY="${SK}testtesttesttesttest" PLATFORMCTL_JDWLABS_NVIDIA_API_KEY=nv-keep-me
         PATH="/usr/bin:/bin")

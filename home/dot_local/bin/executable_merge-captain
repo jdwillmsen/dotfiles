@@ -144,6 +144,8 @@ THREAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.%-]{0,255}")
 # T3 request ids are far longer than thread ids.
 CARD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.%-]{0,1023}")
 CARD_ANSWER = "Approve"
+# T3 also stores each card answer as a message the owner sent, with this prefix before the card's request id.
+ANSWER_COPY = "async-answer:"
 # Where T3 Code says who wrote a message: only text the owner typed in its web or mobile app counts. Agent sends
 # (MCP, delegation, notifications) and server-made "user" turns, such as an answered question, are refused.
 T3_OWNER_SOURCES = ("web", "mobile")
@@ -816,7 +818,12 @@ def retraction(repo, n, head, own_id, since, need_owner):
     everywhere, cards = owner_messages(None, n), owner_cards(repo, n)
     if everywhere is None or cards is None:
         return T3_UNREADABLE
-    if any(m[1] >= since and m[0] != own_id and names_pr(m[2], repo, n)
+    # The stored copy of a plain approval card's answer never reads as an approval, so it would withdraw the card it
+    # came from. Every other card's copy still counts: it holds the question too, so it catches a "no" to a question
+    # that names the pull request.
+    copies = {ANSWER_COPY + c["id"]: f"{c['questions'][0]['question']}\n{CARD_ANSWER}" for c in cards
+              if card_problem(c, repo, n, head) is None}
+    if any(m[1] >= since and m[0] != own_id and names_pr(m[2], repo, n) and copies.get(m[0]) != m[2]
            and not approves_pr(m[2], repo, n, head, need_owner) for m in everywhere):
         return f"a later message from the owner names {repo}#{n} without approving it"
     # A card with no readable answer time counts as later.
@@ -862,7 +869,7 @@ def owner_approval(thread, repo, n, head, quote=None, message_id=None, need_owne
     msgs = owner_messages(thread)
     if msgs is None:
         return None, T3_UNREADABLE
-    hits = [m for m in msgs if (message_id is None or m[0] == message_id)
+    hits = [m for m in msgs if not m[0].startswith(ANSWER_COPY) and (message_id is None or m[0] == message_id)
             and (quote is None or normal_text(m[2]) == normal_text(quote))]
     if not hits:
         return None, "no unedited message the owner typed in that thread is exactly this text"
@@ -1470,12 +1477,13 @@ def commit_trailer_models(commits):
     return found
 
 
-def review_comment(head, tier, verdict, lane, findings, same_family=False, implementers=()):
+def review_comment(head, tier, verdict, lane, findings, same_family=False, implementers=(), own_lane=False):
     # The marker line is for people reading the thread; nothing reads it back.
     who = ",".join(md_safe(x, 60) for x in implementers) or "unknown"
     head_lines = [f"<!-- merge-captain:review sha={head} tier={tier} verdict={verdict} -->",
                   f"merge-captain review: **{verdict}** (tier {tier}, lane {md_safe(lane, 60)}, implementer {who}"
-                  f"{', same-family reviewer' if same_family else ''}, "
+                  f"{', same-family reviewer' if same_family else ''}"
+                  f"{', same lane in a fresh context' if own_lane else ''}, "
                   f"{len(findings)} finding{'s' if len(findings) != 1 else ''})"]
     body = "\n".join(head_lines)
     rows = ["", "| severity | where | issue |", "|---|---|---|"]
@@ -2427,12 +2435,19 @@ class Captain:
                 raise Stop("skipped", "paused")
             # Renewed here so a slow reviewer starts with most of the lease left.
             self.keep_lead()
-            res = self.assign(tier, ticket, tried, implementers=implementers)
+            res, own_lane = self.assign(tier, ticket, tried, implementers=implementers), False
             if tier == "R1" and (res or {}).get("result") == "none":
                 # Nothing of another family can run; a same-family review beats waiting on an idle lane.
                 retry = self.assign(tier, ticket, tried, same_family=True, implementers=implementers)
                 if retry and retry.get("result") == "assigned":
                     res, same_family = retry, True
+            if tier == "R3" and implementers and (res or {}).get("result") == "none":
+                # Only the strongest lane may review R3, and it writes most R3 work. The reviewer call starts with no
+                # memory of the work, which the owner accepts as independent; they still approve each R3 themselves.
+                retry = self.assign(tier, ticket, tried)
+                if retry and retry.get("result") == "assigned":
+                    # Another lane may have come free since the first call.
+                    res, own_lane = retry, retry.get("lane") in implementer_ids
             if not res or res.get("result") != "assigned":
                 if tried:
                     break
@@ -2453,7 +2468,7 @@ class Captain:
                 self.record_eval(aid, tier, status="interrupted", note="paused")
                 raise Stop("skipped", "paused")
             tried.append(lane)
-            if lane in implementer_ids:
+            if lane in implementer_ids and not own_lane:
                 # agent-pace was told, but a reviewer must never be the lane that wrote the change.
                 self.record_eval(aid, tier, status="interrupted", note="lane wrote the change")
                 continue
@@ -2473,7 +2488,8 @@ class Captain:
             # The comment goes first: a review nobody can read on the pull request is not recorded, so it is not
             # merged on and the next run reviews again.
             try:
-                self.comment(repo, n, review_comment(head, tier, verdict, lane, findings, same_family, implementer_ids))
+                self.comment(repo, n, review_comment(head, tier, verdict, lane, findings, same_family, implementer_ids,
+                                                      own_lane))
             except Stop as s:
                 self.record_eval(aid, tier, status="interrupted", note="review comment not posted")
                 if s.action != "error":

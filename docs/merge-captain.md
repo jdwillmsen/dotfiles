@@ -46,7 +46,10 @@ configured repository, ending at the first step that fails:
    `changes`. The reviewer is never a lane that wrote the change: the lane comes
    from the commits' `Assisted-by:` and `Co-Authored-By:` trailers (mapped through
    `model` in `lanes.toml`), is passed to `agent-pace assign` as `--implementer`,
-   and with any other implementer lane is also excluded. With no usable trailer the
+   and with any other implementer lane is also excluded. The exception is an R3 PR the
+   owner has approved when no other lane may review R3: the lane that wrote it reviews
+   it in a fresh context and the comment says "same lane in a fresh context". With no
+   usable trailer the
    review runs as before and its comment says "implementer unknown". Trailers are
    whatever the commit author wrote.
 7. Where the ruleset wants one approving review and everything above is met, the
@@ -158,7 +161,9 @@ accepted that risk in exchange for approving with one tap.
 
 A card approval is withdrawn like a typed one, and also by a later answer in any
 thread to an approval card for the same PR that is not `Approve`, or any other later
-answer on a card, tapped or typed, that names the PR. A later answered card that names
+answer on a card, tapped or typed, that names the PR. So does any later answer to a
+question that names the PR, whatever the answer, unless it is a plain `Approve` for the
+current head: "Deploy repo#N now?" answered `Not yet` means asking again. A later answered card that names
 the PR anywhere but does not hold exactly one readable question withdraws it whatever
 the answer. All of these also withdraw a typed approval.
 
@@ -183,7 +188,9 @@ message with `createdBy: user` and `creationSource` `web` or `mobile`, that is, 
 the owner typed in the app, whose whole text is the quote (whitespace aside).
 Messages an agent sent (MCP sends, delegation briefs, notifications, scheduled tasks)
 and server-made user turns (an answer to an agent's question, which counts only
-through `--card`; an idle-compaction resume) never count, and neither does an edited message: T3 lets an agent rewrite a
+through `--card`; its `async-answer:` copy never approves, and retracts unless the card
+is a plain `Approve` for the current head; an
+idle-compaction resume) never count, and neither does an edited message: T3 lets an agent rewrite a
 queued owner message in place, keeping its author and source and moving only
 `updatedAt`, so any message whose `updatedAt` differs from its `createdAt` (or lacks
 either) is ignored. A later message from the owner in any thread that names the PR

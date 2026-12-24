@@ -33,6 +33,13 @@ if [ ! -f "$unit_dir/agent-propose@.service" ]; then
 fi
 
 systemctl --user daemon-reload
+reporter="{{ .agentMetricsReporter }}"
+reporter="${AGENT_METRICS_REPORTER:-$reporter}"
+if [ "$(uname -n)" != "$reporter" ]; then
+    systemctl --user disable --now "${timers[@]}"
+    echo "agent-propose: $reporter does this for every box — timers off here"
+    exit 0
+fi
 # Enabling --now starts the timers, which wait for their calendar slot; no
 # run starts until then, and a timer with no earlier stamp does not catch up.
 systemctl --user enable --now "${timers[@]}"

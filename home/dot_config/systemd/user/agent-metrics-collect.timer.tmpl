@@ -3,7 +3,13 @@ Description=Daily agent metrics collect
 
 [Timer]
 # Ahead of the 08:00 audits, so their window is already in the store.
+{{ if eq .chezmoi.hostname .agentMetricsReporter -}}
 OnCalendar=*-*-* 06:30:00
+{{ else -}}
+# Clear of the reporter's run: both push to one branch, and a losing push leaves
+# a diverged clone that the next fast-forward-only pull refuses.
+OnCalendar=*-*-* 05:00:00
+{{ end -}}
 Unit=agent-metrics-collect.service
 # A box that was off at the scheduled time collects at next boot; the run
 # looks back three days, so one missed day loses nothing.

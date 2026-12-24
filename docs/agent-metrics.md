@@ -10,7 +10,8 @@ session labelling all read from this store. The design is in
 
 ## What a run does
 
-`agent-metrics collect` runs daily at 06:30 from a systemd user timer:
+`agent-metrics collect` runs daily from a systemd user timer, at 06:30 on the
+reporting host and 05:00 on any other (see "More than one box"):
 
 1. Takes a lock, so a timer firing during a manual run waits for it.
 2. Refuses a store with changes outside its own `sessions/`, `quota/` and
@@ -224,3 +225,27 @@ without a login session.
 systemctl --user list-timers 'agent-metrics-*'
 journalctl --user -u agent-metrics-collect -n 50
 ```
+
+### More than one box
+
+Every box collects into the same store. `agentMetricsReporter` in
+`home/.chezmoidata.yaml` names the one host that also runs the report, notify,
+digest, trends and propose timers; the enable scripts switch them off everywhere
+else. Each box labels its own sessions, because transcripts never leave it.
+
+Rows are keyed by session, hour or ledger entry, so two boxes never count the
+same thing twice. Where both saw the same provider-hour, the row keeps the
+signed-in or fuller one and the highest percent per window, ignoring a window
+that had already reset. That assumes both boxes use the same account with a
+provider. A quota hour keeps the row stored first.
+
+Timers that were off keep their old `Persistent=` stamps, so switching them on
+again, by moving the reporter or reverting this, starts every missed run at
+once. Remove the stamps in `~/.local/share/systemd/timers/` first.
+
+The reporter collects at 06:30 and labels at 06:50; every other box does so at
+05:00 and 05:25, because a push that loses a race leaves that clone diverged and
+its next fast-forward-only pull fails. If that happens, run `git pull --rebase` in the store by hand. With more
+than one collect-only box, give each its own times.
+
+A box needs the commit signing key, or every collect fails at the commit.

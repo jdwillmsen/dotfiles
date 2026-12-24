@@ -128,6 +128,10 @@ t3Providers:
   # here would pin something T3 manages. Sign-in is chosen in T3's settings.
   - driver: antigravity
     minVersion: "0.0.39"
+# Every box collects into the one shared metrics store and labels its own
+# sessions, since transcripts never leave the box. Only this host turns the store
+# into reports, proposals and alerts; a second one would repeat them.
+agentMetricsReporter: devbox
 # T3 Code's model choices, so every devbox offers the same picker. Script 55
 # enforces these on each apply: a favorite or default changed by hand in T3
 # lasts only until the next one, so change it here instead. Per-project

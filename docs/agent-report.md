@@ -211,7 +211,8 @@ would allow $0.50. A failure or timeout is recorded and the run goes on.
 
 `agent-report@.service` (the window is the instance) and six timers live in
 `home/dot_config/systemd/user/`; `run_onchange_54-enable-agent-report.sh.tmpl`
-enables the timers on a home apply without running a report.
+enables the timers on a home apply without running a report. Only the host `agentMetricsReporter` names
+runs them; see [`agent-metrics.md`](agent-metrics.md).
 
 | Timer | Fires |
 |---|---|

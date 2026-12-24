@@ -84,7 +84,7 @@ runuser -u someone -- env XDG_RUNTIME_DIR=/run/user/4242 systemctl --user daemon
 files=4'
 got_calls=$(grep -E 'daemon-reload|^files=' "$tmp/calls")
 [ "$got_calls" = "$want_calls" ] || fail "reload calls wrong" "$got_calls"
-if grep -qE '(^| )(start|stop|restart|try-restart|reload-or-restart|kill|isolate)( |$)' "$tmp/calls"; then
+if grep -qE '(^| )(start|stop|restart|try-restart|reload-or-restart|disable|mask|kill|isolate)( |$)' "$tmp/calls"; then
     fail "must not restart or stop anything live" "$(cat "$tmp/calls")"
 fi
 

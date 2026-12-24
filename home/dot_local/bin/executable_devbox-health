@@ -147,7 +147,9 @@ else
         chk "all-agent cap below soft limit" yes "no (cap=$cap soft=$soft)"
     fi
     uncapped=0
-    for unit in $(systemctl --user list-units --type=scope --plain --no-legend 't3code-*' 2>/dev/null | awk '{print $1}'); do
+    # Every scope in the slice, so a renamed one cannot slip past unnoticed.
+    for unit in $(systemctl --user list-units --type=scope --plain --no-legend 2>/dev/null | awk '{print $1}'); do
+        case "$(prop "$unit" ControlGroup)" in */app-t3code-agents.slice/*) ;; *) continue ;; esac
         is_bytes "$(prop "$unit" MemoryMax)" || uncapped=$((uncapped + 1))
     done
     chk "uncapped agent scopes" 0 "$uncapped"

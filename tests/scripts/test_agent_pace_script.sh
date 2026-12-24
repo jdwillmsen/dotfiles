@@ -63,6 +63,20 @@ PY
 AGENT_PACE_LANES="$live_policy" run 0 shares --json
 check 'sum(l["share"] for l in j["lanes"]) == 100' "live lanes.toml shares must sum to 100"
 
+# Choices in the live files that nothing else would catch being lost or widened.
+python3 -I - "$live_policy" "$here/home/dot_config/agents/merge-captain.toml" <<'PY' || fail "live policy check"
+import datetime as dt, sys, tomllib
+lanes_file, captain_file = (tomllib.load(open(p, "rb")) for p in sys.argv[1:3])
+lanes = {l["id"]: l for l in lanes_file["lane"]}
+assert captain_file["reviewers"]["providers"] == ["claudeAgent"], "captain review providers changed"
+allow = captain_file["authors"]["allow"]
+assert "jdwlabs-release-bot[bot]" in allow and "jdwlabs-release-bot" not in allow, "release bot entry"
+for lane in ("antigravity-gemini-flash", "antigravity-gemini-flash-medium"):
+    # agent-pace ignores a date it cannot read, which would end the hold silently.
+    dt.datetime.fromisoformat(lanes[lane]["unavailable_until"])
+assert lanes["codex-luna"]["max_risk"] == "R1", "codex-luna may not take work above R1"
+PY
+
 # quota AGE_MIN FIVE_PCT FIVE_RESETS_H SEVEN_PCT SEVEN_RESETS_DAYS: one reading, AGE_MIN old.
 quota() {
     python3 - "$AGENT_PACE_QUOTA" "$now_epoch" "$@" <<'PY'

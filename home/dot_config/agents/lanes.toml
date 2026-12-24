@@ -251,7 +251,7 @@ max_risk = "R1"
 concurrency = 2
 prior = 0.70
 classes = ["impl", "review-fix", "test", "docs", "summarize"]
-unavailable_until = "2026-12-31"
+unavailable_until = "2026-12-31T22:00:00Z"
 notes = "Weekly Gemini quota ran out 2026-12-24 21:38 UTC. Keep share modest: heavy threads use it up quickly."
 
 [[lane]]
@@ -294,7 +294,7 @@ max_risk = "R0"
 concurrency = 1
 prior = 0.60
 classes = ["docs", "test", "summarize"]
-unavailable_until = "2026-12-31"
+unavailable_until = "2026-12-31T22:00:00Z"
 notes = "Alternate model on the same weekly Gemini quota as the high lane."
 
 [[lane]]

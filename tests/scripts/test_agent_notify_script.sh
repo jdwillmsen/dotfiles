@@ -438,12 +438,15 @@ cat >"$trig/bin/loginctl" <<'STUB'
 echo "${STUB_LINGER:-no}"
 STUB
 chmod +x "$trig/bin"/*
-run_trigger() {  # $1 manager home
+run_trigger() {  # $1 manager home, $2 reporter host
     : >"$trig/calls"
     trig_out="$(PATH="$trig/bin:/usr/bin:/bin" HOME="$trig/home" USER=tester BASH_ENV=/dev/null \
         XDG_CONFIG_HOME="$trig/home/.config" CALL_LOG="$trig/calls" STUB_MANAGER_HOME="$1" \
-        STUB_LINGER=yes bash "$trigger" 2>&1)"
+        STUB_LINGER=yes AGENT_METRICS_REPORTER="${2:-$(uname -n)}" bash "$trigger" 2>&1)"
 }
+run_trigger "$trig/home" other-host
+grep -q -- "--user disable --now .*agent-notify.timer agent-notify-digest.timer agent-trends.timer" "$trig/calls" || fail "a box that is not the reporter must switch its timers off" "$(cat "$trig/calls")"
+grep -q " enable " "$trig/calls" && fail "a box that is not the reporter must not enable timers" "$(cat "$trig/calls")"
 run_trigger /elsewhere
 [ ! -s "$trig/calls" ] || fail "trigger must skip a scratch-dest apply" "$trig_out"
 run_trigger "$trig/home"

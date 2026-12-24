@@ -34,6 +34,13 @@ if [ ! -f "$unit_dir/agent-notify.service" ]; then
 fi
 
 systemctl --user daemon-reload
+reporter="{{ .agentMetricsReporter }}"
+reporter="${AGENT_METRICS_REPORTER:-$reporter}"
+if [ "$(uname -n)" != "$reporter" ]; then
+    systemctl --user disable --now agent-notify.timer agent-notify-digest.timer agent-trends.timer
+    echo "agent-notify: $reporter does this for every box — timers off here"
+    exit 0
+fi
 # No immediate start: both read the store and the daily report, which may not
 # exist yet on a fresh box.
 systemctl --user enable --now agent-notify.timer agent-notify-digest.timer agent-trends.timer

@@ -236,7 +236,8 @@ edit and the checker refuses changes to it.
 
 `agent-propose@.service` runs `agent-report --window %i`, then the run, then
 `verify`. `run_onchange_57-enable-agent-propose.sh.tmpl` enables the timers on
-a home apply without starting a run.
+a home apply without starting a run. Only the host `agentMetricsReporter` names
+runs them; see [`agent-metrics.md`](agent-metrics.md).
 
 | Timer | Fires |
 |---|---|

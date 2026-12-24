@@ -20,7 +20,8 @@ filed by the month the session started in and sorted by start time.
 
 ## What `agent-label run` does
 
-Daily at 06:50, after the 06:30 collect:
+Daily at 06:50, after the 06:30 collect (05:25 and 05:00 on a box that is not
+`agentMetricsReporter`):
 
 1. Picks sessions whose rows started in the last `--since` days (7) and have no
    label yet; takes the costliest `--limit` (200) of them.
@@ -133,7 +134,7 @@ and nothing else is passed) for the same three fields, five sessions per call.
 
 ## Scheduling
 
-`agent-label.timer` runs `agent-label.service` daily at 06:50 with
+`agent-label.timer` runs `agent-label.service` daily, on every box, with
 `Persistent=true`; `home/run_onchange_56-enable-agent-label.sh.tmpl` reloads
 systemd and enables the timer on a home apply. Check with
 `systemctl --user list-timers 'agent-label*'`. The first run is deliberately

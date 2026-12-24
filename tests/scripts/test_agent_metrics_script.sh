@@ -864,7 +864,13 @@ PY
 
 # ── Units: one daily collect ──
 svc="$units/agent-metrics-collect.service"
-timer="$units/agent-metrics-collect.timer"
+timer="$tmp/agent-metrics-collect.timer"
+render_timer() { chezmoi execute-template --source "$here/home" --override-data "{\"agentMetricsReporter\":\"$1\"}" <"$units/agent-metrics-collect.timer.tmpl"; }
+this_host="$(chezmoi execute-template --source "$here/home" '{{ .chezmoi.hostname }}')"
+render_timer "$this_host" >"$timer"
+other="$(render_timer some-other-host)"
+grep -qxF "OnCalendar=*-*-* 05:00:00" <<<"$other" || fail "a box that is not the reporter must collect at its own time" "$other"
+[ "$(grep -c '^OnCalendar=' <<<"$other")" = 1 ] || fail "one calendar line per box" "$other"
 grep -qx 'ExecStart=%h/.local/bin/agent-metrics collect' "$svc" || fail "service ExecStart"
 grep -qx 'NoNewPrivileges=yes' "$svc" && grep -qx 'PrivateTmp=yes' "$svc" || fail "service hardening missing"
 grep -q '^TimeoutStartSec=' "$svc" || fail "service needs a hard timeout"
@@ -911,6 +917,11 @@ run_trigger() {  # $1 manager home, $2 linger
         XDG_CONFIG_HOME="$trig/home/.config" CALL_LOG="$trig/calls" STUB_MANAGER_HOME="$1" \
         STUB_LINGER="$2" AGENT_METRICS_STORE="$trig/home/no-store" bash "$trigger" 2>&1)"
 }
+# The other enable tests set the reporter themselves, so check here that the
+# committed data reaches every script that is gated on it.
+for n in 54-enable-agent-report 55-enable-agent-notify 57-enable-agent-propose; do
+    chezmoi execute-template --source "$here/home" <"$here/home/run_onchange_$n.sh.tmpl" | grep -qx 'reporter="devbox"' || fail "$n does not name the reporter"
+done
 run_trigger /elsewhere no
 grep -q "skipping enable" <<<"$trig_out" && [ ! -s "$trig/calls" ] || fail "trigger must skip a scratch-dest apply" "$trig_out"
 run_trigger "$trig/home" no

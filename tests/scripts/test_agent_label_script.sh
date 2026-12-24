@@ -782,7 +782,10 @@ PY
 
 # ── Units: one daily run after the collect ──
 svc="$units/agent-label.service"
-timer="$units/agent-label.timer"
+timer="$tmp/agent-label.timer"
+render_timer() { chezmoi execute-template --source "$here/home" --override-data "{\"agentMetricsReporter\":\"$1\"}" <"$units/agent-label.timer.tmpl"; }
+render_timer "$(chezmoi execute-template --source "$here/home" '{{ .chezmoi.hostname }}')" >"$timer"
+[ "$(render_timer some-other-host | grep '^OnCalendar=')" = "OnCalendar=*-*-* 05:25:00" ] || fail "a box that is not the reporter must label at its own time"
 grep -qx 'ExecStart=%h/.local/bin/agent-label run' "$svc" || fail "service ExecStart"
 grep -qx 'NoNewPrivileges=yes' "$svc" && grep -qx 'PrivateTmp=yes' "$svc" || fail "service hardening missing"
 grep -q '^TimeoutStartSec=' "$svc" || fail "service needs a hard timeout"

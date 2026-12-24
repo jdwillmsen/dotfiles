@@ -60,7 +60,8 @@ logind, udev, cron, rsyslog, oomd, qemu-guest-agent, unattended-upgrades).
 `agent-metrics-collect.timer`, `claude-usage.timer`, the six `agent-report-*.timer`s, `agent-notify.timer`,
 `agent-notify-digest.timer`, `agent-trends.timer`, `agent-label.timer`, the three `agent-propose-*.timer`s, `merge-captain.timer` and
 `agent-eval-collect.timer` are the
-only timers this repo owns. Baseline for the
+only timers this repo owns. The report, notify, digest, trends and
+propose timers run only on the host `agentMetricsReporter` names. Baseline for the
 user manager is `launchpadlib-cache-clean.timer` and for the system manager is
 apt/fwupd/logrotate housekeeping; a timer outside those and the repo-owned ones
 is new.
@@ -74,7 +75,7 @@ document exists to preserve. Sorted by how much a rebuild gets for free:
 (and likewise the `agent-audit`, `agent-metrics`, `agent-report`, `agent-notify`,
 `agent-trends`, `agent-label`, `agent-propose`, `merge-captain` and `agent-eval-collect` timers),
 whose units are repo-owned and whose trigger enables them on a normal home
-apply — which is why a box that reads them as `not-found` is still fully
+apply (the reporting ones only on the host `agentMetricsReporter` names) — which is why a box that reads them as `not-found` is still fully
 recoverable: one apply is the whole remedy. And
 `docker`/`containerd`, but only on a machine that answered `installDevTooling`.
 Nothing else on the list.

@@ -3,7 +3,7 @@ set -euo pipefail
 # Reload trigger — systemd caches unit files, so a chezmoi-applied edit stays
 # inert until daemon-reload runs. Re-run whenever a unit changes.
 # {{ include "dot_config/systemd/user/agent-label.service" | sha256sum }}
-# {{ include "dot_config/systemd/user/agent-label.timer" | sha256sum }}
+# {{ includeTemplate "dot_config/systemd/user/agent-label.timer.tmpl" . | sha256sum }}
 
 if [ "$(uname -s)" != "Linux" ]; then
     echo "agent-label: not Linux — skipping"

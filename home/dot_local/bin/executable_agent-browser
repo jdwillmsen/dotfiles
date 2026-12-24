@@ -78,17 +78,23 @@ use_slot() {
 # ports, and chrome's profile, so another slot's processes never match. Each is
 # anchored on the program name at the start of the command line: an agent's
 # `bash -c "..."` that only mentions these arguments must never match.
+profile_regex() { printf '%s' "$PROFILE" | sed 's/[][\.*^$+?(){}|]/\\&/g'; }
+
 comp_pattern() {
-    local profile_re
     case "$1" in
         xvfb) printf '^([^ ]*/)?Xvfb :%s( |$)' "$DISPLAY_NUM" ;;
         vnc) printf '^([^ ]*/)?x11vnc -display :%s .*-rfbport %s( |$)' "$DISPLAY_NUM" "$VNC_PORT" ;;
         web) printf '^([^ ]*/)?(python[0-9.]* +([^ ]*/)?)?websockify .*:%s localhost:%s( |$)' "$WEB_PORT" "$VNC_PORT" ;;
         chrome)
-            profile_re="$(printf '%s' "$PROFILE" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
             printf -- '^([^ ]*/)?(google-)?chrome --user-data-dir=%s --remote-debugging-address=127\\.0\\.0\\.1 --remote-debugging-port=%s( |$)' \
-                "$profile_re" "$CDP_PORT" ;;
+                "$(profile_regex)" "$CDP_PORT" ;;
     esac
+}
+
+# Chrome's renderers and crash handler outlive the main process and go on
+# writing to the profile, so a slot is not stopped until they are gone too.
+profile_pids() {
+    pgrep -u "$(id -u)" -f -- "^([^ ]*/)?(google-)?chrome[^ /]* (.* )?--(user-data-dir=$(profile_regex)|database=$(profile_regex)/[^ ]*)( |\$)" 2>/dev/null || true
 }
 
 comp_pids() { pgrep -u "$(id -u)" -f -- "$(comp_pattern "$1")" 2>/dev/null || true; }
@@ -253,6 +259,7 @@ shut_down() {
     for ((i = 0; i < 50; i++)); do
         left=""
         for c in web vnc chrome xvfb; do left+="$(comp_pids "$c")"; done
+        left+="$(profile_pids)"
         [ -n "$left" ] || break
         sleep 0.2
     done
@@ -262,6 +269,11 @@ shut_down() {
             # shellcheck disable=SC2086  # one pid per word
             [ -z "$pids" ] || kill -KILL $pids 2>/dev/null || true
         done
+        pids="$(profile_pids)"
+        # shellcheck disable=SC2086  # one pid per word
+        [ -z "$pids" ] || kill -KILL $pids 2>/dev/null || true
+        # KILL is asynchronous, and the caller may wipe the profile next.
+        for ((i = 0; i < 25; i++)); do [ -n "$(profile_pids)" ] || break; sleep 0.2; done
     fi
     rm -f "$RUN/bind"
     local id

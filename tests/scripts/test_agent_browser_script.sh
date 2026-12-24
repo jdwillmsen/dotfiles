@@ -273,6 +273,27 @@ out="$(timeout 20 bash -c "$(declare -f run); $(declare -p tmp bin cli); run py 
 grep -q "py-ran $lp" <<<"$out" || fail "py must run the script with its lease" "$out"
 run stop "$lp" >/dev/null
 
+# Chrome's children outlive its main process and keep writing to the profile:
+# stop must wait for them, and end the ones that do not leave by themselves.
+child() {  # child SCRIPT -> a stand-in renderer holding the slot 0 profile
+    bash -c 'exec -a "$1 --type=renderer --user-data-dir=$2" bash -c "$3"' _ \
+        "$bin/google-chrome" "$tmp/profile" "$1" >/dev/null 2>&1 &
+    child_pid=$!
+    disown "$child_pid"
+    sleep 0.3
+}
+run start >/dev/null
+child "sleep 2; touch '$tmp/child-exited'"
+out="$(run stop --force)"
+[ -e "$tmp/child-exited" ] || fail "stop must wait for chrome children to exit" "$out"
+run start >/dev/null
+child 'while :; do sleep 1; done'
+out="$(run stop --force)"
+if kill -0 "$child_pid" 2>/dev/null && [ "$(ps -o stat= -p "$child_pid" | cut -c1)" != Z ]; then
+    kill -KILL "$child_pid"
+    fail "stop must kill a chrome child that outlasts the wait" "$out"
+fi
+
 # A lost pid file must not start a second viewer, and stop must end every copy.
 out="$(run start)"
 l1="$(lease "$out")"

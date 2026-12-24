@@ -121,10 +121,12 @@ classify it up yourself.
   command never receives it and no sudo login stays cached:
 
   ```bash
-  file='<path the card returned>'; : "${file:?}"   # same shell call as the rest
-  ask=$(mktemp); printf '#!/bin/bash\ncat %q && rm -f %q\n' "$file" "$file" >"$ask"
-  chmod 700 "$ask"; rc=0; SUDO_ASKPASS="$ask" sudo -k -A <cmd> </dev/null || rc=$?
-  rm -f "$file" "$ask"; (exit "$rc")
+  (  # one shell call; the trap removes both files however this subshell ends
+    file='<path the card returned>'; : "${file:?}"; ask=
+    trap 'rm -f "$file" ${ask:+"$ask"}' EXIT
+    ask=$(mktemp) && printf '#!/bin/bash\ncat %q && rm -f %q\n' "$file" "$file" >"$ask" &&
+      chmod 700 "$ask" && SUDO_ASKPASS="$ask" sudo -k -A <cmd> </dev/null
+  )
   ```
 - Dotfiles are chezmoi-managed: edit `~/.local/share/chezmoi`, never the
   deployed file.

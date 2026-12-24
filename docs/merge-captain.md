@@ -562,7 +562,8 @@ GitHub reports `REVIEW_REQUIRED` with merge state `BLOCKED`, and the repository 
     check, a conflict), the run hit its hard deadline between the post and the merge
     result, or something unexpected failed. A pause, the hourly merge cap, a network
     error, a 5xx or a "try again" refusal leaves the approval standing, and the next
-    run merges on it.
+    run merges on it. A later run that is refused for a lasting reason takes back an
+    approval left standing that way.
 
 R0 PRs are approved too: that has not been settled with the owner and may change.
 

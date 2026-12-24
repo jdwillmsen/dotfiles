@@ -4986,6 +4986,19 @@ echo "HTTP 502: Bad Gateway" >"$S/merge_fail"
 want 0 run
 expect 171 blocked "merge refused"
 [ "$(wc -l <"$S/dismissed.jsonl")" = 1 ] || fail "a transient refusal retried the withdrawal" "$(cat "$S/dismissed.jsonl")"
+# An approval left standing by a passing refusal is taken back when a later run is refused for a lasting reason.
+newcase_app
+apr_pr 173 R0
+echo "HTTP 502: Bad Gateway" >"$S/merge_fail"
+want 0 run
+expect 173 blocked "merge refused"
+[ ! -e "$S/dismissed.jsonl" ] || fail "a transient refusal withdrew the approval" "$(cat "$S/dismissed.jsonl")"
+echo "not mergeable: stub" >"$S/merge_fail"
+want 0 run
+expect 173 blocked "merge refused"
+[ "$(tail -n1 "$STATE/approvals.jsonl" | grep -c '"status": "withdrawn"')" = 1 ] &&
+    [ "$(cat "$S/dismissed.jsonl")" = '{"pr": "173", "review": "1"}' ] ||
+    fail "a standing approval was not taken back" "$(cat "$STATE/approvals.jsonl" "$S/dismissed.jsonl" 2>&1)"
 # An approval that landed on another commit is found among the App's reviews and dismissed.
 newcase_app
 apr_pr 172 R0

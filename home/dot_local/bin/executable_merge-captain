@@ -1359,6 +1359,21 @@ def codex_messages(events):
     return messages
 
 
+def codex_limited(events):
+    """True when the run stopped on the plan's usage limit. Only the run's own error events are read: the model's
+    words, which the diff can steer, never are."""
+    for line in events.splitlines():
+        try:
+            event = json.loads(line)
+            if event["type"] in ("error", "turn.failed"):
+                message = (event.get("error") or event)["message"]
+                if "hit your usage limit" in message:
+                    return True
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return False
+
+
 def read_answer(path):
     """The file's text, or None. Never follows a link, so the answer cannot be pointed at another file."""
     try:
@@ -2533,7 +2548,7 @@ class Captain:
         if r.timed_out:
             return "timeout"
         if r.rc != 0:
-            return "exit"
+            return "limit" if codex_limited(r.out) else "exit"
         # The answer file keeps only the last message, so an earlier one that disagrees would go unseen.
         if answer is None or codex_messages(r.out) != [answer]:
             return "unreadable"
@@ -2673,10 +2688,11 @@ class Captain:
             self.review_calls += 1
             self.step("review", f"lane {lane}")
             outcome = self.run_reviewer(provider, model, prompt)
-            if outcome == "unsupported":
-                # A reviewer that could not start says nothing about this head, so it must not push it into backoff.
+            if outcome in ("unsupported", "limit"):
+                # A reviewer that could not start, or is out of quota, says nothing about this head, so it must
+                # not push it into backoff.
                 self.review_calls -= 1
-                self.record_eval(aid, tier, status="interrupted", note="review unsupported")
+                self.record_eval(aid, tier, status="interrupted", note=f"review {outcome}")
                 continue
             if isinstance(outcome, str):
                 self.record_eval(aid, tier, status="interrupted", note=f"review {outcome}")

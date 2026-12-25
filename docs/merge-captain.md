@@ -787,7 +787,9 @@ A `waiting` for `quota` or `review-unavailable` costs nothing; `blocked` with
   each run.
 - Codex reviews only R0 and R1 changes, and only of public repositories: a
   private one, or one whose visibility GitHub does not report, goes to another
-  lane. `[reviewers] codex_private_repos = true` adds private repositories.
+  lane. `[reviewers] codex_private_repos = true` adds private repositories. A
+  Codex that cannot start or has hit its usage limit is skipped without counting
+  as an attempt.
 - Known and accepted limits of the codex reviewer: the author of an allowlisted
   pull request can steer an R1 review to Codex through a commit trailer, which
   bars the lanes named there; the sandbox shares the host network, localhost

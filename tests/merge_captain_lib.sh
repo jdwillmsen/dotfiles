@@ -561,6 +561,14 @@ def event(kind, **item):
 if mode == "sleep":
     time.sleep(30)
 event("turn.started")
+if mode == "limit":
+    hit = "You\u2019ve hit your usage limit. Try again at Dec 27th, 2026 4:22 AM."
+    print(json.dumps({"type": "error", "message": hit}))
+    print(json.dumps({"type": "turn.failed", "error": {"message": hit}}))
+    sys.exit(1)
+if mode == "quoted-limit":
+    event("item.completed", type="agent_message", text="You've hit your usage limit.")
+    sys.exit(1)
 if mode == "tool":
     event("item.completed", type="command_execution", command="cat auth.json")
 if mode == "badevents":

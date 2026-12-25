@@ -444,6 +444,18 @@ for _ in 1 2 3; do
     expect 201 waiting review-unavailable
 done
 [ ! -s "$STATE/attempts.jsonl" ] || fail "an unsupported codex used up a review attempt" "$(cat "$STATE/attempts.jsonl")"
+# Codex out of quota is unavailable, not a failed attempt; a model that only says so is an ordinary failure.
+codex_case 208 limit
+for _ in 1 2 3; do
+    rm -f "$S/pace.n"
+    want 0 run
+    expect 208 waiting review-unavailable
+done
+[ ! -s "$STATE/attempts.jsonl" ] || fail "a usage limit used up a review attempt" "$(cat "$STATE/attempts.jsonl")"
+grep -q -- '--note review limit' "$S/eval.log" || fail "the usage limit must be recorded as one" "$(cat "$S/eval.log")"
+codex_case 209 quoted-limit
+want 0 run
+grep -q '"kind": *"exit"' "$STATE/attempts.jsonl" || fail "the model's own words passed as the usage limit"
 # agent-pace is not trusted with the limits: the captain refuses codex above R1 and on a repository not shown public.
 codex_refused() {  # N tier visibility
     codex_case "$1" approve

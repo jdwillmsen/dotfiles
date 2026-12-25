@@ -160,9 +160,9 @@ value.
 ## t3code — the code server behind Serve
 
 A `Type=simple` user unit with `Restart=always`, `RestartSec=5` and a
-five-restarts-per-300s ceiling, so a crash loop stops rather than spinning. It
-binds loopback only, which means a t3code outage and a Tailscale outage look
-identical from a browser and are told apart by `curl` on the box:
+five-restarts-per-300s ceiling, so a crash loop stops rather than spinning. Tailscale
+Serve reaches it over loopback, which means a t3code outage and a Tailscale
+outage look identical from a browser and are told apart by `curl` on the box:
 
 ```bash
 curl -sf -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3773/   # want 200
@@ -288,7 +288,8 @@ at boot, the loopback listener, and a real request to the MagicDNS endpoint,
 which it derives rather than hardcodes. Checking the loopback port separately
 from the URL is deliberate — a dead server and a dead tunnel look identical
 from a browser, and only the pair tells them apart. The port defaults to the
-harness's `3773`; `DEVBOX_HEALTH_PORT` overrides it.
+harness's `3773`; `DEVBOX_HEALTH_PORT` overrides it. An IPv4 or dual-stack
+listener on every interface passes too, since it answers on loopback.
 
 It reports three outcomes, not two. `skip` is genuine absence: a machine
 without a unit is not failing it. `UNKN` is a check it could not run at all —

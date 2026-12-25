@@ -183,6 +183,18 @@ has "UNKN  loopback 3773" || fail "a failing ss must report undetermined" "$OUT"
 hasnt "FAIL  loopback 3773" || fail "a failing ss must not claim the listener is dead" "$OUT"
 unset SS_OK
 
+# ── a listener on every interface answers on loopback too ──
+for addr in 0.0.0.0 '*'; do
+    LISTEN_ADDR="$addr:3773" run
+    [ "$RC" -eq 0 ] || fail "a listener on $addr must satisfy the 3773 check" "$OUT"
+done
+# ── one bound to another address only does not, nor does another port ──
+for addr in 192.0.2.7:3773 '[::]:3773' 0.0.0.0:37730 '*:37730'; do
+    LISTEN_ADDR="$addr" run
+    has "FAIL  loopback 3773" || fail "a listener on $addr must not satisfy the 3773 check" "$OUT"
+done
+unset LISTEN_ADDR
+
 # ── a longer port that merely starts with the wanted one is not the wanted one ──
 LISTEN_ADDR=127.0.0.1:37730 run
 [ "$RC" -eq 1 ] || fail "a listener on 37730 must not satisfy the 3773 check" "$OUT"

@@ -75,13 +75,24 @@ put(".vscode-server/data/User/workspaceStorage/w/other.extension/session", "SECR
 put(".vscode-server/data/User/workspaceStorage/w/state.vscdb", "SECRET")
 put(".vscode-server/data/User/globalStorage/other.extension/token", "SECRET")
 put(".claude/sessions/1.2.key", "SECRET")
-put(".codex/log/codex-login.log", "SECRET"); put(".codex/log/codex-tui.log")
+for name in ("codex-login.log", "codex-login.log.1", "codex-login-2026.log", "acp-login-1.log.1"):
+    put(".codex/log/" + name, "SECRET")
+put(".codex/log/codex-tui.log")
 put(".t3/userdata/providers/a/log/acp-login-20260101_1-2.log", "SECRET")
 put(".t3/userdata/providers/a/log/acp-session.log"); put(".t3/userdata/providers/a/cache/acp-auth-state.json", "SECRET")
 # A folder can have a login file's name and still hold sessions.
 put(".claude/$x [1].key/a.jsonl"); put(".claude/$x [1].key/deep/inner.key/b.jsonl")
 put(".claude/$x [1].key/1.2.key", "SECRET"); put(".claude/$x [1].key/deep/inner.key/deep/1.2.key", "SECRET")
 put(".claude/$x [1].key/deep/auth.json", "SECRET"); put(".t3/backup-1/old.key/c.jsonl")
+put(".t3/backup-3.key/copy3.jsonl"); put(".t3/backup-3.key/auth.json", "SECRET")
+put(".vscode-server/data/User/workspaceStorage/w2.key/GitHub.copilot-chat/chat2.json")
+# Two tools' folders inside one folder with a login file's name.
+for link, real in (("muse", "real.key/m"), ("agent-archive", "real.key/a")):
+    put(real + "/in.key/" + link + ".jsonl"); put(real + "/in.key/auth.json", "SECRET")
+    os.makedirs(home + "/.local/share", exist_ok=True); os.symlink(home + "/" + real, home + "/.local/share/" + link)
+# Names that restic's exclude file cannot hold as they are, next to what they would drop.
+put(".claude/nl/beside-nl.jsonl"); put(".claude/nl\nz.key/in-nl.jsonl"); put(".claude/cr\r\nz.key/in-cr.jsonl")
+put(".claude/acp-login-a.log /in-space.jsonl"); put(".codex/db/beside-db.jsonl"); put(".codex/space.db", "beside\n")
 def db(path, *sql):
     p = os.path.join(home, path); os.makedirs(os.path.dirname(p), exist_ok=True)
     c = sqlite3.connect(p); c.execute("PRAGMA journal_mode=WAL")
@@ -93,6 +104,7 @@ db(".t3/userdata/statev2.sqlite",
 db(".local/share/opencode/opencode.db", "CREATE TABLE session(id, time_created)",
    "INSERT INTO session VALUES('s1', 1000)").close()
 db(".cursor/chats/$odd [name]/store.db", "CREATE TABLE a(b)").close()
+db(".codex/db\nx/nl.db", "CREATE TABLE a(b)").close(); db(".codex/space.db ", "CREATE TABLE a(b)").close()
 db(".codex/state.key/d.db", "CREATE TABLE a(b)").close()
 db(".t3/statev2-pre-1.sqlite", "CREATE TABLE a(b)").close()
 PY
@@ -132,15 +144,18 @@ for f in .claude/projects/p/new.jsonl .claude/unknown-new-thing/file .codex/sess
     .t3/statev2-pre-1.sqlite "/staging$HOME/.t3/userdata/statev2.sqlite" 'odd [$HOME]*.jsonl' \
     "/staging$HOME/.cursor/chats/\$odd [name]/store.db" codex-tui.log acp-session.log \
     '.claude/$x [1].key/a.jsonl' '.claude/$x [1].key/deep/inner.key/b.jsonl' .t3/backup-1/old.key/c.jsonl \
-    "/staging$HOME/.codex/state.key/d.db"; do
+    "/staging$HOME/.codex/state.key/d.db" copy3.jsonl chat2.json in.key/muse.jsonl in.key/agent-archive.jsonl \
+    beside-nl.jsonl in-nl.jsonl in-cr.jsonl in-space.jsonl beside-db.jsonl; do
     grep -qF -- "$f" <<<"$files" || fail "not archived: $f" "$files"
 done
 paths="$(grep "^/" <<<"$files")"
 for f in auth.json .credentials.json oauth_creds.json acp_token.json antigravity-oauth-token control.key \
-    /secrets plugins speech server-browser other.extension state.vscdb 1.2.key codex-login.log acp-login- acp-auth-state.json "$HOME/.t3/userdata/statev2.sqlite-wal"; do
+    /secrets plugins speech server-browser other.extension state.vscdb 1.2.key codex-login acp-login-1.log.1 acp-login-20260101 acp-auth-state.json "$HOME/.t3/userdata/statev2.sqlite-wal"; do
     ! grep -F -- "$f" <<<"$paths" || fail "must not be archived: $f"
 done
 ! grep -xF "$HOME/.cursor/chats/\$odd [name]/store.db" <<<"$paths" || fail "raw database archived too"
+grep -qxF "$HOME/.codex/space.db" <<<"$paths" || fail "a file beside a database whose name ends in a space was left out"
+! grep -xF "$HOME/.codex/space.db " <<<"$paths" || fail "raw database archived too"
 [ -z "$(ls -A "$HOME/.local/state/session-archive/staging" 2>/dev/null)" ] || fail "database copies left on disk"
 [ "$(stat -c %a "$HOME/.local/state/session-archive/status.json")" = 600 ] || fail "status file mode"
 run restic dump latest "$HOME/.local/state/session-archive/staging$HOME/.t3/userdata/statev2.sqlite" >"$tmp/copy.db"
@@ -149,7 +164,7 @@ run restic dump latest "$HOME/.local/state/session-archive/staging$HOME/.t3/user
 touch "$tmp/stop"; wait "$writer"
 
 # ── restore ──
-expect 0 restore-test --target "$tmp/restore"; has "restore-test: ok"; has "4 databases ok"
+expect 0 restore-test --target "$tmp/restore"; has "restore-test: ok"; has "6 databases ok"
 expect 2 restore-test --target "$tmp/restore"; has "not empty"
 echo tampered >"$HOME/.claude/projects/p/old.jsonl.tmp"
 touch -r "$HOME/.claude/projects/p/old.jsonl" "$HOME/.claude/projects/p/old.jsonl.tmp"

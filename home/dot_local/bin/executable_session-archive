@@ -94,9 +94,9 @@ OLD_COPIES = [".t3/*.sqlite*", ".t3/backup-*", ".local/share/opencode-db-backup-
 
 LOGIN_FILES = {"auth.json", ".credentials.json", "mcp-auth.json", "oauth_creds.json",
                "acp_token.json", "antigravity-oauth-token",
-               "acp-auth-state.json", "codex-login.log"}
-# Claude Code writes one .key login per running session.
-LOGIN_PATTERNS = ["*.key", "acp-login-*.log"]
+               "acp-auth-state.json"}
+# Claude Code writes one .key login per running session. The logs can be rotated.
+LOGIN_PATTERNS = ["*.key", "acp-login-*.log*", "codex-login*.log*"]
 TEXT_SUFFIXES = {".json", ".jsonl", ".md", ".txt", ".log", ".zst", ".png", ".jpg", ".sh", ".py"}
 SQLITE_MAGIC = b"SQLite format 3\0"
 SIDECARS = ("-wal", "-shm", "-journal")
@@ -350,13 +350,17 @@ def login_excludes(present):
     again one by one. A login file that appears during the run still stays out.
     """
     names = [*sorted(LOGIN_FILES), *LOGIN_PATTERNS]
-    lines, skip = list(names), excluded_paths(present)
+    skip, folders = excluded_paths(present), set()
     for base in [*present.values(), *old_copies()]:
+        if base.is_dir():
+            folders |= {p for p in (base, *base.parents) if is_login(p.name)}
         for folder, dirs, _files in os.walk(base):
             dirs[:] = [d for d in dirs if Path(folder) / d not in skip]
-            for d in filter(is_login, dirs):
-                for path in (Path(folder) / d, staged(Path(folder) / d)):
-                    lines += [f"!{pattern(path)}", *(f"{pattern(path)}/**/{n}" for n in names)]
+            folders |= {Path(folder) / d for d in dirs if is_login(d)}
+    lines = list(names)
+    # Outer folders first: each one shuts out the login names inside it again.
+    for path in sorted(folders | {staged(p) for p in folders}, key=lambda p: (len(p.parts), p)):
+        lines += [f"!{pattern(path)}", *(f"{pattern(path)}/**/{n}" for n in names)]
     return lines
 
 
@@ -479,8 +483,13 @@ def copy_db_child(source, target):
 
 
 def pattern(path):
-    """A path as a literal restic exclude pattern."""
-    return re.sub(r"([\\*?\[])", r"\\\1", str(path)).replace("$", "$$")
+    """A path as a literal restic exclude pattern.
+
+    restic reads one pattern per line and trims it, so a line break or a last
+    character that is a space can only be written as "any one character".
+    """
+    literal = re.sub(r"([\\*?\[])", r"\\\1", str(path)).replace("$", "$$")
+    return re.sub(r"[\r\n]|\s\Z", "?", literal)
 
 
 # ── commands ──

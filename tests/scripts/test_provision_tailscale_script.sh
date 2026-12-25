@@ -60,7 +60,17 @@ case "$1" in
         printf '{\n  "BackendState": "Running",\n  "Self": {\n    "HostName": "box",\n    "DNSName": "%s"\n  }\n}\n' \
             "${TS_DNSNAME:-devbox.tailnet-stub.ts.net.}"
         ;;
-    debug)   printf '{\n\t"CorpDNS": true,\n\t"RunSSH": %s,\n\t"WantRunning": true\n}\n' "${TS_RUNSSH:-true}" ;;
+    # One write: the script reads this through `grep -q` under pipefail, which
+    # exits at its match and would break the pipe of a writer still going.
+    debug)
+        cat <<EOF
+{
+	"CorpDNS": true,
+	"RunSSH": ${TS_RUNSSH:-true},
+	"WantRunning": true
+}
+EOF
+        ;;
     version) printf '1.102.3\n  tailscale commit: deadbeef\n' ;;
     ip)      echo "100.64.0.1" ;;
 esac
@@ -72,7 +82,7 @@ chmod +x "$stub"/* "$pkg/tailscale"
 # the test machine answer for the stub, so the "not installed yet" and
 # "misconfigured node" cases would silently test nothing.
 sysbin="$tmp/sysbin"; mkdir -p "$sysbin"
-for u in bash env mktemp chmod mv rm sed grep head install; do
+for u in bash env mktemp chmod mv rm sed grep head install cat; do
     ln -s "$(command -v "$u")" "$sysbin/$u" \
         || { echo "FAIL: cannot sandbox $u"; exit 1; }
 done

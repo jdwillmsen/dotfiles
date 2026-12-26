@@ -224,7 +224,7 @@ separately, and the harness only launches what is already working.
 | Cursor | `cursor-agent` | `https://cursor.com/install`, script row in `agentClis` | `cursor-agent login` |
 | Grok | `grok` | `@xai-official/grok`, npm row in `agentClis` | `grok` on first run, or `XAI_API_KEY` |
 | OpenCode | `opencode` | `@opencode/cli` (2.x), npm row in `agentClis` | `opencode auth login`, plus the providers in `~/.config/opencode/opencode.json` |
-| Muse Code | `muse` | `https://dev.meta.ai/install.sh`, script row in `agentClis` | `muse login`, or `META_API_KEY`; both need a paid plan or API billing |
+| Muse Code | `muse` | `https://dev.meta.ai/install.sh`, script row in `agentClis` (not on Windows) | `muse login`, or `META_API_KEY`; both need a paid plan or API billing |
 | Pi | `pi` | `@earendil-works/pi-coding-agent`, npm row in `agentClis` | none for the LAN model in `~/.pi/agent/models.json`; `/login` for anything else |
 | Antigravity | `agy_acp_server.par` | T3 itself — an action in its settings | Google account, Gemini API key, or Gemini Enterprise, chosen in T3's settings |
 

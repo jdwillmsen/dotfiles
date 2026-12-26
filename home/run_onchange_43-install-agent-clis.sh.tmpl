@@ -61,7 +61,10 @@ elif command -v npm &>/dev/null; then
 else
     echo "{{ .name }} requires npm — install node first"
 {{- else if eq .kind "script" }}
-{{- if eq $.chezmoi.os "windows" }}
+{{- if and (eq $.chezmoi.os "windows") (not (hasKey . "windowsUrl")) }}
+else
+    echo "{{ .name }}: not installed on Windows by this script"
+{{- else if eq $.chezmoi.os "windows" }}
 elif command -v powershell &>/dev/null; then
     # The vendor ships separate POSIX and Windows installers; the .ps1 places a
     # native binary that Git Bash then sees on PATH.

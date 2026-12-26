@@ -1,7 +1,8 @@
 # Shared Agent Rules
 
-Claude Code (by import), Codex, OpenCode and Grok (as a rendered copy) load
-this file; Cursor's CLI and Antigravity see only repo `AGENTS.md` files. It
+Claude Code (by import), Codex, OpenCode, Grok, Muse Code and Pi (as a rendered
+copy) load this file; Cursor's CLI and Antigravity see only repo `AGENTS.md`
+files. It
 holds what applies to every task and must hold for any model. The steps for
 shipping a change live in `~/.config/agents/delivery.md`: read it before you
 open, review or merge a PR, roll a change out, start from or stop on a ticket,

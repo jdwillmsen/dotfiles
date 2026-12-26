@@ -200,7 +200,8 @@ GitHub ruleset instead, and emphasis is not used to make a rule stick.
 Rules every agent shares live once, in `home/dot_config/agents/AGENTS.md`.
 Claude imports it (`@~/.config/agents/AGENTS.md`); the agents with no import
 syntax get a rendered copy from a one-line `include` template —
-`~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.grok/rules/agents.md`.
+`~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.grok/rules/agents.md`,
+`~/.config/muse/AGENTS.md`, `~/.pi/agent/AGENTS.md`.
 Copies rather than symlinks because the same source applies on Windows. Codex
 reads its global file plus `AGENTS.md` from the git root down, so inside a repo
 it never sees `~/AGENTS.md` — which is why the security-relevant devbox rules

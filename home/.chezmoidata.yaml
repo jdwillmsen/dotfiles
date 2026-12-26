@@ -111,12 +111,13 @@ agentClis:
   # opening a sign-in, MUSE_NO_MODIFY_PATH leaves the shell rc files to chezmoi.
   # Its launcher updates itself, so this version records what was checked rather
   # than holding the box there. Without a paid plan or API key it cannot answer.
+  # No windowsUrl: Meta's Windows installer edits the user PATH and can open a
+  # sign-in, and it places a .cmd shim the version check cannot see.
   - name: muse
     kind: script
     version: "1.5.5"
     shell: env MUSE_LOGIN=0 MUSE_NO_MODIFY_PATH=1 bash
     posixUrl: "https://dev.meta.ai/install.sh"
-    windowsUrl: "https://dev.meta.ai/install.ps1"
   - name: pi
     kind: npm
     version: "1.12.0"

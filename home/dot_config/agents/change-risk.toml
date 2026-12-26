@@ -75,6 +75,15 @@ tier = "R0"
 paths = ["**/*.md", "docs/**", "LICENSE*", "**/*.txt"]
 exclude = ["**/AGENTS.md", "**/CLAUDE.md", "**/*SKILL.md*", "**/CMakeLists.txt"]
 
+# Services, generated clients and parity tests are built against these files, so
+# an edit changes code even though it sits under docs/.
+[[rule]]
+id = "api-contracts"
+tag = "code"
+tier = "R1"
+repos = ["jdwlabs/apps"]
+paths = ["docs/contracts/**"]
+
 [[rule]]
 id = "tests"
 tag = "tests"

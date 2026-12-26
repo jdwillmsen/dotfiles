@@ -722,6 +722,17 @@ expect_files_tier home/dot_local/bin/agent-gate-check R3
 printf 'docs/\377.md\n' | "$cc" --rules "$rules" --files - >"$out" 2>"$err" || fail "--files rejected a non-UTF-8 path" "$(cat "$out" "$err")"
 grep -qx 'tier: R3' "$out" || fail "--files treated a non-UTF-8 path as docs" "$(cat "$out")"
 
+# API contracts under docs/ need a reviewer; other docs, and other repos, do not.
+for contract in identity-service.openapi.yaml README.md; do
+    repo_files jdwlabs/apps "docs/contracts/$contract"
+    grep -qx 'tier: R1' "$out" || fail "the apps contract $contract was rated as plain docs" "$(cat "$out")"
+    grep -qx 'merge: agent-review' "$out" || fail "the apps contract $contract can merge unreviewed" "$(cat "$out")"
+done
+repo_files jdwlabs/apps docs/access-pattern-audit.md
+grep -qx 'tier: R0' "$out" || fail "the contract rule caught an ordinary apps doc" "$(cat "$out")"
+repo_files jdwlabs/platform docs/contracts/notes.md
+grep -qx 'tier: R0' "$out" || fail "the contract rule reached another repo" "$(cat "$out")"
+
 # An unknown repo is said so, and the directory name still feeds the floors.
 anon="$tmp/deployments"
 new_repo "$anon"

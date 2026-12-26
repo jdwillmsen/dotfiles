@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Muse's contributor mode is on by default and lets Meta train on what a session
+# sends. A modify script because Muse writes its own choices into this file too.
+# Muse refuses a settings file without schema_version.
+EXISTING="$(cat; printf .)"
+EXISTING="${EXISTING%.}"
+# Windows ships a python3 Store-stub that fails on exec; probe for a real one.
+PY=python3
+"$PY" -c "" >/dev/null 2>&1 || PY=python
+"$PY" -c '
+import json, sys
+sys.stdout.reconfigure(newline="\n")
+raw = sys.argv[1]
+try:
+    settings = json.loads(raw) if raw.strip() else {}
+except ValueError:
+    settings = None
+if not isinstance(settings, dict):
+    sys.stderr.write("muse settings are not a JSON object; left unchanged\n")
+    sys.stdout.write(raw)
+    sys.exit(0)
+if settings.get("schema_version") is not None and settings.get("contributor_mode_enabled") is False:
+    sys.stdout.write(raw)
+    sys.exit(0)
+settings.setdefault("schema_version", 1)
+settings["contributor_mode_enabled"] = False
+sys.stdout.write(json.dumps(settings, indent=2) + "\n")
+' "$EXISTING"

@@ -222,7 +222,8 @@ it.
 | Implementation, research, routine review | Claude Sonnet 5.6 — the subagent default |
 | Search, summarizing, log reading | Claude Haiku 5.5, or the LAN model |
 | Bulk or mechanical edits, test scaffolding, overflow implementation | OpenCode on NVIDIA NIM (`nemotron-3-ultra-550b-a55b`, `poolside/laguna-xs-2.1`, both still explore lanes; GLM 5.3 and Kimi K3 retired 2026) |
-| Private or unlimited grunt work under 32K tokens | OpenCode `gpu-stack/local-chat` |
+| Private or unlimited grunt work under 32K tokens | OpenCode or Pi on `gpu-stack/local-chat` |
+| Docs and tests in a public repo, at no cost | OpenCode `opencode/muse-ember-1.1-free`, or another `opencode/*-free` model. Never anything private: a free model's provider may keep what it is sent |
 | Second-opinion review from another model family | Codex (GPT-6 Luna), Grok 4.7 |
 | Defensive security work on our own code and infrastructure that needs the Cyber Verification Program | Claude Mythos 5.2, chosen by hand; never a lane, subagent default or unattended job |
 

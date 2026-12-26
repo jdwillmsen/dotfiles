@@ -224,11 +224,20 @@ separately, and the harness only launches what is already working.
 | Cursor | `cursor-agent` | `https://cursor.com/install`, script row in `agentClis` | `cursor-agent login` |
 | Grok | `grok` | `@xai-official/grok`, npm row in `agentClis` | `grok` on first run, or `XAI_API_KEY` |
 | OpenCode | `opencode` | `@opencode/cli` (2.x), npm row in `agentClis` | `opencode auth login`, plus the providers in `~/.config/opencode/opencode.json` |
+| Muse Code | `muse` | `https://dev.meta.ai/install.sh`, script row in `agentClis` | `muse login`, or `META_API_KEY`; both need a paid plan or API billing |
+| Pi | `pi` | `@earendil-works/pi-coding-agent`, npm row in `agentClis` | none for the LAN model in `~/.pi/agent/models.json`; `/login` for anything else |
 | Antigravity | `agy_acp_server.par` | T3 itself — an action in its settings | Google account, Gemini API key, or Gemini Enterprise, chosen in T3's settings |
 
 Versions are pinned in the `agentClis` table described in
 [`provisioning.md`](provisioning.md#agent-cli-versions); upgrading any of them
 is a one-line edit there.
+
+Muse Code has no free tier: it is installed but answers nothing, and T3 lists no
+models for it, until someone signs in. The free way to a Muse model is OpenCode's
+`opencode/muse-ember-1.1-free`. Meta's contributor mode, which trains on what a
+session sends, is on by default for subscriptions; dotfiles holds it off in
+`~/.config/muse/settings.json`. Muse's launcher updates itself, so its
+`agentClis` version is a record of what was checked, not a hold.
 
 **Sign-ins run in your own terminal, never through an agent.** Each command
 above prints or exchanges a credential, and an agent's shell tool persists that

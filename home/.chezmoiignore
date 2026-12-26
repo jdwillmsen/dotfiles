@@ -58,6 +58,8 @@
 .codex/**
 .grok/**
 .config/opencode/**
+.config/muse/**
+.pi/**
 .config/agent-metrics/**
 .config/aipick/**
 .config/claude-remote-control/**

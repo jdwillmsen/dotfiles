@@ -107,6 +107,20 @@ agentClis:
     shell: bash
     posixUrl: "https://cursor.com/install"
     windowsUrl: "https://cursor.com/install?win32=true"
+  # Muse Code, installed by Meta's own script: MUSE_LOGIN=0 keeps an apply from
+  # opening a sign-in, MUSE_NO_MODIFY_PATH leaves the shell rc files to chezmoi.
+  # Its launcher updates itself, so this version records what was checked rather
+  # than holding the box there. Without a paid plan or API key it cannot answer.
+  - name: muse
+    kind: script
+    version: "1.5.5"
+    shell: env MUSE_LOGIN=0 MUSE_NO_MODIFY_PATH=1 bash
+    posixUrl: "https://dev.meta.ai/install.sh"
+    windowsUrl: "https://dev.meta.ai/install.ps1"
+  - name: pi
+    kind: npm
+    version: "1.12.0"
+    package: "@earendil-works/pi-coding-agent"
 # T3 Code provider toggles. T3 ships these defaulted off and rewrites
 # ~/.t3/userdata/settings.json itself, so that file stays app-owned and script
 # 52 merges only these keys into it rather than chezmoi managing the whole

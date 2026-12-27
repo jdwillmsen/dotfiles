@@ -223,8 +223,8 @@ max_risk = "R1"
 concurrency = 2
 prior = 0.85
 classes = ["review", "research", "impl", "review-fix"]
-unavailable_until = "2026-12-27T12:00:00Z"
-notes = "ChatGPT Free plan hit its usage limit on 2026-12-24; back 2026-12-27. Fast second-opinion R1 reviewer."
+unavailable_until = "2027-01-26T00:00:00Z"
+notes = "ChatGPT Free plan has no usage left until 2027-01-26; a test on 2026-12-27 never started. Fast second-opinion R1 reviewer."
 
 [[lane]]
 id = "grok-4-7"

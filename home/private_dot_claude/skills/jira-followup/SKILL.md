@@ -37,7 +37,8 @@ Do not file for something you can finish in this task.
    - **Done when**: yes/no checks.
    - **Dependencies**: issue keys, or none.
    - **Handoff**: what was tried, the branch or PR, the next step.
-5. If it blocks your current ticket, add a `Blocks` link and comment the new key there.
+5. If it blocks your current ticket, add a `Blocks` link, comment the new key there
+   and move that ticket to Blocked.
 6. Reply with the key and one line. Keep working on whatever is not blocked.
 
 ## Rules

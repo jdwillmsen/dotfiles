@@ -106,8 +106,14 @@ rules. Follow the repo's own rollout rules.
   the owner can unblock it), duplicate check first, never in `OPS`.
 - On stopping, comment on the ticket: what is done, what remains, the branch
   or PR, the next step. A fresh agent must be able to resume from that alone.
-- Agents move tickets to In Progress and Review. Only a human sets Done,
-  except for a ticket whose PR you merged, rolled out and verified live.
+- Agents move tickets to In Progress, Blocked and Review. Only a human sets
+  Done, except for a ticket whose PR you merged, rolled out and verified live.
+- Blocked is for a started ticket that cannot go on until something outside
+  your control happens: the owner's answer, a sign-in, another ticket, someone
+  else. Comment what blocks it, who can clear it and the next step; add
+  `needs-human` when that is the owner, or a `Blocks` link when it is a ticket.
+  Waiting for CI, a review or an R3 merge approval is Review, not Blocked.
+  Move it back to In Progress when work resumes.
 
 ## Handing work to another agent
 

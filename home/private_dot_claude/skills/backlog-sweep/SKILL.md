@@ -1,6 +1,6 @@
 ---
 name: backlog-sweep
-description: Sweep a stream's Jira backlog against GitHub and T3 threads, and answer "where are we". Three modes - rundown (what is in flight, stuck, waiting on the owner), close-out (match In Progress and Review tickets to merged and rolled-out PRs, settle them with evidence, bundle the rest into one owner decision) and OPS-alert triage (report only). Use when the owner says "where are we", "where did we leave off", "rundown", "what can we close out", "close out the review Jiras", "triage the backlog", "review my backlog" or "triage the OPS alerts".
+description: Sweep a stream's Jira backlog against GitHub and T3 threads, and answer "where are we". Three modes - rundown (what is in flight, stuck, waiting on the owner), close-out (match In Progress, Blocked and Review tickets to merged and rolled-out PRs, settle them with evidence, bundle the rest into one owner decision) and OPS-alert triage (report only). Use when the owner says "where are we", "where did we leave off", "rundown", "what can we close out", "close out the review Jiras", "triage the backlog", "review my backlog" or "triage the OPS alerts".
 model: sonnet
 ---
 
@@ -23,7 +23,7 @@ applies them.
 Read only. Gather, in parallel:
 
 1. Jira, `searchJiraIssuesUsingJql`:
-   `project = KEY AND status in ("In Progress", Review) ORDER BY updated DESC`
+   `project = KEY AND status in ("In Progress", Blocked, Review) ORDER BY updated DESC`
    and `project = KEY AND status = Ready ORDER BY rank` (the next up).
 2. GitHub: `stream status <owner>` for open PRs, check state and alerts.
 3. Threads: `t3_thread_list` for open threads in the stream's projects; read
@@ -32,7 +32,7 @@ Read only. Gather, in parallel:
 Join them on the ticket key (branch name, PR title, thread title). Report the
 summary in section 4. Stop here unless the owner asked to close things out.
 
-## 2. Close-out — settle In Progress and Review
+## 2. Close-out — settle In Progress, Blocked and Review
 
 For each ticket from the first JQL above:
 
@@ -58,6 +58,8 @@ For each ticket from the first JQL above:
    - Everything else that looks finished (`merged`, `obsolete`, won't-do) → do
      not transition; put it in the owner decision.
    - `none` and stale (no update for 7+ days) → stuck; name the blocker.
+   - Blocked → read the blocker in its comments. Cleared: say so and name the
+     next step. Still there: stuck, with who can clear it.
 4. **Verify every transition.** Re-read the ticket with `getJiraIssue` and
    compare the status; `transitionJiraIssue` can return success with nothing
    changed. Retry once if unchanged, then report it as not moved.

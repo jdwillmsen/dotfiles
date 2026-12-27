@@ -25,7 +25,8 @@ Other streams can copy this by changing the project key and the cycle label.
 
 About six tickets, picked in this order:
 
-1. In Review or In Progress, so unfinished work finishes first.
+1. In Review or In Progress, so unfinished work finishes first. A Blocked ticket
+   counts once its blocker is cleared.
 2. High-priority Ready tickets.
 3. Other Ready tickets.
 

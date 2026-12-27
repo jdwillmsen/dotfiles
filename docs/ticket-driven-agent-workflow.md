@@ -174,9 +174,10 @@ Definition of Ready (all six): repo or path named; observable done-when; dated
 evidence; dependencies listed; parent Epic set; labelled `agent-actionable` or
 `human-only`.
 
-Labels: `agent-filed`, `needs-human`, `blocked` (with a `Blocks` link).
-Statuses: no Blocked status exists; park stuck tickets in Backlog with a
-comment. Agents move tickets to In Progress and Review; only a human sets Done.
+Labels: `agent-filed`, `needs-human`.
+Statuses, the same on every board since 2026-12-27: Backlog, Ready, In Progress,
+Blocked, Review, Done. `delivery.md` (Tickets) says when agents use Blocked and
+who sets Done.
 
 Saved filters (created in Jira on 2026-10-24 as "Agents: Ready queue", "Agents: Human queue",
 "Agents: Stale in progress", "Agents: Agent-filed inbox" and "Agents: Hygiene"; private to the

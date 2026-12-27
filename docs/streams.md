@@ -66,7 +66,8 @@ account's repos as well, so `org:jdwillmsen` needs no per-repo fallback.
 ## Jira views
 
 - Each project has its own board, and all five (`JDW`, `CAREER`, `JDWLABS`,
-  `DOTA`, `OPS`) share the columns Backlog, Ready, In Progress, Review, Done.
+  `DOTA`, `OPS`) share the columns Backlog, Ready, In Progress, Blocked, Review,
+  Done.
 - The four stream projects share one set of issue types: Epic, Task, Bug,
   Spike and Subtask. `OPS` has the same without Spike.
 - Every open Task, Bug and Spike in a stream project sits under an Epic.

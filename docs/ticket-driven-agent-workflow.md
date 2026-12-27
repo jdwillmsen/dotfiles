@@ -58,7 +58,8 @@ thread.
 Add to the shared agent rules: when stuck twice, blocked, or when you find
 out-of-scope work, run `jira-followup` (draft in this branch), then continue
 with anything unblocked. Labels `agent-filed` and `needs-human`; stuck tickets
-stay in Backlog; only a human sets Ready or Done.
+stay in Backlog; only a human sets Ready. `delivery.md` (Tickets) says who
+sets Done.
 
 - Cost: none to small; removes repeated failing retries (ten tickets needed a second model).
 - Review: the human queue becomes a saved JQL filter instead of chat archaeology.
@@ -128,9 +129,9 @@ event-driven rather than polled.
 
 ### 8. Ticket janitor
 
-A weekly cheap-model job: list In Progress tickets with a merged PR and propose
-Done, flag duplicates, label unlabelled tickets, add missing parents, and post
-the result as one comment or digest. Humans approve the moves.
+A weekly cheap-model job: list In Progress and Review tickets with a merged PR and
+propose Verify or Done, flag duplicates, label unlabelled tickets, add missing parents, and post
+the result as one comment or digest. `delivery.md` (Tickets) says who sets Done.
 
 - Effort: low. It reuses the saved filters below.
 - Value: the 8 finished-but-not-moved tickets are the immediate case.
@@ -176,8 +177,8 @@ evidence; dependencies listed; parent Epic set; labelled `agent-actionable` or
 
 Labels: `agent-filed`, `needs-human`.
 Statuses, the same on every board since 2026-12-27: Backlog, Ready, In Progress,
-Blocked, Review, Done. `delivery.md` (Tickets) says when agents use Blocked and
-who sets Done.
+Blocked, Review, Verify, Done. `delivery.md` (Tickets) says when agents use each
+one, who sets Done, and how many agents a stream runs at once.
 
 Saved filters (created in Jira on 2026-10-24 as "Agents: Ready queue", "Agents: Human queue",
 "Agents: Stale in progress", "Agents: Agent-filed inbox" and "Agents: Hygiene"; private to the
@@ -185,7 +186,7 @@ owner, ordered as below):
 
 1. Ready queue: `project != OPS AND status = Ready AND labels = agent-actionable ORDER BY priority DESC, created`
 2. Human queue: `project != OPS AND statusCategory != Done AND labels in (human-only, needs-human)`
-3. Stale: `project != OPS AND status = "In Progress" AND issuetype != Epic AND updated <= -3d`
+3. Stale: `project != OPS AND status in ("In Progress", Blocked, Review, Verify) AND issuetype != Epic AND updated <= -3d`
 4. Agent inbox: `labels = agent-filed AND status = Backlog ORDER BY created DESC`
 5. Hygiene: `project != OPS AND statusCategory != Done AND issuetype != Epic AND (labels is EMPTY OR parent is EMPTY)`
 

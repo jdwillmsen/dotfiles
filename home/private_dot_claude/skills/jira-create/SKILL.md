@@ -399,6 +399,7 @@ Org standards source of truth: `jdwlabs/.github` → `docs/code-standards.md` (l
 
 ### Universal core (every ticket)
 
+- Final check: [what proves it works live; for a Spike or Epic, what the owner accepts], run by [agent or owner]
 - Every deliverable verified, with evidence (command output, screenshot, PR/CI link) attached as a ticket comment
 - Change merged to `main` via PR with green CI — never a direct push
 - Every review thread and bot/security finding fixed or explicitly justified in the PR

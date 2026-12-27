@@ -14,4 +14,5 @@ grep -q 'project = <PROJECT>' "$skill" || fail "JQL should use the resolved <PRO
 grep -qE 'JDWLABS-[0-9X]+' "$skill" && fail "examples should use <PROJECT>-NN, not a JDWLABS key"
 # Cross-stream work is linked, never re-parented across projects.
 grep -qi 'another stream' "$skill" || fail "skill must say how to reference another stream's ticket"
+grep -qF -- '- Final check:' "$skill" || fail "every ticket must name its final check"
 echo "PASS"

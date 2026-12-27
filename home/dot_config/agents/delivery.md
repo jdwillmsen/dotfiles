@@ -106,14 +106,50 @@ rules. Follow the repo's own rollout rules.
   the owner can unblock it), duplicate check first, never in `OPS`.
 - On stopping, comment on the ticket: what is done, what remains, the branch
   or PR, the next step. A fresh agent must be able to resume from that alone.
-- Agents move tickets to In Progress, Blocked and Review. Only a human sets
-  Done, except for a ticket whose PR you merged, rolled out and verified live.
+- Review means not merged yet, or a result with nothing left to merge (a spike,
+  a document) that waits for the owner. Verify means merged, with a rollout or a
+  live check still open, whoever runs it. Move the ticket to Verify when its
+  last PR merges.
+- Every ticket names its **final check**: what proves it works, and who runs it,
+  agent or owner. Add a missing one before work starts. Anything the owner must
+  see, judge or sign in for is an owner check. Never weaken a check or turn an
+  owner check into an agent check. For a ticket already merged without one, its
+  own acceptance criteria are the check; if they name nothing an agent can
+  observe live, propose a check in a comment and leave the ticket to the owner.
+- An agent may set Done, whoever merged the work, once it has run the agent
+  final check itself and commented the proof: PR, rollout, what was checked live
+  and the result. If the check fails, comment that and move the ticket back to
+  In Progress.
+- Only the owner decides Done for a ticket that is R3, is labelled `needs-human`
+  or `human-only`, has an owner check, or closes without shipping. An agent may
+  make that move when the owner's own chat message names the ticket or its
+  number in a list; quote it in the comment. A ticket's tier is the highest of
+  its `risk-` label, if it has one, and each of its PRs
+  (`change-class --pr N --repo OWNER/REPO`); with no PR and no label, or a PR
+  whose tier cannot be read, treat it as R3.
+  Leave `OPS` tickets to the alert relay and the owner.
 - Blocked is for a started ticket that cannot go on until something outside
   your control happens: the owner's answer, a sign-in, another ticket, someone
   else. Comment what blocks it, who can clear it and the next step; add
   `needs-human` when that is the owner, or a `Blocks` link when it is a ticket.
   Waiting for CI, a review or an R3 merge approval is Review, not Blocked.
-  Move it back to In Progress when work resumes.
+  Move it back to In Progress when work resumes, and remove a `needs-human` that
+  was added only for this blocker, quoting the owner's answer.
+
+### Finish before starting
+
+- Pull from the right of the board: Verify, then Review, then Blocked tickets
+  whose blocker has cleared, then Ready. With 10 or more tickets in Verify that
+  an agent could check now, a stream starts nothing new until it is below 10.
+- Agents implementing tickets at once, per stream (reviewers and final checks do
+  not count): start at 2. Once a day, halve it, rounding down but never below 1,
+  if a rollout failed since the last record or `agent-pace status` says
+  `state: over`; otherwise add 1, up to 4. The stream's orchestrator records the
+  number, date and reason in a comment on its "Agent follow-ups" Epic, and reads
+  it there before starting work. No record means 2.
+- A failed rollout stops new starts in that stream until it is fixed or rolled
+  back. Work already running may finish. The owner can override any of this,
+  and an urgent alert or outage never waits for it.
 
 ## Handing work to another agent
 

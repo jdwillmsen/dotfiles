@@ -34,7 +34,7 @@ Do not file for something you can finish in this task.
 4. Description, in this order, each a line or two:
    - **Repo/path**: `owner/repo`, files or service.
    - **Why / stuck on**: exact error or evidence, with date.
-   - **Done when**: yes/no checks.
+   - **Done when**: yes/no checks, then the final check and who runs it (agent or owner).
    - **Dependencies**: issue keys, or none.
    - **Handoff**: what was tried, the branch or PR, the next step.
 5. If it blocks your current ticket, add a `Blocks` link, comment the new key there
@@ -46,4 +46,4 @@ Do not file for something you can finish in this task.
 - Summary: verb phrase, 80 characters or fewer.
 - Never file into `OPS`; that project is for alerts.
 - Never paste secrets, tokens or full logs; quote the failing line.
-- Never transition a ticket to Done.
+- This skill never sets Done; `delivery.md` (Tickets) says who does.

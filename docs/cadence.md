@@ -25,8 +25,8 @@ Other streams can copy this by changing the project key and the cycle label.
 
 About six tickets, picked in this order:
 
-1. In Review or In Progress, so unfinished work finishes first. A Blocked ticket
-   counts once its blocker is cleared.
+1. In Verify, Review or In Progress, in that order, so unfinished work finishes
+   first. A Blocked ticket counts once its blocker is cleared.
 2. High-priority Ready tickets.
 3. Other Ready tickets.
 
@@ -54,12 +54,14 @@ Two scheduled T3 tasks do the work.
 - *Owner decisions*: one numbered list, each with a recommendation, the full
   URL to open, and what can wait.
 - *Next cycle*: the draft scope with tier per ticket.
+- *Flow*: the median days from first In Progress to Done for tickets finished
+  this cycle, and the oldest ticket in each of In Progress, Blocked, Review and
+  Verify. Mid-cycle Mondays put the same figures in a comment on the Cycle
+  ticket.
 
 The run files the review as a comment on the closing Cycle ticket and creates
-the next Cycle ticket and labels. Use the `backlog-sweep` skill's close-out
-rules for Done: only a ticket whose PR this session merged, rolled out and
-checked live goes to Done; everything else that looks finished is an owner
-decision.
+the next Cycle ticket and labels. The `backlog-sweep` skill's close-out
+rules decide what goes to Done, owner-only cases first.
 
 **Wednesday** — the only run that reads the owner's reply to the boundary
 message, so a reply sent any time before it is picked up here. "go" or silence
@@ -71,11 +73,11 @@ tickets with the same rules as the nudge.
 **Mid-cycle nudge**, capped at three tickets started and no more than one run
 per Monday:
 
-- Classify cycle tickets with `change-class`, then start up to three unstarted
-  R0–R2 tickets through `task-dispatch`.
-- Merge cycle PRs whose gate is met, run the rollout and verify it live. Move
-  to Done only a ticket whose PR this run merged and verified live; everything
-  else that looks finished waits for the owner's decision.
+- First finish: run the final check on Verify tickets, then merge cycle PRs whose
+  gate is met, run the rollout and verify it live. The Done rule above applies.
+- Then classify cycle tickets with `change-class` and start up to three unstarted
+  R0–R2 tickets through `task-dispatch`, or fewer when the stream limits in
+  `delivery.md` ("Finish before starting") are tighter.
 - Never start or merge R3. If an R3 PR is ready, put its approval line in the
   next owner message.
 - Comment on any ticket that stalls and file follow-ups under the "Agent

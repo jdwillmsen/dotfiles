@@ -23,7 +23,9 @@ change-class --pr <N> --repo <owner/repo>      # before merging
 
 ## 2. Assign a lane per task
 
-One task = one bounded change a worker can finish in one thread.
+One task = one bounded change a worker can finish in one thread. First apply the
+stream limits in `delivery.md` ("Finish before starting"): an assignment that
+never runs still counts against its lane.
 
 ```
 agent-pace assign --class <impl|impl-large|review-fix|review|research|spike|docs|test|ops|summarize> --risk <R0..R3> --ticket <KEY> [--implementer <lane>]

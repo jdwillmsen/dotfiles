@@ -34,8 +34,7 @@ if [ "$MACHINE_ROLE" = gaming ]; then
     STRIP_CLAUDE_STATUS=1
 elif command -v go >/dev/null 2>&1; then
     STATUS_LINE_KEYS='
-  "statusLine": { "type": "command", "command": "claude-status", "refreshInterval": 10 },
-  "subagentStatusLine": { "type": "command", "command": "claude-status -subagents" },'
+  "statusLine": { "type": "command", "command": "claude-status", "refreshInterval": 10 },'
 else
     echo "DOTFILES WARNING: Go not found — claude-status will not be built, leaving statusLine at Claude Code's default" >&2
 fi
@@ -90,16 +89,22 @@ DEFAULTS='{
 # value on disk that would win over a default, and an expired transcript cannot be
 # recovered. Claude Code has no "never": 0 is rejected, so this is 100 years.
 #
-# CLAUDE_CODE_PLUGIN_DIRS loads the skill-trim mod in every session, including
-# ones started by apps that take no --plugin-dir flag. It is enforced because
-# the path is owned here: a stale on-disk value would silently drop the mod.
-# Claude Code wants a native path, so Git Bash's /c/... form is converted. The
-# path is set inside the python step below so json encodes it, whatever HOME
-# contains.
-SKILL_TRIM_DIR="$HOME/.claude/mods/skill-trim"
-if command -v cygpath >/dev/null 2>&1; then
-    SKILL_TRIM_DIR="$(cygpath -w "$SKILL_TRIM_DIR")"
-fi
+# CLAUDE_CODE_PLUGIN_DIRS loads these mods in every session, including ones
+# started by apps that take no --plugin-dir flag. It is enforced because the
+# paths are owned here: a stale on-disk value would silently drop a mod.
+# Claude Code wants native paths joined by the platform's list separator, so
+# Git Bash's /c/... form is converted. The value is set inside the python step
+# below so json encodes it, whatever HOME contains.
+MOD_DIRS=""
+for mod in skill-trim subagent-rows; do
+    dir="$HOME/.claude/mods/$mod"
+    list_sep=":"
+    if command -v cygpath >/dev/null 2>&1; then
+        dir="$(cygpath -w "$dir")"
+        list_sep=";"
+    fi
+    MOD_DIRS="${MOD_DIRS:+$MOD_DIRS$list_sep}$dir"
+done
 ENFORCED='{
   "cleanupPeriodDays": 36500,
   "deniedMcpServers": [
@@ -236,11 +241,13 @@ if isinstance(hooks, dict):
             hooks[event] = kept
         else:
             del hooks[event]
-if sys.argv[6] == "1":
-    for k in ("statusLine", "subagentStatusLine"):
-        v = merged.get(k)
-        if isinstance(v, dict) and str(v.get("command", "")).split(" ")[0] == "claude-status":
-            del merged[k]
+# The subagent-rows mod draws what subagentStatusLine used to, and Claude Code
+# has deprecated that key, so the claude-status value is dropped on every role.
+stale = ["subagentStatusLine"] + (["statusLine"] if sys.argv[6] == "1" else [])
+for k in stale:
+    v = merged.get(k)
+    if isinstance(v, dict) and str(v.get("command", "")).split(" ")[0] == "claude-status":
+        del merged[k]
 json.dump(merged, sys.stdout, indent=2)
 sys.stdout.write("\n")
-' "$DEFAULTS" "$EXISTING" "$ENFORCED" "$REMOVED" "$SKILL_TRIM_DIR" "$STRIP_CLAUDE_STATUS" "$REMOVED_HOOK_COMMANDS"
+' "$DEFAULTS" "$EXISTING" "$ENFORCED" "$REMOVED" "$MOD_DIRS" "$STRIP_CLAUDE_STATUS" "$REMOVED_HOOK_COMMANDS"

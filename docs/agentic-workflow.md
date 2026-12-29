@@ -123,6 +123,11 @@ chezmoi source, never the deployed copy, then run `chezmoi apply -v` before
 the sentence in `SUPERPOWERS_MARKER`; `tests/template/test_skill_trim_mod.sh`
 prints a note when an installed superpowers no longer contains it.
 
+The **subagent-rows** mod (`~/.claude/mods/subagent-rows`) is loaded the same
+way. It draws each subagent's row, which `claude-status -subagents` did through
+`subagentStatusLine` until Claude Code deprecated that setting in favor of mods.
+The main status line is still `claude-status`: `statusLine` is not deprecated.
+
 ### Scoped to one project
 
 Skills, plugins and MCP servers that serve one stream are kept out of the

@@ -1,0 +1,6 @@
+{
+  "name": "subagent-rows",
+  "version": "1.0.0",
+  "description": "Draws each subagent's row as status, name, task, tokens and elapsed time",
+  "author": { "name": "Jake Willmsen" }
+}

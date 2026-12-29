@@ -112,8 +112,10 @@ run() {  # run -> stdout+stderr of the script, sets RC
     set -e
 }
 
-has() { echo "$OUT" | grep -q "$1"; }
-hasnt() { ! echo "$OUT" | grep -q "$1"; }
+# Not a pipe: grep -q leaves at the first match, and under pipefail an echo cut
+# off by that turns a match into a failure.
+has() { grep -q -- "$1" <<<"$OUT"; }
+hasnt() { ! has "$1"; }
 
 # The seal itself is asserted before any case runs: a stub that silently lost
 # to a real binary would make every assertion below meaningless.

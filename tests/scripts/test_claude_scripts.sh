@@ -10,8 +10,8 @@ echo "$mcp" | shellcheck -s bash -
 # Atlassian and playwright are both marketplace plugins now, not hand-rolled
 # mcp-remote/npx shims. Both paths would register the same tools, so a shim
 # coming back would double-load them rather than fail loudly.
-echo "$mcp" | grep -q 'mcp.atlassian.com' && { echo "FAIL: atlassian mcp-remote shim is back in .chezmoidata.yaml"; exit 1; }
-echo "$mcp" | grep -q '@playwright/mcp' && { echo "FAIL: playwright npx shim is back in .chezmoidata.yaml"; exit 1; }
+grep -q 'mcp.atlassian.com' <<<"$mcp" && { echo "FAIL: atlassian mcp-remote shim is back in .chezmoidata.yaml"; exit 1; }
+grep -q '@playwright/mcp' <<<"$mcp" && { echo "FAIL: playwright npx shim is back in .chezmoidata.yaml"; exit 1; }
 
 # Regression: a single (or double) quote in an mcp data value must not break
 # the generated script. Overlay a temp source tree with a quote-bearing mcp
@@ -32,20 +32,20 @@ claudePlugins:
 YAML
 quote_mcp="$(chezmoi execute-template --source "$quote_src" --config "$cfg" < "$quote_src/home/run_onchange_30-install-claude-mcp.sh.tmpl")"
 echo "$quote_mcp" | shellcheck -s bash -
-echo "$quote_mcp" | grep -qF "it's a test" || { echo "FAIL: single-quote value missing from rendered script"; exit 1; }
+grep -qF "it's a test" <<<"$quote_mcp" || { echo "FAIL: single-quote value missing from rendered script"; exit 1; }
 bash -n <(echo "$quote_mcp") || { echo "FAIL: script with quoted mcp value fails syntax check"; exit 1; }
 rm -rf "$quote_src"
 
 plugin_script="$here/home/run_onchange_before_31-install-claude-plugins.sh.tmpl"
 plug="$(chez_render "$cfg" "$plugin_script")"
 echo "$plug" | shellcheck -s bash -
-echo "$plug" | grep -q 'caveman' || { echo "FAIL: caveman missing"; exit 1; }
-echo "$plug" | grep -q 'mattpocock/skills' || { echo "FAIL: mattpocock/skills missing"; exit 1; }
+grep -q 'caveman' <<<"$plug" || { echo "FAIL: caveman missing"; exit 1; }
+grep -q 'mattpocock/skills' <<<"$plug" || { echo "FAIL: mattpocock/skills missing"; exit 1; }
 # The other half of the move: Atlassian has to be installed from somewhere, and
 # a plugin id is inert without the marketplace that serves it.
-echo "$plug" | grep -q 'anthropics/claude-plugins-official' || { echo "FAIL: official plugin marketplace missing"; exit 1; }
-echo "$plug" | grep -q 'atlassian@claude-plugins-official' || { echo "FAIL: atlassian plugin not installed"; exit 1; }
-echo "$plug" | grep -q 'playwright@claude-plugins-official' || { echo "FAIL: playwright plugin not installed"; exit 1; }
+grep -q 'anthropics/claude-plugins-official' <<<"$plug" || { echo "FAIL: official plugin marketplace missing"; exit 1; }
+grep -q 'atlassian@claude-plugins-official' <<<"$plug" || { echo "FAIL: atlassian plugin not installed"; exit 1; }
+grep -q 'playwright@claude-plugins-official' <<<"$plug" || { echo "FAIL: playwright plugin not installed"; exit 1; }
 
 # A fresh apply must end with the template's forced-off plugins disabled.
 # `claude plugin install` enables what it installs, so the install script has

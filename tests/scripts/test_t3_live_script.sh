@@ -79,6 +79,6 @@ expect "npx --yes t3@latest pair" "no T3 state and no t3 should fall back to lat
 reset
 run pair
 [ "$rc" -ne 0 ] || fail "succeeded with no way to reach t3" "$out"
-echo "$out" | grep -q "neither t3 nor npx" || fail "missing dependency not named" "$out"
+grep -q "neither t3 nor npx" <<<"$out" || fail "missing dependency not named" "$out"
 
 echo "PASS"

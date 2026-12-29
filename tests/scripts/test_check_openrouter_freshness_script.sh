@@ -31,7 +31,7 @@ write_registry() {  # $@ = configured openrouter model ids
 # ── All configured models still free ──
 write_registry "vendor/still-free:free"
 out="$(AIPICK_PROVIDERS="$tmp/providers.json" "$stage/check-openrouter-freshness" "$tmp/models.json")"
-echo "$out" | grep -q "all configured openrouter models are currently free" \
+grep -q "all configured openrouter models are currently free" <<<"$out" \
     || { echo "FAIL: fresh models not reported clean"; echo "$out"; exit 1; }
 
 # ── A delisted model must fail loudly and name itself ──
@@ -40,15 +40,15 @@ set +e
 out="$(AIPICK_PROVIDERS="$tmp/providers.json" "$stage/check-openrouter-freshness" "$tmp/models.json" 2>&1)"; rc=$?
 set -e
 [ "$rc" -eq 0 ] && { echo "FAIL: exited 0 with a delisted model"; echo "$out"; exit 1; }
-echo "$out" | grep -q "vendor/delisted:free" \
+grep -q "vendor/delisted:free" <<<"$out" \
     || { echo "FAIL: stale model not named"; echo "$out"; exit 1; }
-echo "$out" | grep -q "vendor/still-free:free" \
+grep -q "vendor/still-free:free" <<<"$out" \
     && { echo "FAIL: still-free model reported stale"; echo "$out"; exit 1; }
 
 # ── No openrouter provider configured is a clean no-op, not an error ──
 echo '{ "providers": [ { "name": "ollama", "api_base_url": "http://127.0.0.1:11434/v1/chat/completions", "api_key": "ollama", "models": ["gpt-oss:20b"] } ] }' >"$tmp/providers.json"
 out="$(AIPICK_PROVIDERS="$tmp/providers.json" "$stage/check-openrouter-freshness" "$tmp/models.json")"
-echo "$out" | grep -q "no openrouter models configured" \
+grep -q "no openrouter models configured" <<<"$out" \
     || { echo "FAIL: missing openrouter provider not handled"; echo "$out"; exit 1; }
 
 # ── Missing registry names the path ──
@@ -56,7 +56,7 @@ set +e
 out="$(AIPICK_PROVIDERS="$tmp/absent.json" "$stage/check-openrouter-freshness" "$tmp/models.json" 2>&1)"; rc=$?
 set -e
 [ "$rc" -eq 0 ] && { echo "FAIL: exited 0 with no registry"; echo "$out"; exit 1; }
-echo "$out" | grep -q "no provider registry at" \
+grep -q "no provider registry at" <<<"$out" \
     || { echo "FAIL: no diagnostic for a missing registry"; echo "$out"; exit 1; }
 
 echo "PASS"

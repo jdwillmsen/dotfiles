@@ -55,7 +55,7 @@ printf '%s\n' "$after" | grep -A2 '^quota_routing:$' | tr -d '\n' |
 if /bin/false; then fail "the quota report command succeeded"; fi
 
 run_trigger "$h" 1.111.0
-echo "$out" | grep -q "leaving it alone" || fail "second run did not report a no-op" "$out"
+grep -q "leaving it alone" <<<"$out" || fail "second run did not report a no-op" "$out"
 [ "$after" = "$(cat "$h/.no-mistakes/config.yaml")" ] || fail "second run rewrote the file"
 
 # A hand-written section, an older binary and a foreign destination are left alone.
@@ -68,13 +68,13 @@ run_trigger "$h" 1.111.0
 h="$(new_home)"
 before="$(cat "$h/.no-mistakes/config.yaml")"
 run_trigger "$h" 1.98.9
-echo "$out" | grep -q "predates" || fail "no diagnostic for an old binary" "$out"
+grep -q "predates" <<<"$out" || fail "no diagnostic for an old binary" "$out"
 run_trigger "$h" 1.111.0 "$(mktemp -d "$tmp/dest.XXXXXX")"
-echo "$out" | grep -q "not the live home" || fail "a scratch apply did not announce the skip" "$out"
+grep -q "not the live home" <<<"$out" || fail "a scratch apply did not announce the skip" "$out"
 [ "$before" = "$(cat "$h/.no-mistakes/config.yaml")" ] || fail "a skipped run changed the config"
 
 h="$(mktemp -d "$tmp/home.XXXXXX")"
 run_trigger "$h" 1.111.0
-echo "$out" | grep -q "no-mistakes init" || fail "no diagnostic without a config" "$out"
+grep -q "no-mistakes init" <<<"$out" || fail "no diagnostic without a config" "$out"
 
 echo "PASS"

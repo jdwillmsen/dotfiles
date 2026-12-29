@@ -305,14 +305,14 @@ tf_expect 1.16.4 "brew install left no terraform behind"
 WITH_BREW=1 BREW_LANDS=1.16.4 tf_run 1.16.0
 grep -qx 'brew upgrade terraform' "$tf_log" || fail "old terraform not upgraded through brew" "$tf_out"
 tf_fetched && fail "brew-managed terraform was also downloaded directly" "$tf_out"
-echo "$tf_out" | grep -q 'still below' && fail "a successful brew upgrade reported as too old" "$tf_out"
+grep -q 'still below' <<<"$tf_out" && fail "a successful brew upgrade reported as too old" "$tf_out"
 # A terraform brew never installed: the upgrade is refused, so brew installs its own.
 WITH_BREW=1 BREW_OWNS=0 BREW_LANDS=1.16.4 tf_run 1.16.0
 grep -qx 'brew install terraform' "$tf_log" ||
     fail "a terraform brew does not own was not installed through brew" "$tf_out"
 tf_expect 1.16.4 "a terraform brew does not own stayed below the minimum"
 WITH_BREW=1 tf_run 1.16.0
-echo "$tf_out" | grep -q 'still below 1.16.3 after brew upgrade' ||
+grep -q 'still below 1.16.3 after brew upgrade' <<<"$tf_out" ||
     fail "a brew upgrade that left terraform too old went unreported" "$tf_out"
 WITH_BREW=1 tf_run 1.16.3
 if [ -s "$tf_log" ]; then fail "current terraform still invoked brew" "$(cat "$tf_log")"; fi
@@ -414,12 +414,12 @@ grep -qE '^go\|' <<< "$dev_rows" && fail "go must stay with 47, not the catalog"
 # rule alone would leave installDevTooling's default `false` installing a
 # Docker daemon and a kubectl anyway. This is what actually has to hold.
 off_render="$(chez_render "$(chez_init personal)" "$dev")"
-echo "$off_render" | grep -q 'installDevTooling is off — skipping' ||
+grep -q 'installDevTooling is off — skipping' <<<"$off_render" ||
     fail "dev tooling template does not guard on installDevTooling when off"
 on_render="$(chez_render "$(chez_init personal true)" "$dev")"
-echo "$on_render" | grep -q 'installDevTooling is off — skipping' &&
+grep -q 'installDevTooling is off — skipping' <<<"$on_render" &&
     fail "dev tooling template still guards when installDevTooling is on"
-echo "$on_render" | grep -q 'Dev tooling provisioning complete' ||
+grep -q 'Dev tooling provisioning complete' <<<"$on_render" ||
     fail "dev tooling template body missing from the opted-in render"
 
 # --- shared: set -e hazards --------------------------------------------------

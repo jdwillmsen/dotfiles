@@ -21,8 +21,8 @@ status_line = ["old"]
 x = 1'
 # Plain modify script (no template directives) — run directly, stdin = current file.
 out="$(printf '%s' "$existing" | bash "$script")"
-echo "$out" | grep -q 'model-with-reasoning' || fail "status_line not set"
-echo "$out" | grep -q '\[other\]' || fail "other section lost"
+grep -q 'model-with-reasoning' <<<"$out" || fail "status_line not set"
+grep -q '\[other\]' <<<"$out" || fail "other section lost"
 echo "$out" | grep -c 'status_line' | grep -qx 1 || fail "duplicate status_line"
 # Idempotency: piping the output back through the script must be byte-identical.
 out2="$(printf '%s' "$out" | bash "$script")"
@@ -50,7 +50,7 @@ dest="$(chez_sandbox)"
 # must fail only for that reason. Compared literally rather than by pattern,
 # because the dots here are filename dots, not regex.
 managed="$(chezmoi managed --source "$CHEZ_SRC" --config "$cfg" --destination "$dest")"
-printf '%s\n' "$managed" | grep -qxF '.codex/config.toml' \
+grep -qxF '.codex/config.toml' <<<"$managed" \
     || fail "chezmoi does not manage .codex/config.toml from this source entry" "$managed"
 
 # Reproduces the reported drift: seed the destination at the mode the unfixed

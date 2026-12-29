@@ -165,7 +165,7 @@ run_trigger() {  # $1 = HOME to run the trigger under; sets $trig_out and $trig_
 # scratch-dest apply must skip rather than enable a timer for the live user.
 STUB_MANAGER_HOME="/nonexistent/other-home" run_trigger "$trig_tmp/home"
 [ "$trig_rc" -eq 0 ] || fail "trigger did not exit cleanly on a HOME mismatch" "$trig_out"
-echo "$trig_out" | grep -q "skipping enable" || fail "trigger does not skip on a non-home apply" "$trig_out"
+grep -q "skipping enable" <<<"$trig_out" || fail "trigger does not skip on a non-home apply" "$trig_out"
 [ -s "$call_log" ] && fail "trigger touched systemctl despite a HOME mismatch" "$(cat "$call_log")"
 
 # No unit installed under the apply's HOME: also not a live-home apply.
@@ -181,11 +181,11 @@ grep -qx -- "--user enable --now t3-session-expiry.timer" "$call_log" \
     || fail "trigger never enables the timer" "$(cat "$call_log")"
 grep -qx -- "--user start t3-session-expiry.service" "$call_log" \
     || fail "trigger never starts the service" "$(cat "$call_log")"
-echo "$trig_out" | grep -q "linger is off" || fail "trigger does not warn when linger is off" "$trig_out"
+grep -q "linger is off" <<<"$trig_out" || fail "trigger does not warn when linger is off" "$trig_out"
 
 STUB_MANAGER_HOME="$trig_tmp/home" STUB_LINGER="yes" run_trigger "$trig_tmp/home"
 [ "$trig_rc" -eq 0 ] || fail "trigger failed with linger enabled" "$trig_out"
-echo "$trig_out" | grep -q "linger is off" && fail "trigger warned about linger despite it being on" "$trig_out"
+grep -q "linger is off" <<<"$trig_out" && fail "trigger warned about linger despite it being on" "$trig_out"
 
 rm -rf "$trig_tmp"
 
@@ -241,15 +241,15 @@ gone="$(date -u -d '-2 days' +%Y-%m-%dT%H:%M:%S.000Z)"
 record "$far" "1be6de72-be59-44da-8511-581328ead55b" | stub_t3
 run_check
 [ "$rc" -eq 0 ] || fail "warned about a session 25 days out" "$out"
-echo "$out" | grep -q "none expiring within 7d" || fail "no all-clear for a healthy session" "$out"
+grep -q "none expiring within 7d" <<<"$out" || fail "no all-clear for a healthy session" "$out"
 [ -e "$marker" ] && fail "wrote a warning marker with nothing due" "$out"
 
 # ── A session inside the window warns, names itself, and exits non-zero ──
 record "$near" "1be6de72-be59-44da-8511-581328ead55b" | stub_t3
 run_check
 [ "$rc" -eq 0 ] && fail "exited 0 with a session 3 days from expiry" "$out"
-echo "$out" | grep -q "1be6de72-be59-44da-8511-581328ead55b" || fail "warning does not name the session" "$out"
-echo "$out" | grep -q "iphone" || fail "warning does not name the device" "$out"
+grep -q "1be6de72-be59-44da-8511-581328ead55b" <<<"$out" || fail "warning does not name the session" "$out"
+grep -q "iphone" <<<"$out" || fail "warning does not name the device" "$out"
 [ -f "$marker" ] || fail "no marker left for a due session" "$out"
 
 # ── Threshold is overridable, and the marker is retracted on a clean run ──
@@ -263,7 +263,7 @@ run_check 1
 record "$gone" "dead-session" | stub_t3
 run_check
 [ "$rc" -eq 0 ] && fail "exited 0 with an already-expired session" "$out"
-echo "$out" | grep -qi "expired" || fail "lapsed session not reported as expired" "$out"
+grep -qi "expired" <<<"$out" || fail "lapsed session not reported as expired" "$out"
 
 # ── Malformed: a record whose expiry is unreadable ──
 # Must not silently pass. `date -d ""` yields midnight today and exits 0, so a
@@ -271,14 +271,14 @@ echo "$out" | grep -qi "expired" || fail "lapsed session not reported as expired
 record "not-a-timestamp" "malformed-session" | stub_t3
 run_check
 [ "$rc" -eq 0 ] && fail "exited 0 with an unparseable expiry" "$out"
-echo "$out" | grep -q "could not read an expiry" || fail "no diagnostic for a bad expiry" "$out"
-echo "$out" | grep -q "none expiring" && fail "false all-clear on an unparseable expiry" "$out"
+grep -q "could not read an expiry" <<<"$out" || fail "no diagnostic for a bad expiry" "$out"
+grep -q "none expiring" <<<"$out" && fail "false all-clear on an unparseable expiry" "$out"
 
 # ── Malformed: a record with no expires line at all ──
 printf 'no-expiry-session\n  scopes: relay:read\n  client: iphone\n' | stub_t3
 run_check
 [ "$rc" -eq 0 ] && fail "exited 0 with a record that has no expiry" "$out"
-echo "$out" | grep -q "could not read an expiry" || fail "no diagnostic for an absent expiry" "$out"
+grep -q "could not read an expiry" <<<"$out" || fail "no diagnostic for an absent expiry" "$out"
 
 # ── A run that could not check must not retract an earlier warning ──
 record "$near" "1be6de72-be59-44da-8511-581328ead55b" | stub_t3
@@ -293,26 +293,26 @@ rm -f "$marker"
 printf 'No sessions.\n' | stub_t3
 run_check
 [ "$rc" -eq 0 ] || fail "no-sessions output treated as an error" "$out"
-echo "$out" | grep -q "no sessions reported" || fail "no-sessions case not reported" "$out"
-echo "$out" | grep -q "none expiring within" && fail "claimed sessions are healthy when there are none" "$out"
+grep -q "no sessions reported" <<<"$out" || fail "no-sessions case not reported" "$out"
+grep -q "none expiring within" <<<"$out" && fail "claimed sessions are healthy when there are none" "$out"
 
 # ── The t3 command itself failing is inconclusive, not clear ──
 printf 'Error: not signed in\n' | stub_t3 3
 run_check
 [ "$rc" -eq 0 ] && fail "exited 0 when the session list command failed" "$out"
-echo "$out" | grep -q "not signed in" || fail "underlying error not surfaced" "$out"
+grep -q "not signed in" <<<"$out" || fail "underlying error not surfaced" "$out"
 
 # ── Neither t3 nor npx reachable: named, non-zero, no traceback ──
 rm -f "$tmp/bin/t3"
 run_check
 [ "$rc" -eq 0 ] && fail "exited 0 with no way to reach t3" "$out"
-echo "$out" | grep -q "neither t3 nor npx" || fail "missing dependency not named" "$out"
-echo "$out" | grep -qE "line [0-9]+:|command not found" && fail "raw shell error leaked instead of a diagnostic" "$out"
+grep -q "neither t3 nor npx" <<<"$out" || fail "missing dependency not named" "$out"
+grep -qE "line [0-9]+:|command not found" <<<"$out" && fail "raw shell error leaked instead of a diagnostic" "$out"
 
 # ── A non-numeric threshold is rejected rather than silently becoming zero ──
 record "$far" "1be6de72-be59-44da-8511-581328ead55b" | stub_t3
 run_check week
 [ "$rc" -eq 0 ] && fail "accepted a non-numeric threshold" "$out"
-echo "$out" | grep -q "whole number of days" || fail "no diagnostic for a bad threshold" "$out"
+grep -q "whole number of days" <<<"$out" || fail "no diagnostic for a bad threshold" "$out"
 
 echo "PASS"

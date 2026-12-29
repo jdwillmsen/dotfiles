@@ -41,7 +41,7 @@ run() {  # $1 = uid the stub id reports, rest = env assignments -> out, rc, call
 # ── refuses without root, before touching anything ──
 run 1000
 [ "$rc" -ne 0 ] || fail "ran without root"
-echo "$out" | grep -q "must run as root" || fail "no diagnostic without root" "$out"
+grep -q "must run as root" <<<"$out" || fail "no diagnostic without root" "$out"
 [ -z "$calls" ] || fail "mutated the system before the root check" "$calls"
 
 # ── refuses to watch root or nobody ──
@@ -66,9 +66,9 @@ dropin="$tmp/root/etc/apt/apt.conf.d/52devbox-unattended"
 if command -v apt-config >/dev/null 2>&1; then
     dump="$(apt-config -c "$dropin" dump)"
     # shellcheck disable=SC2016  # the ${...} are apt variables, matched literally
-    echo "$dump" | grep -qF 'Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-updates";' \
+    grep -qF 'Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-updates";' <<<"$dump" \
         || fail "apt does not parse the -updates origin" "$dump"
-    echo "$dump" | grep -qF 'Unattended-Upgrade::Automatic-Reboot "false";' \
+    grep -qF 'Unattended-Upgrade::Automatic-Reboot "false";' <<<"$dump" \
         || fail "apt does not parse Automatic-Reboot false" "$dump"
 fi
 
@@ -90,8 +90,8 @@ if command -v systemd-analyze >/dev/null 2>&1; then
         | grep -i 'error\|invalid' && fail "systemd-analyze verify flagged the units"
 fi
 
-echo "$calls" | grep -qx "systemctl daemon-reload" || fail "no daemon-reload" "$calls"
-echo "$calls" | grep -qx "systemctl enable --now devbox-reboot-guard.timer" || fail "timer not enabled" "$calls"
+grep -qx "systemctl daemon-reload" <<<"$calls" || fail "no daemon-reload" "$calls"
+grep -qx "systemctl enable --now devbox-reboot-guard.timer" <<<"$calls" || fail "timer not enabled" "$calls"
 reload_at="$(echo "$calls" | grep -nx 'systemctl daemon-reload' | cut -d: -f1)"
 enable_at="$(echo "$calls" | grep -nx 'systemctl enable --now devbox-reboot-guard.timer' | cut -d: -f1)"
 [ "$reload_at" -lt "$enable_at" ] || fail "enabled before reloading units" "$calls"

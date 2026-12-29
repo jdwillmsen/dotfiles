@@ -107,7 +107,7 @@ if [ "${1:-}" = hostname ]; then
 fi
 script="$(cat)"
 case "$host" in unreachable*) echo "ssh: connect to host $host: timed out" >&2; exit 255 ;; esac
-if printf '%s' "$script" | grep -q 'activeVersion'; then
+if grep -q 'activeVersion' <<<"$script"; then
     sed "s/REFSHA/$REFSHA/" "$FIXTURES/probe-$(cat "$STATE_DIR/$host" 2>/dev/null || echo behind).txt"
 else
     step="$(printf '%s' "$script" | tail -n1)"

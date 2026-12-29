@@ -6,7 +6,7 @@ here="$(cd "$(dirname "$0")/../.." && pwd)"
 # for probing .chezmoi.toml.tmpl in isolation (execute-template --init skips [data]).
 out="$(CHEZMOI_AGE_KEY='AGE-SECRET-KEY-TEST' RUNNER_TEMP="$(mktemp -d)" chezmoi execute-template --init \
     --promptString machineRole=ephemeral < "$here/home/.chezmoi.toml.tmpl")"
-echo "$out" | grep -q 'chezmoi-age-key.txt' || { echo "FAIL: env key not wired to temp identity"; exit 1; }
+grep -q 'chezmoi-age-key.txt' <<<"$out" || { echo "FAIL: env key not wired to temp identity"; exit 1; }
 # Placeholder recipient must be gone.
 grep -q 'age1PLACEHOLDER' "$here/home/.chezmoi.toml.tmpl" && { echo "FAIL: placeholder recipient remains"; exit 1; }
 echo "PASS"

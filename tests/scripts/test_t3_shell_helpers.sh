@@ -44,16 +44,16 @@ printf '%s\n' 'T3 Code session(s) expiring within 7d:' \
 run_fn "$tmp/due" t3_expiry_notice
 [ "$rc" -eq 0 ] || fail "notice returned non-zero with a marker present" "$err"
 [ -z "$out" ] || fail "notice wrote to stdout, which a command substitution would capture" "$out"
-echo "$err" | grep -q 'abc-123 \[iphone' || fail "notice dropped the marker's session line" "$err"
-echo "$err" | grep -q 't3pair <label>' || fail "notice does not say how to re-pair" "$err"
-echo "$err" | grep -q 'auth session revoke' || fail "notice does not say how to clear itself" "$err"
+grep -q 'abc-123 \[iphone' <<<"$err" || fail "notice dropped the marker's session line" "$err"
+grep -q 't3pair <label>' <<<"$err" || fail "notice does not say how to re-pair" "$err"
+grep -q 'auth session revoke' <<<"$err" || fail "notice does not say how to clear itself" "$err"
 
 # The default state dir is the one the expiry check writes to.
 mkdir -p "$tmp/home/.local/state"
 cp "$tmp/due/t3-session-expiry.warn" "$tmp/home/.local/state/"
 rc=0
 err="$(HOME="$tmp/home" bash -c 'unset XDG_STATE_HOME; source "$1"; t3_expiry_notice' _ "$functions" 2>&1)" || rc=$?
-echo "$err" | grep -q 'abc-123' || fail "notice ignored the marker under ~/.local/state" "$err"
+grep -q 'abc-123' <<<"$err" || fail "notice ignored the marker under ~/.local/state" "$err"
 
 # ── t3pair ──
 mkdir -p "$tmp/home/.local/bin"
@@ -75,7 +75,7 @@ want="$(printf '%s\n' pair --tailscale --label "work laptop" --ttl 5m)"
 run_fn "$tmp/quiet" t3pair
 [ "$rc" -ne 0 ] || fail "t3pair minted a token with no label"
 [ -z "$out" ] || fail "t3pair reached t3-live with no label" "$out"
-echo "$err" | grep -q 'Usage: t3pair' || fail "t3pair gave no usage on a missing label" "$err"
+grep -q 'Usage: t3pair' <<<"$err" || fail "t3pair gave no usage on a missing label" "$err"
 
 # ── rc wiring ──
 # Sourced end to end rather than grepped, so a call placed before the function
@@ -84,7 +84,7 @@ mkdir -p "$tmp/home/.config/shell"
 cp "$functions" "$tmp/home/.config/shell/functions.sh"
 rc=0
 err="$(HOME="$tmp/home" bash --norc -ic 'unset XDG_STATE_HOME; source "$1"' _ "$bashrc" 2>&1 >/dev/null)" || rc=$?
-echo "$err" | grep -q 'abc-123' || fail "an interactive bash did not show the notice" "$err"
+grep -q 'abc-123' <<<"$err" || fail "an interactive bash did not show the notice" "$err"
 
 # zsh is not on every box this runs on: where it is, start a real interactive
 # zsh against the sandbox; elsewhere fall back to checking an uncommented call
@@ -92,7 +92,7 @@ echo "$err" | grep -q 'abc-123' || fail "an interactive bash did not show the no
 if command -v zsh >/dev/null 2>&1; then
     cp "$zshrc" "$tmp/home/.zshrc"
     err="$(env -u XDG_STATE_HOME HOME="$tmp/home" ZDOTDIR="$tmp/home" zsh -ic 'exit' </dev/null 2>&1 >/dev/null)" || true
-    echo "$err" | grep -q 'abc-123' || fail "an interactive zsh did not show the notice" "$err"
+    grep -q 'abc-123' <<<"$err" || fail "an interactive zsh did not show the notice" "$err"
 else
     loop_line="$(grep -n '^[^#]*shell/functions\.sh' "$zshrc" | head -n 1 | cut -d: -f1 || true)"
     call_line="$(grep -n '^[^#]*&& t3_expiry_notice[[:space:]]*$' "$zshrc" | head -n 1 | cut -d: -f1 || true)"

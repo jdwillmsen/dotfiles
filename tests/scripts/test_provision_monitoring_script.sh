@@ -54,15 +54,15 @@ run() {  # $1 = uid the stub id reports, rest = env assignments -> sets out, rc
 # ── refuses without root, before touching anything ──
 run 1000
 [ "$rc" -ne 0 ] || fail "ran without root"
-echo "$out" | grep -q "must run as root" || fail "no diagnostic without root" "$out"
+grep -q "must run as root" <<<"$out" || fail "no diagnostic without root" "$out"
 [ -z "$calls" ] || fail "mutated the system before the root check" "$calls"
 
 # ── default run ──
 run 0
 [ "$rc" -eq 0 ] || fail "default run failed" "$out"
-echo "$calls" | grep -qx "apt-get install -y -qq -o Dpkg::Options::=--force-confold atop" ||
+grep -qx "apt-get install -y -qq -o Dpkg::Options::=--force-confold atop" <<<"$calls" ||
     fail "atop not installed keeping the local conffile" "$calls"
-echo "$calls" | grep -qx "apt-get env DEBIAN_FRONTEND=noninteractive" ||
+grep -qx "apt-get env DEBIAN_FRONTEND=noninteractive" <<<"$calls" ||
     fail "apt can still stop at an interactive prompt" "$calls"
 
 # The config is read by a shell (atop.daily) and by systemd as an
@@ -73,9 +73,9 @@ echo "$calls" | grep -qx "apt-get env DEBIAN_FRONTEND=noninteractive" ||
   [ "$LOGGENERATIONS" = 14 ] || fail "default retention is $LOGGENERATIONS, not 14"
   [ "$LOGPATH" = /var/log/atop ] || fail "default log path is $LOGPATH" )
 
-echo "$calls" | grep -q "^systemctl enable --now .*atopacct.service" || fail "process accounting not enabled" "$calls"
-echo "$calls" | grep -q "^systemctl enable --now .*atop-rotate.timer" || fail "daily rotation not enabled" "$calls"
-echo "$calls" | grep -qx "systemctl enable atop.service" || fail "logger not enabled at boot" "$calls"
+grep -q "^systemctl enable --now .*atopacct.service" <<<"$calls" || fail "process accounting not enabled" "$calls"
+grep -q "^systemctl enable --now .*atop-rotate.timer" <<<"$calls" || fail "daily rotation not enabled" "$calls"
+grep -qx "systemctl enable atop.service" <<<"$calls" || fail "logger not enabled at boot" "$calls"
 
 # A logger already running keeps its old interval until restarted, so the
 # restart has to see the config already written.

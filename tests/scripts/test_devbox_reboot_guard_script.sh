@@ -106,7 +106,7 @@ state | grep -q '"status": "rebooting"' || fail "rebooting state not recorded" "
 # ── --dry-run decides but changes nothing ──
 reset; pending 1
 run --dry-run
-echo "$out" | grep -q "^would reboot" || fail "dry run did not report the reboot" "$out"
+grep -q "^would reboot" <<<"$out" || fail "dry run did not report the reboot" "$out"
 [ -z "$calls" ] || fail "dry run rebooted" "$calls"
 [ -z "$(state)" ] || fail "dry run wrote state"
 
@@ -133,7 +133,7 @@ for d in .claude/projects/p .codex/sessions .local/share/opencode/s; do
     : >"$home/$d/t.jsonl"
     run
     [ -z "$calls" ] || fail "rebooted with a fresh transcript under $d" "$calls"
-    echo "$out" | grep -q "agent session active" || fail "no agent reason for $d" "$out"
+    grep -q "agent session active" <<<"$out" || fail "no agent reason for $d" "$out"
 done
 
 # An old transcript is not activity.
@@ -158,7 +158,7 @@ reset; pending 1
 tty_input 3 120
 run
 [ -z "$calls" ] || fail "rebooted under recent terminal input" "$calls"
-echo "$out" | grep -q "terminal input" || fail "no terminal reason" "$out"
+grep -q "terminal input" <<<"$out" || fail "no terminal reason" "$out"
 
 reset; pending 1
 tty_input 0 $((3 * 3600))

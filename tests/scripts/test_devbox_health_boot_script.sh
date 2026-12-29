@@ -42,7 +42,7 @@ run
 grep -q "FAIL  t3code" "$marker" || fail "marker lacks the FAIL line" "$(cat "$marker")"
 grep -q "UNKN  tailnet" "$marker" || fail "marker lacks the UNKN line" "$(cat "$marker")"
 grep -q "ok    tailscaled" "$marker" && fail "marker carries passing lines" "$(cat "$marker")"
-echo "$out" | grep -q "ok    tailscaled" || fail "full report not printed for the journal" "$out"
+grep -q "ok    tailscaled" <<<"$out" || fail "full report not printed for the journal" "$out"
 
 fake 0 "  ok    everything"
 run
@@ -55,7 +55,7 @@ if command -v systemd-analyze >/dev/null 2>&1; then
     sed 's|%h/.local/bin/devbox-health-boot|/bin/true|' "$svc" >"$tmp/units/devbox-health-boot.service"
     cp "$timer" "$tmp/units/"
     v="$(systemd-analyze --user verify "$tmp/units/devbox-health-boot.service" "$tmp/units/devbox-health-boot.timer" 2>&1 || true)"
-    echo "$v" | grep -qi 'invalid\|unknown key\|failed to parse' && fail "systemd rejects the units" "$v"
+    grep -qi 'invalid\|unknown key\|failed to parse' <<<"$v" && fail "systemd rejects the units" "$v"
 fi
 
 # ── enable trigger renders, lints, and re-runs when any input changes ──
@@ -80,8 +80,8 @@ EOF
     tout="$(HOME="$th" XDG_CONFIG_HOME="$th/.config" PATH="$tmp/tbin:$PATH" bash "$tmp/trigger.sh" 2>&1)" \
         || fail "trigger failed" "$tout"
     calls="$(cat "$tmp/systemctl.calls")"
-    echo "$calls" | grep -qx -- '--user enable devbox-health-boot.timer' || fail "trigger does not enable the timer" "$calls"
-    echo "$calls" | grep -qwE -- 'start|restart|--now' && fail "trigger runs the boot check at apply time" "$calls"
+    grep -qx -- '--user enable devbox-health-boot.timer' <<<"$calls" || fail "trigger does not enable the timer" "$calls"
+    grep -qwE -- 'start|restart|--now' <<<"$calls" && fail "trigger runs the boot check at apply time" "$calls"
     for rel in dot_config/systemd/user/devbox-health-boot.service dot_config/systemd/user/devbox-health-boot.timer \
         dot_local/bin/executable_devbox-health-boot; do
         src="$tmp/src"
@@ -115,12 +115,12 @@ notice | grep "reboot pending 8d" >/dev/null \
 mkdir -p "$tmp/home/.config/shell"
 cp "$functions" "$tmp/home/.config/shell/functions.sh"
 rc_err="$(HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" bash --rcfile "$here/home/dot_bashrc" -i -c : 2>&1 >/dev/null </dev/null)"
-echo "$rc_err" | grep -q "devbox-health failed" || fail "bashrc does not show the maintenance notice" "$rc_err"
+grep -q "devbox-health failed" <<<"$rc_err" || fail "bashrc does not show the maintenance notice" "$rc_err"
 if command -v zsh >/dev/null 2>&1; then
     mkdir -p "$tmp/zdot"
     cp "$here/home/dot_zshrc" "$tmp/zdot/.zshrc"
     rc_err="$(HOME="$tmp/home" ZDOTDIR="$tmp/zdot" XDG_STATE_HOME="$tmp/state" zsh -i -c : 2>&1 >/dev/null </dev/null)"
-    echo "$rc_err" | grep -q "devbox-health failed" || fail "zshrc does not show the maintenance notice" "$rc_err"
+    grep -q "devbox-health failed" <<<"$rc_err" || fail "zshrc does not show the maintenance notice" "$rc_err"
 fi
 
 echo "devbox-health-boot: all tests passed"

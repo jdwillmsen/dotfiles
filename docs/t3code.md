@@ -311,8 +311,9 @@ re-probe before relying on either.
 ### OpenCode models
 
 OpenCode is bring-your-own-model. `~/.config/opencode/opencode.json` declares
-the two endpoints that need wiring by hand: the LAN `gpu-stack` server, which
-needs no credential, and NVIDIA NIM, which reads
+the three endpoints that need wiring by hand: the LAN `gpu-stack` server, which
+needs no credential, the Kilo Gateway, whose free models work without an account
+and which refuses a placeholder key, and NVIDIA NIM, which reads
 `PLATFORMCTL_JDWLABS_NVIDIA_API_KEY` from the environment. Anything OpenCode
 already knows from its own catalog — Anthropic, OpenAI, OpenRouter — is reached
 through `opencode auth login` instead and needs nothing in that file.

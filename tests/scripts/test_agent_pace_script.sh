@@ -969,6 +969,72 @@ chmod +x "$tmp/garbage-eval"
 AGENT_PACE_EVAL="$tmp/garbage-eval" run 0 assign --class impl --risk R1 --seed e --no-log
 grep -q "evidence x1.00" "$out" || fail "unreadable agent-eval output did not give factor 1" "$(cat "$out")"
 
+# ── Lanes limited to public code or to trial use ──
+python3 -I - "$policy" "$tmp/limited.toml" <<'PY'
+import sys
+src, dst = sys.argv[1:]
+lane = """
+[[lane]]
+id = "%s"
+group = "free"
+provider = "opencode"
+model = "x/%s"
+family = "%s"
+status = "active"
+share = 1000
+max_risk = "R1"
+concurrency = 50
+prior = 0.99
+classes = ["docs", "review"]
+%s
+"""
+extra = [("pub", "public_only = true"), ("trial", "trial_only = true"), ("both", "public_only = true\ntrial_only = true")]
+open(dst, "w").write(open(src).read() + "".join(lane % (i, i, i, e) for i, e in extra))
+PY
+cat >"$tmp/gh-stub" <<'SH'
+#!/bin/sh
+echo "$*" >>"$(dirname "$0")/gh.log"
+case "$3" in
+    me/open) echo '{"visibility":"PUBLIC"}' ;;
+    me/closed) echo '{"visibility":"PRIVATE"}' ;;
+    me/internal) echo '{"visibility":"INTERNAL"}' ;;
+    me/garbled) echo 'PUBLIC' ;;
+    me/failed) echo '{"visibility":"PUBLIC"}'; exit 1 ;;
+    *) exit 1 ;;
+esac
+SH
+chmod +x "$tmp/gh-stub"
+export AGENT_PACE_GH="$tmp/gh-stub"
+limited() { AGENT_PACE_LANES="$tmp/limited.toml" run "$@"; }
+offered="{'pub', 'trial', 'both'} & {r['lane'] for r in j['ladder']}"
+for repo in "" me/closed me/internal me/garbled me/failed me/unknown; do
+    limited 0 ladder --class docs --risk R0 ${repo:+--repo "$repo"} --json
+    check "not $offered" "a limited lane is on the ladder for repo '$repo'"
+    check "{r['lane'] for r in j['withheld']} == {'pub', 'trial', 'both'}" "withheld lanes are not named for repo '$repo'"
+    limited 0 ladder --class docs --risk R0 --trial ${repo:+--repo "$repo"} --json
+    check "$offered == {'trial'}" "--trial opened a public-only lane for repo '$repo'"
+    for s in 1 2 3 4 5; do
+        limited 0 assign --class docs --risk R1 --seed "lim$s" --no-log ${repo:+--repo "$repo"} --json
+        check "not {'pub', 'trial', 'both'} & {j['lane'], j['review_lane'], *j['fallback']}" "assign used a limited lane for repo '$repo'"
+    done
+done
+limited 0 ladder --class docs --risk R0 --repo me/open --json
+check "$offered == {'pub'}" "a public repo did not open just the public-only lane"
+limited 0 ladder --class docs --risk R0 --repo me/open --trial --json
+check "$offered == {'pub', 'trial', 'both'} and 'withheld' not in j" "a public trial did not open every lane"
+limited 0 assign --class docs --risk R0 --repo me/open --trial --seed x --no-log --json
+check "j['lane'] in ('pub', 'trial', 'both')" "assign does not use the lanes a public trial opens"
+AGENT_PACE_GH="$tmp/no-such-gh" limited 0 ladder --class docs --risk R0 --repo me/open --json
+check "not $offered" "a missing gh counted as public"
+limited 2 ladder --class docs --risk R0 --repo not-a-repo
+limited 2 assign --class docs --risk R0 --repo "--web" --no-log
+rm -f "$tmp/gh.log"
+run 0 ladder --class docs --risk R0 --repo me/open --json
+[ ! -e "$tmp/gh.log" ] || fail "GitHub was asked although no lane needs it" "$(cat "$tmp/gh.log")"
+# A limit written as text would read as set or unset depending on the word.
+sed 's/^public_only = true/public_only = "false"/' "$tmp/limited.toml" >"$tmp/badflag.toml"
+AGENT_PACE_LANES="$tmp/badflag.toml" run 1 ladder --class docs --risk R0
+
 # ── Nothing eligible says so ──
 run 3 assign --class summarize --risk R3 --seed n --no-log
 grep -q "^result: none" "$out" || fail "work no lane can take is not reported as none" "$(cat "$out")"

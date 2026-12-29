@@ -155,8 +155,9 @@ rules. Follow the repo's own rollout rules.
 
 - Sonnet is the default workhorse. Opus is for planning, a final or R3
   review, security, and what Sonnet failed. Free lanes take bounded work.
-- `agent-pace assign --class <class> --risk <tier> --ticket <KEY>` suggests a
-  lane within the weekly quota and `agent-eval record` logs how it went; the
+- `agent-pace assign --class <class> --risk <tier> --ticket <KEY> --repo
+  <OWNER/NAME>` suggests a lane within the weekly quota (without a confirmed
+  public repo it leaves out providers that keep prompts) and `agent-eval record` logs how it went; the
   `task-dispatch` skill walks through both. Use them when the choice of lane
   matters; if a lane fails, take the next one on its ladder rather than retry
   the same model.

@@ -1,0 +1,15 @@
+[Unit]
+Description=Merge captain's reader of the T3 message store
+
+[Socket]
+# Only the captain's account may connect, and the reader answers only the captain's own fixed questions.
+ListenStream=/run/merge-captain-t3.sock
+SocketUser=root
+SocketGroup=merge-captain
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

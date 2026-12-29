@@ -1,0 +1,14 @@
+[Unit]
+Description=Merge captain's ledgers, for the agents' account
+
+[Socket]
+# A socket rather than sudo: the metrics job asking here runs where no privilege can be gained.
+ListenStream=/run/merge-captain-ledger.sock
+SocketUser=@AGENT@
+SocketMode=0600
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,24 @@
+#!/bin/bash -p
+# The one command the agents' account may run as the merge-captain account (see /etc/sudoers.d/merge-captain).
+# It takes a verb from a fixed list and starts the captain with an environment built here, so nothing of the
+# caller's environment, directory or stdin reaches it. AGENT_VERBS in merge-captain is the same list.
+set -eu
+
+refuse() {
+    printf 'error: %s\nhelp: agents may run: status, explain, pause, approve-from-chat, fleet\n' "$1"
+    exit 2
+}
+
+case "${1-}" in
+    status) [ $# -eq 1 ] || refuse "status takes no argument" ;;
+    fleet) [ $# -eq 1 ] || refuse "taking over or releasing the fleet lease is the owner's" ;;
+    explain | pause | approve-from-chat) ;;
+    *) refuse "not a verb agents may run" ;;
+esac
+
+cd /
+exec /usr/bin/env -i \
+    HOME=/var/lib/merge-captain \
+    PATH=/opt/merge-captain/bin:/var/lib/merge-captain/.local/bin:/usr/bin:/bin \
+    LANG=C.UTF-8 \
+    /opt/merge-captain/bin/merge-captain "$@" </dev/null

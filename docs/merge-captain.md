@@ -7,6 +7,56 @@ and left for the owner, unless the owner's chat approval of that exact head is o
 record (see "Owner chat approval").
 Design: `docs/superpowers/specs/2026-10-23-merge-captain-design.md`.
 
+## The captain's own account
+
+Until the owner runs `scripts/provision-captain-account.sh`, the captain runs as described
+below, on the agents' account. Afterwards:
+
+| What | Where | Who can write |
+|---|---|---|
+| Program, `change-class`, `agent-pace`, `agent-eval` | `/opt/merge-captain/bin` (in the version in charge) | root |
+| `merge-captain.toml`, `lanes.toml`, `change-risk.toml` | `/etc/merge-captain/agents` | root |
+| Tokens, App key, Claude sign-in, ledgers, pause | `/var/lib/merge-captain` (0700) | `merge-captain` |
+| Timer, service and the two sockets | `/etc/systemd/system` | root |
+
+Agents keep typing `merge-captain`: `status`, `explain`, `pause`, `approve-from-chat` and `fleet`
+(view) pass through one sudo rule to `scripts/captain-account/mcap-call`, and `ledger` goes by a
+socket. `run`,
+`resume`, `auth`, `auth-app` and `fleet takeover|release` are the owner's:
+`sudo -u merge-captain -H /opt/merge-captain/bin/merge-captain ...`. A change to the captain or
+its config reaches it only through `provision-captain-account.sh update`, from a clone only root
+can write. `scripts/check-captain-boundary.sh`, run as the agents' account, shows what is refused.
+It fails when that account is in an administrator group (`--accept-admin-group` accepts one), when
+sudo lists any rule for it other than the captain's, or when it can change a program in
+`/usr/local/bin` or `/usr/local/sbin`.
+
+Neither account is given access to the other's files. Each question that crosses is answered by a
+program root installed, which systemd starts per connection as the account that owns the data:
+
+| Socket | Who may connect | Runs as | Answers |
+|---|---|---|---|
+| `/run/merge-captain-t3.sock` | group `merge-captain` | the agents' account | the captain's fixed queries of T3's message store, read-only |
+| `/run/merge-captain-ledger.sock` | the agents' account | `merge-captain` | the lines of one ledger |
+
+The T3 route does not depend on the mode of T3's state folder, which T3 resets to `0700` at every
+start. The ledger route uses no `sudo`, so it works from a unit that may not gain privileges, such
+as the metrics collect. `status` shows `t3: readable` or `unreadable` under the captain's account,
+and the boundary check fails on `unreadable`.
+
+An update stops the timer, waits for a run that is going, timed or by hand, builds the new program
+and policy in their own directory under `/opt/merge-captain/releases`, checks them, and switches the
+`current` link in one rename. A failure before the rename leaves the previous version in place. A
+failure after it (units, `daemon-reload` or the timer) leaves the new version in charge and says to
+run the command again. Either way the timer stays stopped. `update`, `deactivate` and `uninstall`
+all wait for a run that is going, say what they wait for, and say what they left if interrupted.
+`install` refuses an existing `merge-captain` account that shares a user id, has a login shell or has
+a usable password.
+
+The account is a boundary only where the boundary check reports no failure: the agents' account
+must have no way to become root. It covers the captain's own files. It does not change the limits
+of chat approvals described under "Owner chat approval". No checksum is added to the review
+record: whoever could write the ledger could also read its key.
+
 ## What a run does
 
 `merge-captain.timer` fires every 15 minutes and runs `merge-captain run`. Every `gh`

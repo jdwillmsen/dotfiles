@@ -1,0 +1,14 @@
+[Unit]
+Description=Merge captain's reader of the T3 message store
+CollectMode=inactive-or-failed
+
+[Service]
+User=@AGENT@
+ExecStart=/usr/bin/python3 -I /opt/merge-captain/bin/merge-captain t3-serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=60
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes

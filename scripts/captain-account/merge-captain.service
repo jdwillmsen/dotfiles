@@ -1,0 +1,19 @@
+[Unit]
+Description=Merge captain, as its own account
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=merge-captain
+Group=merge-captain
+ExecStart=/opt/merge-captain/bin/merge-captain run
+Environment=HOME=/var/lib/merge-captain
+Environment=PATH=/opt/merge-captain/bin:/var/lib/merge-captain/.local/bin:/usr/bin:/bin
+# The run stops starting work after 20 minutes and ends itself at 25; this is the slack above that.
+TimeoutStartSec=30min
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+UMask=0077
+Nice=10

@@ -160,7 +160,7 @@ classified and logged and nothing is written. Read what the captain did:
 
 ```sh
 merge-captain status                       # config in force, caps used, last runs
-tail -n 20 ~/.local/state/merge-captain/log.jsonl
+merge-captain ledger log --tail 20         # the last decisions
 merge-captain explain jdwillmsen/gameops#210    # what it would do for one PR, no side effects
 agent-pace status                          # where the week should be, and the model mix
 agent-pace curve                           # the hour-of-week weights the pace line follows
@@ -177,7 +177,9 @@ hash, and so is the thread of an assignment that was closed by hand. An
 unclosed assignment holds its lane's concurrency for 4 hours, so a dispatch that
 skips both can fill a lane and leave the merge captain with no review lane.
 
-Stop it at once with `merge-captain pause --reason "why"`; `resume` undoes it.
+Stop it at once with `merge-captain pause --reason "why"`; `resume` undoes it. Once the
+captain has its own account, `resume` is the owner's:
+`sudo -u merge-captain -H /opt/merge-captain/bin/merge-captain resume`.
 To take another repo live, change its `mode` in `merge-captain.toml` in the
 dotfiles source (a change to that file is R3, so a person approves it).
 

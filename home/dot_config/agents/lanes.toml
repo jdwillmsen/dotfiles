@@ -130,9 +130,10 @@ share = 4
 max_risk = "R0"
 concurrency = 1
 prior = 0.80
+public_only = true
 classes = ["impl", "review-fix", "test", "docs", "research"]
 unavailable_until = "2026-12-30T00:00:00Z"
-notes = "Tested 2026-12-29: 8 of 8 in one run, then refused with the rest of the OpenCode free route after about 185 requests. The quota is per internet address, so every agent shares it. Prompts are not kept."
+notes = "Tested 2026-12-29: 8 of 8 in one run, then refused with the rest of the OpenCode free route after about 185 requests. The quota is per internet address, so every agent shares it. OpenCode says the provider keeps no prompts, but does not name the provider, so public code only."
 
 [[lane]]
 id = "opencode-iceman-free"

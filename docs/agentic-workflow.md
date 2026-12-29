@@ -227,7 +227,7 @@ it.
 | Main-session planning; architecture, final pre-merge review, security, and a bug Sonnet already failed on — in any session or subagent | Claude Opus 5.6 (Fable 5.2 for the hardest, held to about 1% of dispatches) |
 | Implementation, research, routine review | Claude Sonnet 5.6 — the subagent default |
 | Search, summarizing, log reading | Claude Haiku 5.5, or the LAN model |
-| Bulk or mechanical edits, test scaffolding, overflow implementation | OpenCode on NVIDIA NIM (`poolside/laguna-xs-2.1`, `nemotron-3.5-lightning-30b-a3b` for docs and tests, both still explore lanes; Nemotron Ultra is not served to our account; GLM 5.3 and Kimi K3 retired 2026) |
+| Bulk or mechanical edits, test scaffolding, overflow implementation | The lane `agent-pace assign --class <class> --risk <tier> --repo <owner/name>` picks. Do not choose a free model by hand: every open OpenCode lane takes R0 work in a public repo only, and the NVIDIA NIM ones (Nemotron 3.5 Super VL, Qwen4 35B, Inkling 2 Mini) also need `--trial`, for work that will not ship |
 | Private or unlimited grunt work under 32K tokens | OpenCode or Pi on `gpu-stack/local-chat` |
 | Docs and tests in a public repo, at no cost | OpenCode `opencode/muse-ember-1.1-free`, or another `opencode/*-free` model. Never anything private: a free model's provider may keep what it is sent |
 | Second-opinion review from another model family | Codex (GPT-6 Luna), Grok 4.7 |

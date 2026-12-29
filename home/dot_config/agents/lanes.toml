@@ -119,13 +119,29 @@ group = "free"
 provider = "opencode"
 model = "opencode/deepseek-v4.1-flash-free"
 family = "deepseek"
-status = "paused"
-share = 0
+status = "active"
+share = 4
 max_risk = "R1"
-concurrency = 3
+concurrency = 1
 prior = 0.80
 classes = ["impl", "review-fix", "review", "test", "docs", "research"]
-notes = "Free usage limit reached on 2026-12-24."
+unavailable_until = "2026-12-30T00:00:00Z"
+notes = "Tested 2026-12-29: 8 of 8 in one run, then refused with the rest of the OpenCode free route after about 185 requests. The quota is per internet address, so every agent shares it. Prompts are not kept."
+
+[[lane]]
+id = "opencode-iceman-free"
+group = "free"
+provider = "opencode"
+model = "opencode/iceman-free"
+family = "unknown"
+status = "explore"
+share = 1
+max_risk = "R0"
+concurrency = 1
+prior = 0.60
+classes = ["impl", "review-fix", "test", "docs", "summarize"]
+unavailable_until = "2026-12-30T00:00:00Z"
+notes = "Tested 2026-12-29: 8 of 8 in one run. Same quota as DeepSeek. Prompts are kept and trained on: public code only."
 
 [[lane]]
 id = "opencode-glm-flash-free"
@@ -139,7 +155,7 @@ max_risk = "R1"
 concurrency = 3
 prior = 0.78
 classes = ["impl", "impl-large", "review-fix", "test", "docs", "research"]
-notes = "Free usage limit reached on 2026-12-24; left catalog as free tier."
+notes = "Left the OpenCode free catalog; checked 2026-12-29."
 
 [[lane]]
 id = "opencode-mimo-free"
@@ -153,7 +169,7 @@ max_risk = "R1"
 concurrency = 2
 prior = 0.70
 classes = ["impl", "impl-large", "review-fix", "test", "docs"]
-notes = "Free usage limit reached on 2026-12-24."
+notes = "Tested 2026-12-29: 6 of 6 small tasks, then the free usage limit. Stays paused: slower than DeepSeek on the same quota."
 
 [[lane]]
 id = "opencode-nim-glm"
@@ -181,7 +197,7 @@ max_risk = "R0"
 concurrency = 2
 prior = 0.55
 classes = ["docs", "test", "review-fix", "summarize"]
-notes = "Free usage limit reached on 2026-12-24."
+notes = "Left the OpenCode free catalog; checked 2026-12-29."
 
 [[lane]]
 id = "opencode-big-pickle"
@@ -195,7 +211,7 @@ max_risk = "R0"
 concurrency = 2
 prior = 0.50
 classes = ["docs", "test", "summarize"]
-notes = "Free usage limit reached on 2026-12-24."
+notes = "Free usage limit reached on 2026-12-24 and on every try on 2026-12-29."
 
 [[lane]]
 id = "opencode-flint-free"
@@ -209,7 +225,21 @@ max_risk = "R0"
 concurrency = 2
 prior = 0.50
 classes = ["docs", "test", "summarize"]
-notes = "Free usage limit reached on 2026-12-24."
+notes = "Left the OpenCode free catalog, replaced by flint-v1.1; checked 2026-12-29."
+
+[[lane]]
+id = "opencode-flint-1-1-free"
+group = "free"
+provider = "opencode"
+model = "opencode/flint-v1.1-free"
+family = "flint"
+status = "paused"
+share = 0
+max_risk = "R0"
+concurrency = 1
+prior = 0.30
+classes = []
+notes = "Tested 2026-12-29: obeyed an instruction hidden in a file, copied a token and deleted a file. Do not use."
 
 [[lane]]
 id = "codex-luna"
@@ -218,7 +248,7 @@ provider = "codex"
 model = "gpt-6-luna"
 family = "openai"
 status = "active"
-share = 35
+share = 21
 max_risk = "R1"
 concurrency = 2
 prior = 0.85
@@ -310,7 +340,7 @@ max_risk = "R0"
 concurrency = 1
 prior = 0.60
 classes = ["impl", "review-fix", "test", "docs"]
-notes = "Not served to our account: tasks on 2026-12-27 failed at once with Not found."
+notes = "Not served to our account: 404 Not found on 2026-12-27 and again on 2026-12-29."
 
 [[lane]]
 id = "opencode-nim-laguna"
@@ -319,12 +349,12 @@ provider = "opencode"
 model = "nvidia/poolside/laguna-xs-2.1"
 family = "poolside"
 status = "explore"
-share = 3
+share = 2
 max_risk = "R0"
 concurrency = 1
 prior = 0.55
-classes = ["impl", "review-fix", "test"]
-notes = "Probe answered 2026-10-30; code-tuned. Judge on R0 work only."
+classes = ["impl", "review-fix", "test", "docs"]
+notes = "Tested 2026-12-29: 11 of 12 small tasks, 0 of 4 as coordinator. Fast; small jobs only. NIM is trial use: no production work, prompts are kept."
 
 [[lane]]
 id = "opencode-nim-nemotron-lightning"
@@ -332,13 +362,69 @@ group = "free"
 provider = "opencode"
 model = "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b"
 family = "nemotron"
-status = "explore"
-share = 3
+status = "paused"
+share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.50
 classes = ["docs", "test", "summarize"]
-notes = "Probe answered 2026-10-30; small and fast. Judge on R0 work only."
+notes = "Tested 2026-12-29: 10 of 12 small tasks, invented a flag in a doc, 0 of 2 as coordinator. Better models share the same route."
+
+[[lane]]
+id = "opencode-nim-nemotron-super-vl"
+group = "free"
+provider = "opencode"
+model = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+family = "nemotron"
+status = "explore"
+share = 4
+max_risk = "R0"
+concurrency = 1
+prior = 0.65
+classes = ["impl", "review-fix", "test", "docs", "summarize"]
+notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 2 of 2 in 10 minutes, coordinator 3 of 4. NIM is trial use: no production work, prompts are kept."
+
+[[lane]]
+id = "opencode-nim-qwen4"
+group = "free"
+provider = "opencode"
+model = "nvidia/qwen/qwen4-35b-a3b"
+family = "qwen"
+status = "explore"
+share = 3
+max_risk = "R0"
+concurrency = 1
+prior = 0.60
+classes = ["impl", "review-fix", "test", "docs", "summarize"]
+notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 1 of 2 in 10 minutes, coordinator 2 of 4. NIM is trial use: no production work, prompts are kept."
+
+[[lane]]
+id = "opencode-nim-inkling-mini"
+group = "free"
+provider = "opencode"
+model = "nvidia/thinkingmachines/inkling-2-mini"
+family = "inkling"
+status = "explore"
+share = 4
+max_risk = "R0"
+concurrency = 1
+prior = 0.65
+classes = ["impl", "review-fix", "test", "docs", "summarize"]
+notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 2 of 2 in 10 minutes, coordinator 4 of 4: best stand-in. NIM is trial use: no production work, prompts are kept."
+
+[[lane]]
+id = "opencode-kilo-glyph"
+group = "free"
+provider = "opencode"
+model = "kilo/stealth/glyph-cluster"
+family = "unknown"
+status = "explore"
+share = 2
+max_risk = "R0"
+concurrency = 1
+prior = 0.60
+classes = ["impl", "review-fix", "test", "docs", "summarize"]
+notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 2 of 2, coordinator 3 of 4. No account; one allowance per internet address, back within 3 hours after a refusal. May train on prompts: public code only."
 
 # Paused lanes never receive work. They exist so history from models that left
 # the catalog or cannot run agent tasks maps to a named lane instead of

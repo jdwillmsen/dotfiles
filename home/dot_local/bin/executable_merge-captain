@@ -622,6 +622,9 @@ def find_tool(env_name, name, *home_dirs):
     forced = os.environ.get(env_name)
     if forced:
         return forced
+    # The captain's own account is often entered through sudo, whose PATH does not list the installed tools.
+    if SERVICE and os.access(SERVICE_BIN / name, os.X_OK):
+        return str(SERVICE_BIN / name)
     found = shutil.which(name)
     if found:
         return found
@@ -669,6 +672,28 @@ DROP_ENV = re.compile(r"(?i)SSL_CERT_.*|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|NODE_E
 ACCOUNT_HOME = pwd.getpwuid(os.getuid()).pw_dir
 INSTALLED = Path(ACCOUNT_HOME) / ".local/bin/merge-captain"
 
+# The captain's own account: a root-owned copy of this file under SERVICE_BIN, run by that account, with everything
+# it reads and writes in that account's home. Which of the two this run is follows from where the file is, which no
+# environment variable changes.
+SERVICE_BIN = Path("/opt/merge-captain/bin")
+# SERVICE_BIN is a link into the version in charge, so the running file is found under the versions' directory.
+SERVICE = Path(os.path.realpath(sys.argv[0])).parent.parent.parent == SERVICE_BIN.parent / "releases"
+SERVICE_CALL = SERVICE_BIN / "mcap-call"
+SERVICE_USER = "merge-captain"
+# Written by root: moves the agents' `merge-captain` over to the captain's account.
+SERVICE_ACTIVE = Path("/etc/merge-captain/active")
+# Two sockets systemd serves, each running one question as the account that owns the data, so neither side needs
+# access to the other's files and a caller that cannot gain privileges can still ask. The captain asks for T3 rows;
+# the agents' account asks for ledger lines.
+T3_SOCKET = Path("/run/merge-captain-t3.sock")
+LEDGER_SOCKET = Path("/run/merge-captain-ledger.sock")
+SOCKET_TIMEOUT_S = 30
+REQUEST_MAX = 4096
+# What an agent may ask the captain's account to do; scripts/captain-account/mcap-call enforces the same list.
+AGENT_VERBS = ("status", "explain", "pause", "approve-from-chat", "fleet")
+LEDGERS = {"log": (LOG.with_name("log.jsonl.1"), LOG), "reviews": (REVIEWS,), "approvals": (APPROVALS,),
+           "rollouts": (ROLLOUTS,)}
+
 
 def override_names(environ, home):
     """Names of the variables in `environ` that redirect where the captain looks or what it runs."""
@@ -691,7 +716,7 @@ def test_mode():
     """True only for a copy of this file whose tokens and state live under a temp directory: the test suite. The
     installed command is never in test mode, and a real token directory is never under /tmp, so nothing an agent
     can set in the environment makes a real run honour an override. No variable switches this on."""
-    if os.path.realpath(sys.argv[0]) == os.path.realpath(INSTALLED):
+    if SERVICE or os.path.realpath(sys.argv[0]) == os.path.realpath(INSTALLED):
         return False
     return under_temp(TOKENS) and under_temp(STATE)
 
@@ -704,6 +729,90 @@ def t3_db():
 
 
 T3_UNREADABLE = "the T3 message store cannot be read"
+_T3_MESSAGES = ("SELECT message_id, thread_id, created_at, payload_json FROM orchestration_v2_projection_messages "
+                "WHERE role = 'user'")
+_T3_ORDER = " ORDER BY created_at, message_id"
+# Every question ever put to T3's store: (parameters, columns, SQL). The captain's own account can ask these and
+# nothing else.
+T3_QUERIES = {
+    "thread_messages": (1, 4, _T3_MESSAGES + " AND thread_id = ?" + _T3_ORDER),
+    "naming_messages": (2, 4, _T3_MESSAGES + " AND (instr(payload_json, ?) > 0 OR instr(lower(payload_json), ?) > 0)"
+                        + _T3_ORDER),
+    "cards": (4, 6, "SELECT r.runtime_request_id, r.thread_id, r.resolved_at, r.payload_json, i.thread_id, "
+                    "i.payload_json FROM orchestration_v2_projection_turn_items i "
+                    "JOIN orchestration_v2_projection_runtime_requests r "
+                    "ON r.runtime_request_id = json_extract(i.payload_json, '$.requestId') "
+                    "WHERE i.type = 'user_input_request' AND r.kind = 'user_input' AND r.status = 'resolved' "
+                    "AND (instr(i.payload_json, ?) > 0 OR instr(lower(i.payload_json), ?) > 0 "
+                    "OR instr(r.payload_json, ?) > 0 OR instr(lower(r.payload_json), ?) > 0)"),
+    "card_calls": (1, 1, "SELECT payload_json FROM orchestration_v2_projection_turn_items "
+                         "WHERE type IN ('dynamic_tool', 'command_execution') AND instr(payload_json, ?) > 0"),
+    "readable": (0, 1, "SELECT 1 FROM orchestration_v2_projection_messages, "
+                       "orchestration_v2_projection_turn_items, orchestration_v2_projection_runtime_requests LIMIT 0"),
+}
+
+
+def ask_socket(path, request):
+    """The JSON answer to one request, or None when there is no whole answer to be had."""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(SOCKET_TIMEOUT_S)
+            s.connect(str(path))
+            s.sendall(json.dumps(request).encode() + b"\n")
+            with s.makefile("rb") as f:
+                reply = json.loads(f.read())
+    except (OSError, ValueError):
+        return None
+    return reply if isinstance(reply, dict) else None
+
+
+def read_request():
+    try:
+        request = json.loads(sys.stdin.buffer.readline(REQUEST_MAX))
+    except ValueError:
+        return {}
+    return request if isinstance(request, dict) else {}
+
+
+def query_t3(name, args):
+    """Rows from the T3 store of this account, opened read-only, or None when it cannot be read."""
+    path = t3_db()
+    if not path.is_file():
+        return None
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=5)
+        return con.execute(T3_QUERIES[name][2], args).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        if con is not None:
+            con.close()
+
+
+def t3_rows(name, args=()):
+    """One of T3_QUERIES, or None when the store cannot be read. The captain's own account is given no access to the
+    agents' files: it asks the reader that runs as them."""
+    if not SERVICE:
+        return query_t3(name, args)
+    reply = ask_socket(T3_SOCKET, {"query": name, "args": list(args)})
+    rows = reply.get("rows") if reply else None
+    width = T3_QUERIES[name][1]
+    if not isinstance(rows, list) or not all(isinstance(r, list) and len(r) == width for r in rows):
+        return None
+    return [tuple(r) for r in rows]
+
+
+def serve_t3():
+    """Answers one request on the reader's socket. systemd starts it as the agents' account."""
+    request = read_request()
+    name, args = request.get("query"), request.get("args")
+    rows = None
+    if (isinstance(name, str) and name in T3_QUERIES and isinstance(args, list) and len(args) == T3_QUERIES[name][0]
+            and all(isinstance(a, str) for a in args)):
+        rows = query_t3(name, args)
+    print(json.dumps({"rows": rows}, default=lambda _: None))
+    return 0
 
 
 def owner_messages(thread=None, n=None):
@@ -714,25 +823,12 @@ def owner_messages(thread=None, n=None):
 
     A message whose updatedAt differs from its createdAt, or lacks either, is not the owner's: T3 lets an agent edit
     a queued message in place, keeping its author and source and moving only updatedAt."""
-    path = t3_db()
-    if not path.is_file():
-        return None
-    sql = "SELECT message_id, thread_id, created_at, payload_json FROM orchestration_v2_projection_messages " \
-          "WHERE role = 'user'"
     if thread is not None:
-        sql, args = sql + " AND thread_id = ?", (thread,)
+        rows = t3_rows("thread_messages", (thread,))
     else:
-        sql, args = sql + " AND (instr(payload_json, ?) > 0 OR instr(lower(payload_json), ?) > 0)", (f"#{n}",
-                                                                                                    f"/pull/{n}")
-    con = None
-    try:
-        con = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=5)
-        rows = con.execute(sql + " ORDER BY created_at, message_id", args).fetchall()
-    except sqlite3.Error:
+        rows = t3_rows("naming_messages", (f"#{n}", f"/pull/{n}"))
+    if rows is None:
         return None
-    finally:
-        if con is not None:
-            con.close()
     found = []
     for mid, tid, created, payload in rows:
         try:
@@ -752,34 +848,11 @@ def owner_messages(thread=None, n=None):
     return found
 
 
-def t3_rows(sql, args):
-    """Rows from T3's store, opened read-only, or None when it cannot be read."""
-    path = t3_db()
-    if not path.is_file():
-        return None
-    con = None
-    try:
-        con = sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=5)
-        return con.execute(sql, args).fetchall()
-    except sqlite3.Error:
-        return None
-    finally:
-        if con is not None:
-            con.close()
-
-
 def owner_cards(repo, n):
     """Every answered question card that names this pull request exactly, oldest answer first, or None when the
     store cannot be read. The question is only in the thread's turn item; the request row says whether and when it
     was answered."""
-    rows = t3_rows(
-        "SELECT r.runtime_request_id, r.thread_id, r.resolved_at, r.payload_json, i.thread_id, i.payload_json "
-        "FROM orchestration_v2_projection_turn_items i JOIN orchestration_v2_projection_runtime_requests r "
-        "ON r.runtime_request_id = json_extract(i.payload_json, '$.requestId') "
-        "WHERE i.type = 'user_input_request' AND r.kind = 'user_input' AND r.status = 'resolved' "
-        "AND (instr(i.payload_json, ?) > 0 OR instr(lower(i.payload_json), ?) > 0 "
-        "OR instr(r.payload_json, ?) > 0 OR instr(lower(r.payload_json), ?) > 0)",
-        (f"#{n}", f"/pull/{n}") * 2)
+    rows = t3_rows("cards", (f"#{n}", f"/pull/{n}") * 2)
     if rows is None:
         return None
     cards = {}
@@ -808,8 +881,7 @@ def owner_cards(repo, n):
 def agent_answered(card_id):
     """Whether any recorded tool call answered this card, or None when the store cannot be read. T3 does not record
     who answered, so a respond call naming the request is the only trace an agent leaves."""
-    rows = t3_rows("SELECT payload_json FROM orchestration_v2_projection_turn_items "
-                   "WHERE type IN ('dynamic_tool', 'command_execution') AND instr(payload_json, ?) > 0", (card_id,))
+    rows = t3_rows("card_calls", (card_id,))
     if rows is None:
         return None
     for (payload,) in rows:
@@ -2109,7 +2181,11 @@ class Captain:
         return None
 
     def classify(self, repo, n):
-        r = run_cmd([self.classify_bin, "--pr", str(n), "--repo", repo], timeout=TOOL_TIMEOUT_S, cwd=self.scratch)
+        # The captain's own account has no gh login, so change-class reads the diff with the owner's token. Only the
+        # root-owned copy in that account is ever given one.
+        env = self.gh_env(["pr", "diff", str(n), "--repo", repo], repo) if SERVICE else None
+        r = run_cmd([self.classify_bin, "--pr", str(n), "--repo", repo], timeout=TOOL_TIMEOUT_S, cwd=self.scratch,
+                    env=env)
         if not r.ok:
             raise Stop("skipped", "classify-failed")
         tier, tags, reasons, in_reasons = None, [], [], False
@@ -3987,6 +4063,8 @@ def cmd_status(args):
     cfg = load_config()
     live, dry = mode_counts(cfg["repos"])
     out = {"config": tilde(CONFIG), "state": tilde(STATE), "tokens": tilde(TOKENS), "paused": PAUSED.exists()}
+    if SERVICE:
+        out["t3"] = "unreadable" if t3_rows("readable") is None else "readable"
     if PAUSED.exists():
         try:
             out["pause_reason"] = clean(PAUSED.read_text() or "no reason given", 120)
@@ -4050,7 +4128,10 @@ def rollout_report(cfg, now):
 def cmd_pause(args):
     ensure_state()
     reason = clean(args.reason or "paused by hand", 200)
-    PAUSED.write_text(reason + "\n")
+    try:
+        PAUSED.write_text(reason + "\n")
+    except OSError as e:
+        die(EXIT_FAIL, f"cannot write the pause reason: {e.strerror}", "`merge-captain status` shows whether it is paused")
     emit({"paused": True, "reason": reason})
     return 0
 
@@ -4064,6 +4145,49 @@ def cmd_resume(args):
     except OSError as e:
         die(EXIT_FAIL, f"cannot remove the kill switch: {e.strerror}", f"Delete {tilde(PAUSED)} by hand")
     emit({"paused": False, "was_paused": was})
+    return 0
+
+
+def ledger_lines(name, tail):
+    lines = []
+    for path in LEDGERS[name]:
+        try:
+            lines += path.read_text(errors="replace").splitlines()
+        except FileNotFoundError:
+            continue
+    return lines[-tail:] if tail else lines
+
+
+def cmd_ledger(args):
+    """One of the captain's ledgers as it is on disk. None of them holds a credential, diff text or comment body."""
+    if forwarding():
+        reply = ask_socket(LEDGER_SOCKET, {"name": args.name, "tail": args.tail}) or {}
+        lines = reply.get("lines")
+        if not isinstance(lines, list):
+            die(EXIT_FAIL, f"cannot read the {args.name} ledger from the captain's account",
+                reply.get("error") or "Check `systemctl status merge-captain-ledger.socket`")
+    else:
+        try:
+            lines = ledger_lines(args.name, args.tail)
+        except OSError as e:
+            die(EXIT_FAIL, f"cannot read the {args.name} ledger: {e.strerror}")
+    for line in lines:
+        print(line)
+    return 0
+
+
+def serve_ledger():
+    """Answers one request on the ledger socket. systemd starts it as the captain's account."""
+    request = read_request()
+    name, tail = request.get("name"), request.get("tail")
+    if not (isinstance(name, str) and name in LEDGERS and (tail is None or isinstance(tail, int) and tail > 0)):
+        reply = {"error": "not a ledger"}
+    else:
+        try:
+            reply = {"lines": ledger_lines(name, tail)}
+        except OSError as e:
+            reply = {"error": e.strerror}
+    print(json.dumps(reply))
     return 0
 
 
@@ -4645,6 +4769,11 @@ def build_parser():
     how.add_argument("--card", action="store_true",
                      help="the owner answered Approve on the thread's 'Approve owner/repo#N at <sha>?' card")
 
+    lg = sub.add_parser("ledger", help="print one ledger, oldest line first")
+    lg.set_defaults(func=cmd_ledger)
+    lg.add_argument("name", choices=tuple(LEDGERS))
+    lg.add_argument("--tail", type=positive, metavar="N", help="only the last N lines")
+
     f = sub.add_parser("fleet", help="who leads when more than one host runs the captain; takeover or release")
     f.set_defaults(func=cmd_fleet)
     f.add_argument("action", nargs="?", choices=("takeover", "release"),
@@ -4663,9 +4792,55 @@ def build_parser():
     return p
 
 
+def private_temp():
+    """Reviewers start in a temp directory and read instruction files from it and every parent, so the captain's own
+    account keeps its temp files where nobody else can plant one."""
+    path = STATE / "tmp"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.environ["TMPDIR"] = tempfile.tempdir = str(path)
+
+
+def service_marker():
+    if test_mode() and os.environ.get("MERGE_CAPTAIN_ACTIVE"):
+        return Path(os.environ["MERGE_CAPTAIN_ACTIVE"])
+    return SERVICE_ACTIVE
+
+
+def forwarding():
+    """Whether this copy only passes requests on to the captain's account. A run under /tmp is the test suite and
+    stays local unless it names a marker of its own."""
+    if SERVICE or (test_mode() and not os.environ.get("MERGE_CAPTAIN_ACTIVE")):
+        return False
+    return service_marker().exists()
+
+
+def forwarded(argv):
+    """Once the captain has its own account, this copy passes the agents' verbs to it: it replaces the process and
+    does not return. Ledgers go by their own socket, so that reading them needs no new privilege."""
+    if not forwarding():
+        return
+    verb = argv[0] if argv else None
+    if verb in (None, "--help", "-h", "--version"):
+        return
+    if verb == "ledger":
+        return
+    if verb not in AGENT_VERBS or (verb == "fleet" and len(argv) > 1):
+        usage_error(f"the captain runs as its own account, so `{' '.join(argv[:2])}` is the owner's",
+                    f"Agents: {', '.join(AGENT_VERBS)}, ledger. Owner: sudo -u {SERVICE_USER} -H "
+                    f"{SERVICE_BIN}/merge-captain ...")
+    sudo = tool_path("MERGE_CAPTAIN_SUDO", "sudo")
+    os.execv(sudo, [sudo, "-n", "-u", SERVICE_USER, "-H", str(SERVICE_CALL), *argv])
+
+
 def main(argv):
+    # The socket services, which only systemd is meant to start; neither takes anything from the command line.
+    if SERVICE and argv in (["t3-serve"], ["ledger-serve"]):
+        return serve_t3() if argv == ["t3-serve"] else serve_ledger()
     if not test_mode():
         harden_environment()
+    if SERVICE:
+        private_temp()
+    forwarded(argv)
     args = build_parser().parse_args(argv)
     return args.func(args)
 

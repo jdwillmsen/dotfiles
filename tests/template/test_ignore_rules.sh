@@ -51,7 +51,7 @@ runs "$out" 49-install-dev-tools.sh &&
 script_out="$(
     chez_render "$legacy" "$here/home/run_once_49-install-dev-tools.sh.tmpl"
 )" || fail "dev tooling script must render on a config predating the prompt"
-echo "$script_out" | grep -q 'installDevTooling is off — skipping' ||
+grep -q 'installDevTooling is off — skipping' <<<"$script_out" ||
     fail "a config without the key must leave the dev tooling script off"
 
 # The ephemeral rules are independent of CI and must not have been folded in.

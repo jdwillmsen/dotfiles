@@ -72,7 +72,7 @@ if [ "$(id -u)" != 0 ]; then
     profile="$tmp/profile-nonroot"
     run "$profile"
     [ "$rc" -eq 0 ] && fail "exited 0 when not run as root" "$out"
-    echo "$out" | grep -q "must run as root" || fail "no root diagnostic" "$out"
+    grep -q "must run as root" <<<"$out" || fail "no root diagnostic" "$out"
     [ -e "$profile" ] || true
     [ ! -s "$log" ] || fail "touched the system before the root check" "$(cat "$log")"
 else
@@ -90,7 +90,7 @@ chmod +x "$tmp/bin/id"
 profile="$tmp/profile-unrestricted"
 STUB_RESTRICTED=0 run "$profile"
 [ "$rc" -eq 0 ] || fail "unrestricted kernel was treated as an error" "$out"
-echo "$out" | grep -q "does not restrict unprivileged userns" ||
+grep -q "does not restrict unprivileged userns" <<<"$out" ||
     fail "no diagnostic on an unrestricted kernel" "$out"
 [ ! -e "$profile" ] || fail "wrote a profile on a kernel that needs none"
 [ ! -s "$log" ] || fail "reloaded AppArmor on a kernel that needs none" "$(cat "$log")"
@@ -106,7 +106,7 @@ run "$profile"
 # asserted separately, and folding it in here would read as a stray rule.
 rules="$(sed -n '/^profile /,/^}/p' "$profile" | sed '1d;$d' |
     sed 's/#.*//' | tr -d ' \t' | grep -v '^$')"
-printf '%s\n' "$rules" | grep -qx 'userns,' || fail "profile does not grant userns" "$profile"
+grep -qx 'userns,' <<<"$rules" || fail "profile does not grant userns" "$profile"
 extra="$(printf '%s\n' "$rules" | grep -vx 'userns,' | grep -v '^includeifexists' || true)"
 [ -z "$extra" ] || fail "profile carries rules beyond userns" "$extra"
 grep -qF "$tmp/fakebin/bwrap" "$profile" || fail "profile does not name the bwrap binary" "$profile"
@@ -123,27 +123,27 @@ grep -q "unshare-user" "$log" || fail "the result was never verified by an unsha
 before="$(cat "$profile")"
 run "$profile"
 [ "$rc" -eq 0 ] || fail "second run failed" "$out"
-echo "$out" | grep -q "already current" || fail "second run rewrote an identical profile" "$out"
+grep -q "already current" <<<"$out" || fail "second run rewrote an identical profile" "$out"
 [ "$before" = "$(cat "$profile")" ] || fail "second run changed the profile"
 
 # ── A rejected profile is an error, not a silent partial success ──
 profile="$tmp/profile-rejected"
 STUB_PARSER_RC=1 run "$profile"
 [ "$rc" -eq 0 ] && fail "exited 0 when apparmor_parser rejected the profile" "$out"
-echo "$out" | grep -q "apparmor_parser rejected" || fail "no diagnostic for a rejected profile" "$out"
+grep -q "apparmor_parser rejected" <<<"$out" || fail "no diagnostic for a rejected profile" "$out"
 
 # ── Still blocked afterwards is a failure: the whole point is the capability ──
 # A profile that loads but does not take is the exact silent case this guards.
 profile="$tmp/profile-blocked"
 STUB_UNSHARE_RC=1 run "$profile"
 [ "$rc" -eq 0 ] && fail "exited 0 while bwrap still could not unshare" "$out"
-echo "$out" | grep -q "still cannot unshare" || fail "no diagnostic when the fix did not take" "$out"
+grep -q "still cannot unshare" <<<"$out" || fail "no diagnostic when the fix did not take" "$out"
 
 # ── An absent bwrap is named, not discovered as a confusing parser error ──
 profile="$tmp/profile-nobwrap"
 BWRAP_OVERRIDE="$tmp/fakebin/does-not-exist" run "$profile"
 [ "$rc" -eq 0 ] && fail "exited 0 with no bubblewrap installed" "$out"
-echo "$out" | grep -q "no bubblewrap at" || fail "absent bubblewrap was not named" "$out"
+grep -q "no bubblewrap at" <<<"$out" || fail "absent bubblewrap was not named" "$out"
 [ ! -e "$profile" ] || fail "wrote a profile for a binary that is not there"
 
 echo "PASS"

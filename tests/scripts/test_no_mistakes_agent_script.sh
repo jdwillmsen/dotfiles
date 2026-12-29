@@ -67,7 +67,7 @@ agent_of() { sed -n 's/^agent:[[:space:]]*//p' "$1/.no-mistakes/config.yaml" | h
 h="$(mktemp -d "$tmp/home.XXXXXX")"
 run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "trigger failed with no config present" "$out"
-echo "$out" | grep -q "no-mistakes init" || fail "no diagnostic pointing at init" "$out"
+grep -q "no-mistakes init" <<<"$out" || fail "no diagnostic pointing at init" "$out"
 
 # ── The declared value replaces whatever is there ──
 h="$(mktemp -d "$tmp/home.XXXXXX")"
@@ -95,7 +95,7 @@ grep -c '^agent:' "$h/.no-mistakes/config.yaml" | grep -qx 1 ||
 before="$(cat "$h/.no-mistakes/config.yaml")"
 run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "second run failed" "$out"
-echo "$out" | grep -qF "already $want" || fail "converged run did not report a no-op" "$out"
+grep -qF "already $want" <<<"$out" || fail "converged run did not report a no-op" "$out"
 [ "$before" = "$(cat "$h/.no-mistakes/config.yaml")" ] || fail "converged run rewrote the file"
 
 # ── A config with no top-level key is left alone rather than guessed at ──
@@ -106,7 +106,7 @@ printf '# only a commented example here\n# agent: auto\nci_timeout: "168h"\n' \
 before="$(cat "$h/.no-mistakes/config.yaml")"
 run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "trigger failed on a config with no agent key" "$out"
-echo "$out" | grep -q "declares no top-level agent key" || fail "no diagnostic for a keyless config" "$out"
+grep -q "declares no top-level agent key" <<<"$out" || fail "no diagnostic for a keyless config" "$out"
 [ "$before" = "$(cat "$h/.no-mistakes/config.yaml")" ] || fail "a keyless config was rewritten anyway"
 
 # ── An apply aimed elsewhere never touches the live home ──

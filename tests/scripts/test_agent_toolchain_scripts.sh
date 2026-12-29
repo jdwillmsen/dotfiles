@@ -10,11 +10,11 @@ render() { chez_render "$cfg" "$here/$1"; }
 skills="$(render home/run_onchange_33-install-agent-skills.sh.tmpl)"
 echo "$skills" | shellcheck -s bash -
 for want in kunchenguid/axi kunchenguid/lavish-axi; do
-    echo "$skills" | grep -qF "$want" || { echo "FAIL: $want missing from skills script"; exit 1; }
+    grep -qF "$want" <<<"$skills" || { echo "FAIL: $want missing from skills script"; exit 1; }
 done
 # A retired skill is uninstalled through the CLI, never installed again.
-echo "$skills" | grep -q 'skills add.*vercel-labs/skills' && { echo "FAIL: find-skills is retired but still installed"; exit 1; }
-echo "$skills" | grep -qF 'skills remove "find-skills" --global --agent claude-code --yes' ||
+grep -q 'skills add.*vercel-labs/skills' <<<"$skills" && { echo "FAIL: find-skills is retired but still installed"; exit 1; }
+grep -qF 'skills remove "find-skills" --global --agent claude-code --yes' <<<"$skills" ||
     { echo "FAIL: retired find-skills is not removed"; exit 1; }
 # An empty or null entry must not reach the CLI as a removal with no name.
 guarded="$( { printf '%s' '{{ $_ := set . "retiredAgentSkills" (list "" nil "Bad Name" "old-skill") }}'
@@ -28,17 +28,17 @@ grep -qF 'skills remove "old-skill"' <<< "$guarded" || { echo "FAIL: a valid ret
 # skills CLI as well is what puts a duplicate on disk, so it must not be listed
 # as a source — but it must still be treated as declared, or every reconcile
 # reports it as drift.
-echo "$skills" | grep -q 'skills add.*no-mistakes' && { echo "FAIL: no-mistakes must not install via the skills CLI"; exit 1; }
-echo "$skills" | grep -q 'no-mistakes' || { echo "FAIL: no-mistakes missing from the declared allowlist"; exit 1; }
+grep -q 'skills add.*no-mistakes' <<<"$skills" && { echo "FAIL: no-mistakes must not install via the skills CLI"; exit 1; }
+grep -q 'no-mistakes' <<<"$skills" || { echo "FAIL: no-mistakes missing from the declared allowlist"; exit 1; }
 
 # Same trap in the other direction: mattpocock arrives via its own plugin
 # marketplace (claudePlugins), and listing it here too is what made every one
 # of its skills load twice.
-echo "$skills" | grep -q 'skills add.*mattpocock' && { echo "FAIL: mattpocock must not be in agentSkills"; exit 1; }
+grep -q 'skills add.*mattpocock' <<<"$skills" && { echo "FAIL: mattpocock must not be in agentSkills"; exit 1; }
 
 # The CLI resolves global-vs-project from the working directory, so a missing
 # cd silently installs into whatever repo the apply ran from.
-echo "$skills" | grep -q 'cd "$HOME"' || { echo "FAIL: skills script must cd to \$HOME before installing"; exit 1; }
+grep -q 'cd "$HOME"' <<<"$skills" || { echo "FAIL: skills script must cd to \$HOME before installing"; exit 1; }
 
 clis="$(render home/run_onchange_43-install-agent-clis.sh.tmpl)"
 echo "$clis" | shellcheck -s bash -
@@ -46,7 +46,7 @@ echo "$clis" | shellcheck -s bash -
 # Both scripts run under `set -e`, where a trailing `cond && echo` aborts the
 # script whenever the condition is false — silently skipping everything after it.
 for s in "$skills" "$clis"; do
-    printf '%s\n' "$s" | grep -qE '^[[:space:]]*(command -v|\[ -n).*&&$' &&
+    grep -qE '^[[:space:]]*(command -v|\[ -n).*&&$' <<<"$s" &&
         { echo "FAIL: trailing '&&' continuation aborts under set -e"; exit 1; }
 done
 
@@ -243,8 +243,8 @@ SEED_NM='' SEED_GNHF='' run
 logged '^curl ' || fail "absent no-mistakes did not fetch the installer" "$out"
 logged "^npm install -g gnhf@$gnhf_want\$" ||
     fail "absent gnhf was not installed at the declared version" "$(cat "$log")"
-echo "$out" | grep -q "no-mistakes: now at $nm_want" || fail "no-mistakes not converged" "$out"
-echo "$out" | grep -q "gnhf: now at $gnhf_want" || fail "gnhf not converged" "$out"
+grep -q "no-mistakes: now at $nm_want" <<<"$out" || fail "no-mistakes not converged" "$out"
+grep -q "gnhf: now at $gnhf_want" <<<"$out" || fail "gnhf not converged" "$out"
 
 # Cursor's payload rejects sh, while the no-mistakes payload rejects bash.
 # Driving both through their script rows proves the optional shell reaches the
@@ -258,18 +258,18 @@ logged '^default-sh$' || fail "default script installer did not execute under sh
 SEED_NM="$nm_want" SEED_GNHF="$gnhf_want" run
 [ "$rc" -eq 0 ] || fail "converged re-run failed" "$out"
 if [ -s "$log" ]; then fail "converged re-run still invoked an installer" "$(cat "$log")"; fi
-echo "$out" | grep -q "no-mistakes is at the declared version" || fail "no no-op report" "$out"
-echo "$out" | grep -q "gnhf is at the declared version" || fail "no no-op report" "$out"
+grep -q "no-mistakes is at the declared version" <<<"$out" || fail "no no-op report" "$out"
+grep -q "gnhf is at the declared version" <<<"$out" || fail "no no-op report" "$out"
 
 # ── Out of date: the regression. An older tool must advance, not be skipped ──
 SEED_NM="v0.0.1" SEED_GNHF="0.0.1" run
 [ "$rc" -eq 0 ] || fail "upgrade run failed" "$out"
 logged '^curl ' || fail "stale no-mistakes was skipped instead of upgraded" "$out"
 logged "^npm install -g gnhf@$gnhf_want\$" || fail "stale gnhf was skipped" "$(cat "$log")"
-echo "$out" | grep -q "no-mistakes: installed 0.0.1, declared $nm_want" ||
+grep -q "no-mistakes: installed 0.0.1, declared $nm_want" <<<"$out" ||
     fail "installed-versus-declared state was not reported" "$out"
-echo "$out" | grep -q "no-mistakes: now at $nm_want" || fail "no-mistakes did not advance" "$out"
-echo "$out" | grep -q "gnhf: now at $gnhf_want" || fail "gnhf did not advance" "$out"
+grep -q "no-mistakes: now at $nm_want" <<<"$out" || fail "no-mistakes did not advance" "$out"
+grep -q "gnhf: now at $gnhf_want" <<<"$out" || fail "gnhf did not advance" "$out"
 
 # ── The pin cannot be handed to a vendor installer, so it must be checked ────
 # A curl-pipe installer resolves its own version. When that overshoots what the
@@ -277,7 +277,7 @@ echo "$out" | grep -q "gnhf: now at $gnhf_want" || fail "gnhf did not advance" "
 # declared value becomes fiction.
 SEED_NM="v0.0.1" SEED_GNHF="$gnhf_want" VENDOR_VERSION="v9.9.9" run
 [ "$rc" -eq 0 ] || fail "vendor overshoot aborted the run" "$out"
-echo "$out" | grep -q "no-mistakes: now at 9.9.9, but $nm_want is declared" ||
+grep -q "no-mistakes: now at 9.9.9, but $nm_want is declared" <<<"$out" ||
     fail "vendor installing past the declared version was not reported" "$out"
 
 # ── Past the stable channel: the tool's own updater finishes the job ────────
@@ -287,13 +287,13 @@ echo "$out" | grep -q "no-mistakes: now at 9.9.9, but $nm_want is declared" ||
 SEED_NM="v0.0.1" SEED_GNHF="$gnhf_want" VENDOR_VERSION="v0.5.0" run
 [ "$rc" -eq 0 ] || fail "beta-channel run failed" "$out"
 logged "^no-mistakes update --beta --yes\$" || fail "a pin past stable did not run the beta updater" "$(cat "$log")"
-echo "$out" | grep -q "no-mistakes: now at $nm_want" || fail "the beta updater did not reach the pin" "$out"
+grep -q "no-mistakes: now at $nm_want" <<<"$out" || fail "the beta updater did not reach the pin" "$out"
 
 # The newest pre-release is still below the pin: the updater succeeds without
 # reaching it, and the run must say how to finish rather than "reconcile".
 SEED_NM="v0.0.1" SEED_GNHF="$gnhf_want" VENDOR_VERSION="v0.5.0" BETA_VERSION="v0.6.0" run
 [ "$rc" -eq 0 ] || fail "a beta below the pin aborted the apply" "$out"
-echo "$out" | grep -q "no-mistakes: now at 0.6.0, below the declared $nm_want — run 'no-mistakes update --beta --yes' once $nm_want is published" ||
+grep -q "no-mistakes: now at 0.6.0, below the declared $nm_want — run 'no-mistakes update --beta --yes' once $nm_want is published" <<<"$out" ||
     fail "a beta below the pin did not say how to finish" "$out"
 
 # Already at the pin: the updater is not touched, so a converged box does no network.
@@ -304,22 +304,22 @@ if logged '^no-mistakes update'; then fail "a converged box still ran the update
 # and the rest of the table still runs.
 SEED_NM="v0.0.1" SEED_GNHF="$gnhf_want" VENDOR_VERSION="v0.5.0" UPDATE_MODE=fail run
 [ "$rc" -eq 0 ] || fail "a failed update aborted the apply" "$out"
-echo "$out" | grep -q "no-mistakes update --beta --yes failed — run it once no pipeline run is active" ||
+grep -q "no-mistakes update --beta --yes failed — run it once no pipeline run is active" <<<"$out" ||
     fail "a failed update did not say how to finish it" "$out"
-echo "$out" | grep -q "agent CLIs reconciled" || fail "run aborted after a failed update" "$out"
+grep -q "agent CLIs reconciled" <<<"$out" || fail "run aborted after a failed update" "$out"
 
 # ── Unattended safety: no installer or package manager still exits clean ────
 SEED_NM='' SEED_GNHF='' WITH_NPM=0 run
 [ "$rc" -eq 0 ] || fail "missing package managers must not fail the apply" "$out"
-echo "$out" | grep -q "gnhf requires npm" || fail "no npm diagnostic" "$out"
-echo "$out" | grep -q "no-mistakes requires curl" || fail "no curl diagnostic" "$out"
+grep -q "gnhf requires npm" <<<"$out" || fail "no npm diagnostic" "$out"
+grep -q "no-mistakes requires curl" <<<"$out" || fail "no curl diagnostic" "$out"
 
 # A failing installer must not abort the rest of the table under `set -e`.
 SEED_NM='' SEED_GNHF='' CURL_MODE=fail NPM_MODE=fail run
 [ "$rc" -eq 0 ] || fail "installer failures aborted the apply" "$out"
-echo "$out" | grep -q "no-mistakes install failed" || fail "no install-failure report" "$out"
-echo "$out" | grep -q "gnhf npm install failed" || fail "no npm-failure report" "$out"
-echo "$out" | grep -q "agent CLIs reconciled" || fail "run aborted before completing" "$out"
+grep -q "no-mistakes install failed" <<<"$out" || fail "no install-failure report" "$out"
+grep -q "gnhf npm install failed" <<<"$out" || fail "no npm-failure report" "$out"
+grep -q "agent CLIs reconciled" <<<"$out" || fail "run aborted before completing" "$out"
 
 # The seal held for every case above, not just at the moment it was checked.
 [ "$(global_stamp)" = "$global_before" ] ||

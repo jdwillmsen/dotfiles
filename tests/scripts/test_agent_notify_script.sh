@@ -757,7 +757,7 @@ PY
         wn="$(echo "$w" | sed -n 's/^ *(in UTC): //p;s/^ *Next elapse: \(.* UTC\)$/\1/p' | head -1)"
         gap=$(( $(date -ud "$dn" +%s) - $(date -ud "$wn" +%s) ))
         [ "$gap" = 1800 ] || fail "in $zone the digest ($dn) does not run 30 minutes after the weekly report ($wn)"
-        echo "$d" | grep -q 'Next elapse: Mon ' || fail "digest timer does not fire on Mondays in $zone" "$d"
+        grep -q 'Next elapse: Mon ' <<<"$d" || fail "digest timer does not fire on Mondays in $zone" "$d"
     done
     mkdir -p "$tmp/verify/bin"
     cp "$dsvc" "$dtimer" "$tmp/verify/"

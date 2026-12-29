@@ -126,12 +126,12 @@ converged_call="^tailscale up --hostname=devbox --ssh$"
 # ── Guards run before anything is mutated ───────────────────────────────────
 FAKE_UID=1000 SEED_PKG=0 run
 [ "$rc" -eq 0 ] && fail "exited 0 as a non-root user" "$out"
-echo "$out" | grep -q "must run as root" || fail "no root diagnostic" "$out"
+grep -q "must run as root" <<<"$out" || fail "no root diagnostic" "$out"
 if [ -s "$log" ]; then fail "non-root run still invoked privileged commands" "$(cat "$log")"; fi
 
 OS_RELEASE="$tmp/os-release-fedora" run
 [ "$rc" -eq 0 ] && fail "exited 0 on a non-Ubuntu distro" "$out"
-echo "$out" | grep -qi "ubuntu" || fail "no distro diagnostic" "$out"
+grep -qi "ubuntu" <<<"$out" || fail "no distro diagnostic" "$out"
 
 # ── Already provisioned and already converged: a genuine no-op ──────────────
 run
@@ -139,7 +139,7 @@ run
 if logged "^apt-get"; then fail "converged re-run touched apt" "$(cat "$log")"; fi
 if logged "^curl"; then fail "converged re-run re-downloaded the keyring" "$(cat "$log")"; fi
 if logged "^tailscale up"; then fail "converged re-run reconfigured the node" "$(cat "$log")"; fi
-echo "$out" | grep -q "already joined as devbox.tailnet-stub.ts.net" \
+grep -q "already joined as devbox.tailnet-stub.ts.net" <<<"$out" \
     || fail "converged re-run did not report the MagicDNS name" "$out"
 
 # ── Convergence, not liveness: an authenticated node can still be wrong ─────
@@ -165,7 +165,7 @@ logged "$converged_call" || fail "deduplicated hostname devbox-1 was accepted as
 TS_STATUS_RC=1 run
 [ "$rc" -eq 0 ] || fail "unauthenticated run failed" "$out"
 logged "$converged_call" || fail "no join attempt on an unauthenticated node" "$(cat "$log")"
-echo "$out" | grep -q "auth URL" || fail "no auth-URL notice" "$out"
+grep -q "auth URL" <<<"$out" || fail "no auth-URL notice" "$out"
 
 # ── First run on a bare machine ─────────────────────────────────────────────
 SEED_REPO=0 SEED_PKG=0 run

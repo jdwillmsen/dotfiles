@@ -85,7 +85,7 @@ settings_of() { cat "$1/.t3/userdata/settings.json"; }
 h="$(new_home "")"
 run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "trigger failed on a box with no T3 installed" "$out"
-echo "$out" | grep -q "install T3 Code first" || fail "no diagnostic when settings.json is absent" "$out"
+grep -q "install T3 Code first" <<<"$out" || fail "no diagnostic when settings.json is absent" "$out"
 [ -s "$call_log" ] && fail "trigger reloaded systemd with no T3 present" "$(cat "$call_log")"
 
 # ── A settings file T3 has never written: every ungated provider switched on ──
@@ -105,12 +105,12 @@ done
 # so the row must be absent rather than present-and-disabled.
 [ "$(settings_of "$h" | jq -r '.providers.antigravity // "absent"')" = "absent" ] \
     || fail "antigravity was written on a runtime below its minVersion" "$(settings_of "$h")"
-echo "$out" | grep -q "antigravity needs a newer T3" || fail "gated provider was skipped silently" "$out"
+grep -q "antigravity needs a newer T3" <<<"$out" || fail "gated provider was skipped silently" "$out"
 
 # ── Idempotent: a second run against its own output changes nothing ──
 run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "second run failed" "$out"
-echo "$out" | grep -q "already reconciled" || fail "trigger rewrote a file it had already reconciled" "$out"
+grep -q "already reconciled" <<<"$out" || fail "trigger rewrote a file it had already reconciled" "$out"
 
 # ── Converged means the same JSON, not the same bytes ──
 # T3 serializes the file itself; a layout jq would not produce must not read as
@@ -120,7 +120,7 @@ mv "$h/.t3/userdata/settings.compact" "$h/.t3/userdata/settings.json"
 compact="$(settings_of "$h")"
 run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "run against a reformatted file failed" "$out"
-echo "$out" | grep -q "already reconciled" || fail "a formatting-only difference read as a change" "$out"
+grep -q "already reconciled" <<<"$out" || fail "a formatting-only difference read as a change" "$out"
 [ "$(settings_of "$h")" = "$compact" ] || fail "a converged file was rewritten" "$(settings_of "$h")"
 
 # ── A settings file past the kernel's single-argument limit still converges ──
@@ -131,7 +131,7 @@ jq -n '{history: [range(20000) | "entry-\(.)"]}' >"$h/.t3/userdata/settings.json
 run_trigger "$h"
 run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "run against a large settings file failed" "$out"
-echo "$out" | grep -q "already reconciled" || fail "a large converged settings file read as a change" "$out"
+grep -q "already reconciled" <<<"$out" || fail "a large converged settings file read as a change" "$out"
 
 # ── A settings file that is not a JSON object is left alone, not fatal ──
 # jq under errexit would otherwise abort the whole chezmoi apply over a file
@@ -146,7 +146,7 @@ for bad in truncated empty array; do
     cp "$h/.t3/userdata/settings.json" "$tmp/bad-before"
     run_trigger "$h"
     [ "$rc" -eq 0 ] || fail "a $bad settings file aborted the apply" "$out"
-    echo "$out" | grep -qF "$h/.t3/userdata/settings.json is not a JSON object" \
+    grep -qF "$h/.t3/userdata/settings.json is not a JSON object" <<<"$out" \
         || fail "a $bad settings file was not reported" "$out"
     cmp -s "$tmp/bad-before" "$h/.t3/userdata/settings.json" || fail "a $bad settings file was modified"
 done
@@ -214,10 +214,10 @@ chmod +x "$h/.local/bin/cursor-agent" "$h/npm-prefix/bin/grok"
 run_trigger "$h"
 run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "converged run failed with a provider off the service PATH" "$out"
-echo "$out" | grep -q "already reconciled" || fail "PATH case did not reach a converged run" "$out"
-echo "$out" | grep -q "opencode is enabled but not on the service PATH" \
+grep -q "already reconciled" <<<"$out" || fail "PATH case did not reach a converged run" "$out"
+grep -q "opencode is enabled but not on the service PATH" <<<"$out" \
     || fail "a provider only the apply shell can see was not reported" "$out"
-echo "$out" | grep -qE "(cursor-agent|grok) is enabled but not" \
+grep -qE "(cursor-agent|grok) is enabled but not" <<<"$out" \
     && fail "a provider the service PATH reaches was reported missing" "$out"
 rm -f "$tmp/bin/cursor-agent" "$tmp/bin/grok" "$tmp/bin/opencode" "$tmp/bin/npm"
 
@@ -266,7 +266,7 @@ for broken in '{"protocol":2,"activeVer' '' 'not json at all' '[]'; do
     if ! rendered="$(render "$h" 2>&1)"; then
         fail "a half-written service-state.json aborted the render" "$rendered"
     fi
-    printf '%s\n' "$rendered" | grep -qx 'active_version=""' \
+    grep -qx 'active_version=""' <<<"$rendered" \
         || fail "an unreadable state file did not resolve to an empty version" \
             "$(printf '%s\n' "$rendered" | grep '^active_version=')"
 done
@@ -293,7 +293,7 @@ echo '{}' >"$h/.t3/userdata/settings.json"
 if ! rendered="$(render "$h" 2>&1)"; then
     fail "a quote in the home path aborted the render" "$rendered"
 fi
-printf '%s\n' "$rendered" | grep -qx 'active_version="0.0.40"' \
+grep -qx 'active_version="0.0.40"' <<<"$rendered" \
     || fail "a quote in the home path changed the version read" \
         "$(printf '%s\n' "$rendered" | grep '^active_version=')"
 run_trigger "$h"
@@ -422,7 +422,7 @@ run_trigger "$h"
     || fail "an npm reporting nothing linked the stable name at /bin"
 [ ! -e "$h/.local/npm-bin" ] || fail "a link was created from an unusable prefix" \
     "$(readlink "$h/.local/npm-bin")"
-echo "$out" | grep -q "no usable global bin directory" \
+grep -q "no usable global bin directory" <<<"$out" \
     || fail "an unusable npm prefix was not reported" "$out"
 rm -f "$tmp/bin/npm"
 
@@ -448,7 +448,7 @@ out="$(PATH="$tmp/bin:$nonpm" HOME="$h" CALL_LOG="$call_log" BASH_ENV=/dev/null 
 rc=$?
 set -e
 [ "$rc" -eq 0 ] || fail "trigger failed on a box with no npm" "$out"
-echo "$out" | grep -q "no npm on PATH" || fail "absent npm was not reported" "$out"
+grep -q "no npm on PATH" <<<"$out" || fail "absent npm was not reported" "$out"
 [ ! -e "$h/.local/npm-bin" ] || fail "a link was created with no npm to resolve"
 [ "$(settings_of "$h" | jq -r '.providers.grok.enabled')" = "true" ] \
     || fail "absent npm stopped the provider merge" "$(settings_of "$h")"

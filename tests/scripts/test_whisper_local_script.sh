@@ -10,9 +10,9 @@ echo "$rendered" | shellcheck -s bash -
 
 # Windows render must pin a version and verify the download checksum.
 if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
-    echo "$rendered" | grep -qE 'VERSION="v[0-9]+\.[0-9]+\.[0-9]+"' || { echo "FAIL: no pinned version"; exit 1; }
-    echo "$rendered" | grep -q 'sha256' || { echo "FAIL: no checksum verification"; exit 1; }
-    echo "$rendered" | grep -q 'already installed' || { echo "FAIL: no idempotency guard"; exit 1; }
+    grep -qE 'VERSION="v[0-9]+\.[0-9]+\.[0-9]+"' <<<"$rendered" || { echo "FAIL: no pinned version"; exit 1; }
+    grep -q 'sha256' <<<"$rendered" || { echo "FAIL: no checksum verification"; exit 1; }
+    grep -q 'already installed' <<<"$rendered" || { echo "FAIL: no idempotency guard"; exit 1; }
 fi
 
 # Non-Windows platforms must ignore the AppData tree entirely.

@@ -78,7 +78,7 @@ new="$(fake_cli 1.88.0)"
 h="$(mktemp -d "$tmp/home.XXXXXX")"
 run_trigger "$h" "$new"
 [ "$rc" -eq 0 ] || fail "trigger failed with no config present" "$out"
-echo "$out" | grep -q "no-mistakes init" || fail "no diagnostic pointing at init" "$out"
+grep -q "no-mistakes init" <<<"$out" || fail "no diagnostic pointing at init" "$out"
 
 # ── A binary older than the key leaves the config alone ──
 # Writing the key for a binary that predates it would fail every pipeline run.
@@ -87,7 +87,7 @@ seed_config "$h"
 before="$(cat "$h/.no-mistakes/config.yaml")"
 run_trigger "$h" "$(fake_cli 1.60.2)"
 [ "$rc" -eq 0 ] || fail "trigger failed against an old binary" "$out"
-echo "$out" | grep -q "predates 1.88.0" || fail "no diagnostic for an old binary" "$out"
+grep -q "predates 1.88.0" <<<"$out" || fail "no diagnostic for an old binary" "$out"
 [ "$before" = "$(cat "$h/.no-mistakes/config.yaml")" ] || fail "an old binary's config was rewritten"
 
 # ── A new enough binary gets exactly the declared trailers ──
@@ -108,7 +108,7 @@ diff -u "$tmp/seed" "$tmp/kept" >"$tmp/kept.diff" || fail "lines outside the man
 before="$(cat "$h/.no-mistakes/config.yaml")"
 run_trigger "$h" "$new"
 [ "$rc" -eq 0 ] || fail "second run failed" "$out"
-echo "$out" | grep -q "already set" || fail "converged run did not report a no-op" "$out"
+grep -q "already set" <<<"$out" || fail "converged run did not report a no-op" "$out"
 [ "$before" = "$(cat "$h/.no-mistakes/config.yaml")" ] || fail "converged run rewrote the file"
 
 # ── A changed declaration replaces the block rather than adding a second ──
@@ -127,7 +127,7 @@ printf 'review_agent_timeout: "30m"\n' >>"$h/.no-mistakes/config.yaml"
 before="$(cat "$h/.no-mistakes/config.yaml")"
 run_trigger "$h" "$new"
 [ "$rc" -eq 0 ] || fail "trigger failed on damaged markers" "$out"
-echo "$out" | grep -q "markers .* are damaged" || fail "no diagnostic for damaged markers" "$out"
+grep -q "markers .* are damaged" <<<"$out" || fail "no diagnostic for damaged markers" "$out"
 [ "$before" = "$(cat "$h/.no-mistakes/config.yaml")" ] || fail "a config with damaged markers was rewritten"
 
 # ── A hand-written commit section is left for a human, however it is spelled ──
@@ -140,7 +140,7 @@ for key in 'commit:' 'commit :' '"commit":' "'commit':"; do
     before="$(cat "$h/.no-mistakes/config.yaml")"
     run_trigger "$h" "$new"
     [ "$rc" -eq 0 ] || fail "trigger failed on a config with its own $key section" "$out"
-    echo "$out" | grep -q "add the trailers there by hand" || fail "no diagnostic for an existing $key section" "$out"
+    grep -q "add the trailers there by hand" <<<"$out" || fail "no diagnostic for an existing $key section" "$out"
     [ "$before" = "$(cat "$h/.no-mistakes/config.yaml")" ] || fail "an existing $key section was rewritten"
 done
 
@@ -162,7 +162,7 @@ grep -q "not the live home" "$tmp/scratch.out" ||
 h="$(mktemp -d "$tmp/home.XXXXXX")"
 seed_config "$h"
 run_trigger "$h" "$(fake_cli 1.87.1)"
-echo "$out" | grep -q "predates 1.88.0" || fail "an old binary was not skipped" "$out"
+grep -q "predates 1.88.0" <<<"$out" || fail "an old binary was not skipped" "$out"
 run_trigger "$h" "$new"
 [ "$(trailers_of "$h")" = "$want_json" ] || fail "an upgraded box did not get the trailers" "$(trailers_of "$h")"
 

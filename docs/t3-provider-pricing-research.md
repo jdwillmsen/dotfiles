@@ -36,13 +36,9 @@ no numeric free quota — only a client-side "you've reached your free Grok
 Build usage limit" message with no listed reset time; **the local comment's
 "free Build quota" is real but its exact size is not documented anywhere
 public**, verified against `docs.x.ai/developers/rate-limits` (API tiers only,
-no consumer numbers) fetched 2026-09-10. For free/cheap agentic fallback
-models: OpenRouter's `:free` models cap at 20 req/min and 50/day (1,000/day
-after a one-time $10 lifetime spend), Google's Gemini free tier is Flash/
-Flash-Lite only (Pro was pulled from free in April 2026) at 10-15 RPM and
-500-1,500 RPD, Groq's free agentic model (`groq/compound`) runs 30 RPM/70K
-TPM, and Cerebras gives 1M tokens/day at 30 RPM — all real tool-use-capable
-inference, but meaningfully behind frontier models on agentic reliability.
+no consumer numbers) fetched 2026-09-10. For free fallback models see section 5,
+re-tested 2026-12-29: OpenCode's free models are the best of them but run out
+quickly, NVIDIA NIM is the steadiest, and the Kilo Gateway needs no account.
 None of Anthropic/OpenAI/Cursor/xAI CLIs officially support side-by-side
 multi-account sessions; all four require either a full re-login or pointing a
 documented (Codex, Cursor) or undocumented (Claude Code, Grok) config-dir env
@@ -216,57 +212,42 @@ undocumented; don't plan capacity against an assumed number.
 
 ## 5. Free/cheap models for real agentic coding work
 
-Honest capability note up front: every option below is meaningfully behind
-Claude/GPT/Grok frontier models on multi-step agentic reliability (tool-call
-correctness across long chains, self-correction, big-context coherence).
-They're viable for short, well-scoped tool-use tasks and as a last-resort
-failover — not a drop-in replacement for a paid frontier model in the
-no-mistakes pipeline's `noMistakesAgent` list.
+Checked and tested 2026-12-29. This replaces the 2026-09-10 findings, most of
+which no longer hold.
 
-**OpenRouter** — [openrouter.ai/docs/api-reference/limits](https://openrouter.ai/docs/api-reference/limits),
-fetched 2026-09-10. `:free`-suffixed model variants: 20 req/min always; 50
-req/day with no prior spend, rising to 1,000 req/day after a one-time
-lifetime $10+ credit purchase (permanent unlock, doesn't require an ongoing
-balance). Multiple accounts/keys don't bypass this — OpenRouter states limits
-are governed globally. Several genuinely tool-use-capable open-weight models
-(Llama, Qwen, DeepSeek variants) rotate through the free catalog; quality and
-availability both drift week to week since it's whatever upstream providers
-donate capacity for.
+Every option below is behind Claude on multi-step work. They suit short,
+well-scoped tasks whose result is checked.
 
-**Google Gemini / AI Studio** — [ai.google.dev/pricing](https://ai.google.dev/pricing)
-fetched 2026-09-10 (partial numbers only — tool/grounding limits present, core
-RPM/TPM/RPD table not in the fetched body, redirected to
-`ai.google.dev/gemini-api/docs/rate-limits` which also didn't surface the
-table content directly); the numbers below are WebSearch synthesis of
-tracker sites layered on the official page's confirmed structure — flag as
-medium confidence:
+| Route | Limit | Verdict |
+|---|---|---|
+| OpenCode free models | No published number; counted per internet address. About 185 requests in 35 minutes ended it for every model | Best quality (DeepSeek V4.1 Flash), but runs out quickly |
+| NVIDIA NIM | About 40 requests a minute (third party) | Steadiest. Trial terms bar production use, and prompts are kept |
+| Kilo Gateway, no account | No published number; counted per internet address | Works without a key; a wrong key is refused with 401. Free models may train on prompts |
+| Antigravity | One weekly pool for all Gemini models | Personal plan |
+| OpenRouter `:free` | 20 a minute, 50 a day; 1,000 a day after about $10 of lifetime credit; resets 00:00 UTC | Needs an account |
+| Gemini API | Shown only in the project's AI Studio page; resets midnight Pacific | Needs an account; free prompts are used to improve products |
+| Groq | 8,000 tokens a minute, 100 requests a day | Too small for agents |
+| Cerebras, SambaNova | A payment method is required | Skip |
+| Mistral | Free mode has no API use (error 402) | Skip |
+| Cloudflare Workers AI | 10,000 neurons a day; strong models need a paid plan | Skip |
+| GitHub Models | Shut down 2026-07-30 (third party) | Gone |
 
-| Model | Free-tier RPM | RPD | TPM |
-|---|---|---|---|
-| Gemini 3 Flash | 10 | 1,500 | 250,000 |
-| Gemini 3.1 Flash-Lite | 15 | 1,000 | — |
-| Gemini 2.5 Flash | 10 | 500 | 250,000 |
-| Gemini 2.5 Pro | — | — | Pro pulled from free tier entirely as of April 2026 (paid-only now) |
+Models in the NIM catalog that did not answer a one-line request within 45
+seconds on that day: Kimi K3.1 Pro, GLM-5.3 Flash, MiniMax M3.1 Flash, Step 5
+and Inkling 2 Small. Nemotron 3 Ultra returns 404 for our account.
 
-Daily quota resets at midnight Pacific, not on a rolling 24h window (per
-synthesis, unverified). Flash models support function calling / tool use;
-Pro's removal from free means the strongest free Gemini agentic option is
-Flash, not Pro.
+Test results per model are in the lane notes in
+`home/dot_config/agents/lanes.toml`.
 
-**Groq** — [console.groq.com/docs/rate-limits](https://console.groq.com/docs/rate-limits),
-fetched 2026-09-10 directly. Free-tier `groq/compound` and `groq/compound-mini`
-are explicitly agentic models (built-in tool use), 30 RPM / 70K TPM for
-`compound`. Other free models (Llama, Qwen, GPT-OSS variants) run 10-30 RPM,
-1.2K-70K TPM, 3.6K-500K TPD depending on model. Rate limits apply at the org
-level, not per-key — no obvious multi-key bypass.
-
-**Cerebras** — no direct fetch succeeded (docs URL not confirmed); WebSearch
-synthesis only, flagged unverified: reportedly 1M tokens/day, 30 req/min,
-14,400 req/day per model, no card required, with an 8,192-token context cap
-on free-tier models. Catalog reportedly shrank from ~12 models to 2
-(Llama 3.3 70B, GPT-OSS 120B) by 2026-05-31. Cerebras's selling point is raw
-inference speed (~2,600 tok/s cited), useful for keeping an agent loop's
-planner/router step fast even if the model itself is mid-tier.
+Sources: [OpenCode](https://opencode.ai/docs/zen/),
+[Kilo](https://kilo.ai/docs/gateway/usage-and-billing),
+[OpenRouter](https://openrouter.ai/docs/api-reference/limits),
+[Gemini](https://aistudio.google.com/docs/rate-limits),
+[Groq](https://console.groq.com/docs/rate-limits),
+[Cerebras](https://inference-docs.cerebras.ai/support/rate-limits),
+[SambaNova](https://docs.sambanova.ai/docs/en/models/rate-limits),
+[Mistral](https://docs.mistral.ai/admin/user-management-finops/tier),
+[Cloudflare](https://developers.cloudflare.com/workers-ai/platform/pricing/).
 
 ## 6. Multi-account / org patterns
 

@@ -22,6 +22,10 @@ export CHEZMOI_AGE_KEY CHEZ_HAS_KEY
 # it over $HOME/.t3, so a sandbox apply would rewrite the live T3 settings.
 unset T3CODE_HOME
 
+# Claude Code exports this under a second account, and the skills CLI installs
+# into it over $HOME/.claude, so a sandbox apply would overwrite the live skills.
+unset CLAUDE_CONFIG_DIR
+
 # Every temp path a test creates hangs off this one per-run root, so teardown is
 # a single sweep and no call site has to remember to register anything. mktemp
 # makes it unique per run, which is also what makes the process sweep below safe

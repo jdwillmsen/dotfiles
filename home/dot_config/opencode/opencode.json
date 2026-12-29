@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "opencode/glm-5.3-flash-free",
+  "model": "opencode/deepseek-v4.1-flash-free",
   "provider": {
     "gpu-stack": {
       "npm": "@ai-sdk/openai-compatible",
@@ -53,6 +53,23 @@
           "limit": {
             "context": 262144,
             "output": 16384
+          }
+        }
+      }
+    },
+    "kilo": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Kilo Gateway (no account)",
+      "options": {
+        "baseURL": "https://ai-gateway.kilo.ai/api/v1"
+      },
+      "models": {
+        "stealth/glyph-cluster": {
+          "name": "Glyph Cluster (Kilo, free)",
+          "tool_call": true,
+          "limit": {
+            "context": 256000,
+            "output": 32000
           }
         }
       }

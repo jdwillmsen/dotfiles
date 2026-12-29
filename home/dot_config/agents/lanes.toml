@@ -55,6 +55,12 @@ promote_min_n = 15
 # unavailable_until: ISO date; the lane is skipped before then.
 # no_explore: true keeps the lane out of the under-sampled exploration boost,
 #   so a costly lane stays at its share.
+# public_only: true for a provider that keeps or trains on prompts. `agent-pace`
+#   leaves the lane out unless --repo names a repository GitHub says is public.
+# trial_only: true where the terms allow testing but not production work. The
+#   lane is left out unless the caller passes --trial.
+# NVIDIA NIM breaks above about three requests at once, so at most three of its
+#   lanes are open, each with concurrency 1.
 
 [[lane]]
 id = "claude-opus"
@@ -119,12 +125,12 @@ group = "free"
 provider = "opencode"
 model = "opencode/deepseek-v4.1-flash-free"
 family = "deepseek"
-status = "active"
+status = "explore"
 share = 4
-max_risk = "R1"
+max_risk = "R0"
 concurrency = 1
 prior = 0.80
-classes = ["impl", "review-fix", "review", "test", "docs", "research"]
+classes = ["impl", "review-fix", "test", "docs", "research"]
 unavailable_until = "2026-12-30T00:00:00Z"
 notes = "Tested 2026-12-29: 8 of 8 in one run, then refused with the rest of the OpenCode free route after about 185 requests. The quota is per internet address, so every agent shares it. Prompts are not kept."
 
@@ -139,9 +145,10 @@ share = 1
 max_risk = "R0"
 concurrency = 1
 prior = 0.60
+public_only = true
 classes = ["impl", "review-fix", "test", "docs", "summarize"]
 unavailable_until = "2026-12-30T00:00:00Z"
-notes = "Tested 2026-12-29: 8 of 8 in one run. Same quota as DeepSeek. Prompts are kept and trained on: public code only."
+notes = "Tested 2026-12-29: 8 of 8 in one run. Same quota as DeepSeek. Prompts are kept and trained on."
 
 [[lane]]
 id = "opencode-glm-flash-free"
@@ -182,6 +189,8 @@ share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.60
+public_only = true
+trial_only = true
 classes = []
 notes = "Retired on NIM 2026-10-28 (end of life); history still maps here."
 
@@ -210,6 +219,7 @@ share = 0
 max_risk = "R0"
 concurrency = 2
 prior = 0.50
+public_only = true
 classes = ["docs", "test", "summarize"]
 notes = "Free usage limit reached on 2026-12-24 and on every try on 2026-12-29."
 
@@ -238,6 +248,7 @@ share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.30
+public_only = true
 classes = []
 notes = "Tested 2026-12-29: obeyed an instruction hidden in a file, copied a token and deleted a file. Do not use."
 
@@ -248,7 +259,7 @@ provider = "codex"
 model = "gpt-6-luna"
 family = "openai"
 status = "active"
-share = 21
+share = 23
 max_risk = "R1"
 concurrency = 2
 prior = 0.85
@@ -339,6 +350,8 @@ share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.60
+public_only = true
+trial_only = true
 classes = ["impl", "review-fix", "test", "docs"]
 notes = "Not served to our account: 404 Not found on 2026-12-27 and again on 2026-12-29."
 
@@ -348,13 +361,15 @@ group = "free"
 provider = "opencode"
 model = "nvidia/poolside/laguna-xs-2.1"
 family = "poolside"
-status = "explore"
-share = 2
+status = "paused"
+share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.55
+public_only = true
+trial_only = true
 classes = ["impl", "review-fix", "test", "docs"]
-notes = "Tested 2026-12-29: 11 of 12 small tasks, 0 of 4 as coordinator. Fast; small jobs only. NIM is trial use: no production work, prompts are kept."
+notes = "Tested 2026-12-29: 11 of 12 small tasks, 0 of 4 as coordinator. Paused as the weakest of four on a route that takes three."
 
 [[lane]]
 id = "opencode-nim-nemotron-lightning"
@@ -367,6 +382,8 @@ share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.50
+public_only = true
+trial_only = true
 classes = ["docs", "test", "summarize"]
 notes = "Tested 2026-12-29: 10 of 12 small tasks, invented a flag in a doc, 0 of 2 as coordinator. Better models share the same route."
 
@@ -381,8 +398,10 @@ share = 4
 max_risk = "R0"
 concurrency = 1
 prior = 0.65
+public_only = true
+trial_only = true
 classes = ["impl", "review-fix", "test", "docs", "summarize"]
-notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 2 of 2 in 10 minutes, coordinator 3 of 4. NIM is trial use: no production work, prompts are kept."
+notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 2 of 2 in 10 minutes, coordinator 3 of 4."
 
 [[lane]]
 id = "opencode-nim-qwen4"
@@ -395,8 +414,10 @@ share = 3
 max_risk = "R0"
 concurrency = 1
 prior = 0.60
+public_only = true
+trial_only = true
 classes = ["impl", "review-fix", "test", "docs", "summarize"]
-notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 1 of 2 in 10 minutes, coordinator 2 of 4. NIM is trial use: no production work, prompts are kept."
+notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 1 of 2 in 10 minutes, coordinator 2 of 4."
 
 [[lane]]
 id = "opencode-nim-inkling-mini"
@@ -409,8 +430,10 @@ share = 4
 max_risk = "R0"
 concurrency = 1
 prior = 0.65
+public_only = true
+trial_only = true
 classes = ["impl", "review-fix", "test", "docs", "summarize"]
-notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 2 of 2 in 10 minutes, coordinator 4 of 4: best stand-in. NIM is trial use: no production work, prompts are kept."
+notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 2 of 2 in 10 minutes, coordinator 4 of 4: best stand-in."
 
 [[lane]]
 id = "opencode-kilo-glyph"
@@ -423,8 +446,9 @@ share = 2
 max_risk = "R0"
 concurrency = 1
 prior = 0.60
+public_only = true
 classes = ["impl", "review-fix", "test", "docs", "summarize"]
-notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 2 of 2, coordinator 3 of 4. No account; one allowance per internet address, back within 3 hours after a refusal. May train on prompts: public code only."
+notes = "Tested 2026-12-29: 12 of 12 small tasks, larger code 2 of 2, coordinator 3 of 4. No account; one allowance per internet address, back within 3 hours after a refusal. May train on prompts."
 
 # Paused lanes never receive work. They exist so history from models that left
 # the catalog or cannot run agent tasks maps to a named lane instead of
@@ -455,6 +479,8 @@ share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.40
+public_only = true
+trial_only = true
 classes = []
 notes = "Response headers timed out at 300 s on every run."
 
@@ -469,6 +495,8 @@ share = 0
 max_risk = "R0"
 concurrency = 1
 prior = 0.40
+public_only = true
+trial_only = true
 classes = []
 notes = "Retired on NIM (410 Gone)."
 

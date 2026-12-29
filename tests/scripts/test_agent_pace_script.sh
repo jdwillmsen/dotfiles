@@ -71,10 +71,26 @@ lanes = {l["id"]: l for l in lanes_file["lane"]}
 assert captain_file["reviewers"]["providers"] == ["claudeAgent", "codex"], "captain review providers changed"
 allow = captain_file["authors"]["allow"]
 assert "jdwlabs-release-bot[bot]" in allow and "jdwlabs-release-bot" not in allow, "release bot entry"
-for lane in ("antigravity-gemini-flash", "antigravity-gemini-flash-medium"):
+for lane in ("antigravity-gemini-flash", "antigravity-gemini-flash-medium", "opencode-deepseek-flash-free",
+             "opencode-iceman-free"):
+    assert "unavailable_until" in lanes[lane], f"{lane} lost its hold"
+for lane in lanes.values():
     # agent-pace ignores a date it cannot read, which would end the hold silently.
-    dt.datetime.fromisoformat(lanes[lane]["unavailable_until"])
+    if "unavailable_until" in lane:
+        dt.datetime.fromisoformat(lane["unavailable_until"])
 assert lanes["codex-luna"]["max_risk"] == "R1", "codex-luna may not take work above R1"
+opened = [l for l in lanes.values() if l["status"] != "paused"]
+for lane in opened:
+    if lane["provider"] == "opencode":
+        assert lane["status"] == "explore" and lane["max_risk"] == "R0", f"{lane['id']} may take work above R0"
+        assert "review" not in lane["classes"], f"{lane['id']} may review"
+nim = [l for l in lanes.values() if l["model"].startswith("nvidia/")]
+assert nim and all(l.get("public_only") is True and l.get("trial_only") is True for l in nim), "a NIM lane lost a limit"
+assert sum(l["concurrency"] for l in nim if l["status"] != "paused") <= 3, "more than three NIM requests at once"
+for lane in ("opencode-iceman-free", "opencode-kilo-glyph", "opencode-flint-1-1-free", "opencode-big-pickle"):
+    assert lanes[lane].get("public_only") is True, f"{lane} trains on prompts and must be public_only"
+flint = lanes["opencode-flint-1-1-free"]
+assert flint["status"] == "paused" and flint["share"] == 0, "Flint obeyed a hidden instruction and must stay paused"
 PY
 
 # quota AGE_MIN FIVE_PCT FIVE_RESETS_H SEVEN_PCT SEVEN_RESETS_DAYS: one reading, AGE_MIN old.
@@ -1034,6 +1050,15 @@ run 0 ladder --class docs --risk R0 --repo me/open --json
 # A limit written as text would read as set or unset depending on the word.
 sed 's/^public_only = true/public_only = "false"/' "$tmp/limited.toml" >"$tmp/badflag.toml"
 AGENT_PACE_LANES="$tmp/badflag.toml" run 1 ladder --class docs --risk R0
+# The live lanes, with every other bar lifted.
+python3 -I - "$live_policy" "$tmp/live-open.toml" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(re.sub(r"(?m)^unavailable_until = .*\n", "", s))
+PY
+AGENT_PACE_LANES="$tmp/live-open.toml" run 0 ladder --class docs --risk R0 --repo me/closed --trial --json
+check "not {'opencode-iceman-free', 'opencode-kilo-glyph', 'opencode-nim-qwen4', 'opencode-nim-inkling-mini',
+  'opencode-nim-nemotron-super-vl'} & {r['lane'] for r in j['ladder']}" "a live public-only lane takes private code"
 
 # ── Nothing eligible says so ──
 run 3 assign --class summarize --risk R3 --seed n --no-log

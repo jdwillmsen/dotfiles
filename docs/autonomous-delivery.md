@@ -114,7 +114,11 @@ a straight line.
 ## Choosing a lane
 
 Eligibility first: the lane lists the task class, may implement the tier, is
-available, not cooled down and under its concurrency cap. Then weight:
+available, not cooled down and under its concurrency cap. Two lane fields add a
+limit from the provider's terms. `public_only` leaves the lane out unless
+`--repo` names a repository GitHub says is public; no answer counts as private.
+`trial_only` leaves it out unless the caller passes `--trial`, which says the
+result will not ship. Then weight:
 `share × pacing × evidence × exploration`. Evidence is the lane's quality
 record for that class, shrunk toward its prior until it has enough samples.
 Under-sampled lanes get a small boost on R0 and R1 work only, which is how new
@@ -140,7 +144,8 @@ free model is not marked down for a provider outage.
 ## Adding a model
 
 Add a `[[lane]]` to `lanes.toml` with `status = "explore"`, `max_risk = "R0"` and
-a low share. It receives only R0 work. When the scoreboard has enough samples,
+a low share. Set `public_only` if the provider keeps or trains on prompts and
+`trial_only` if its terms bar production use. The lane receives only R0 work. When the scoreboard has enough samples,
 `agent-eval verdicts` says keep, probation or drop; to widen it, change
 `status` to `active` and raise `max_risk` one step at a time.
 

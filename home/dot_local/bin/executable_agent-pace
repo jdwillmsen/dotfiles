@@ -19,7 +19,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 # Fast path before any real work: harnesses probe --version constantly.
 if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in ("-v", "-V", "--version"):
@@ -64,6 +64,8 @@ EVAL_TIMEOUT_S = 30
 R2_REVIEWERS = ("claude-sonnet", "claude-opus")
 R3_REVIEWER = "claude-opus"
 TICKET = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
+GH_TIMEOUT_S = 20
 # Pace curve defaults, for a lanes.toml written before the curve existed.
 CURVE_DEFAULTS = {"curve": "weighted", "curve_floor": 0.25, "curve_min_history_h": 168, "curve_history_days": 28}
 # Pseudo-hours of average use each hour-of-day and weekday bucket starts with,
@@ -214,6 +216,10 @@ def load_policy():
                 lane[k]
             if lane["max_risk"] not in RISKS:
                 raise ValueError(f"lane {lane['id']}: max_risk {lane['max_risk']}")
+            for k in ("public_only", "trial_only"):
+                # A quoted "false" is truthy and a 0 is not: accept neither.
+                if not isinstance(lane.get(k, False), bool):
+                    raise ValueError(f"lane {lane['id']}: {k} is not true or false")
     except (KeyError, TypeError, ValueError) as e:
         die(EXIT_FAIL, f"{LANES_FILE} is malformed: {e!r}")
     if len({lane["id"] for lane in lanes}) != len(lanes):
@@ -597,8 +603,21 @@ def load_evidence():
     return lanes, None
 
 
+def repo_is_public(repo):
+    """False unless GitHub says so, whatever the reason: unknown counts as private."""
+    if not repo:
+        return False
+    try:
+        r = subprocess.run([os.environ.get("AGENT_PACE_GH") or "gh", "repo", "view", repo, "--json", "visibility"],
+                           capture_output=True, text=True, timeout=GH_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        return r.returncode == 0 and json.loads(r.stdout)["visibility"] == "PUBLIC"
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return False
+
+
 class Ctx:
     def __init__(self, cfg, now):
+        self.withheld = {}
         self.cfg, self.now = cfg, now
         self.lanes = cfg["lane"]
         self.by_id = {lane["id"]: lane for lane in self.lanes}
@@ -611,8 +630,25 @@ class Ctx:
         stats = entry.get(cls) if isinstance(entry, dict) else None
         return stats if isinstance(stats, dict) else {}
 
+    def limit_to(self, repo, trial):
+        """Withhold lanes whose provider terms do not fit this task. Everything that
+        picks a lane asks blocked(), so none of them can hand out a withheld one."""
+        public = None
+        for lane in self.lanes:
+            if self.blocked(lane):
+                continue
+            if lane.get("trial_only") and not trial:
+                self.withheld[lane["id"]] = "terms allow trial use only: pass --trial if the result will not ship"
+            elif lane.get("public_only"):
+                if public is None:
+                    public = repo_is_public(repo)
+                if not public:
+                    self.withheld[lane["id"]] = "public code only: --repo is missing or not confirmed public"
+
     def blocked(self, lane):
         """Why a lane cannot take work at all right now, or None."""
+        if lane["id"] in self.withheld:
+            return self.withheld[lane["id"]]
         if lane["status"] == "paused":
             return "paused"
         until = to_epoch(lane.get("unavailable_until"))
@@ -700,9 +736,9 @@ def lane_note(ctx, lane):
         return reason
     if lane["group"] == "claude" and ctx.paused:
         return f"five-hour pause until {ctx.pace['five_hour_resets_at']}"
-    if lane["status"] == "explore":
-        return "explore: R0 only"
-    return ""
+    return "; ".join(x for x, on in (("explore: R0 only", lane["status"] == "explore"),
+                                     ("public repos only", lane.get("public_only")),
+                                     ("trial use only", lane.get("trial_only"))) if on)
 
 
 def cmd_shares(args):
@@ -768,6 +804,18 @@ def check_task(ctx, cls, risk):
         usage_error(f"unknown risk: {risk}", "Risk is one of R0,R1,R2,R3")
 
 
+def check_repo(repo):
+    if repo and not REPO.fullmatch(repo):
+        usage_error(f"not a repository: {repo}", "Expected OWNER/NAME")
+
+
+def withheld_rows(ctx, cls, risk):
+    """Lanes this task would otherwise fit, and what keeps them out."""
+    return [{"lane": x["id"], "why": ctx.withheld[x["id"]]} for x in ctx.lanes
+            if x["id"] in ctx.withheld and cls in x["classes"]
+            and RISKS.index(x["max_risk"]) >= RISKS.index(risk) and not (x["status"] == "explore" and risk != "R0")]
+
+
 def build_ladder(ctx, eligible, cls):
     """Free lanes by evidence, then sonnet, then opus; the order work escalates in."""
     pos = {lane["id"]: i for i, lane in enumerate(ctx.lanes)}
@@ -791,6 +839,8 @@ def cmd_ladder(args):
     exclude = parse_lane_list(args.exclude, ctx)
     if args.implementer and args.implementer not in ctx.by_id:
         usage_error(f"unknown lane: {args.implementer}", "Lane ids are in lanes.toml")
+    check_repo(args.repo)
+    ctx.limit_to(args.repo, args.trial)
     candidates = eligible_lanes(ctx, args.cls, args.risk, exclude, open_assignments(ctx.now))
     if args.cls == "review":
         candidates = [x for x in candidates if review_rule(ctx, args.risk, args.implementer)[0](x)]
@@ -800,6 +850,9 @@ def cmd_ladder(args):
             for i, (lane, post) in enumerate(rungs)]
     out = {"class": args.cls, "risk": args.risk, "five_hour_paused": ctx.paused,
            "evidence": ctx.evidence_note or "agent-eval", "ladder": rows}
+    held = withheld_rows(ctx, args.cls, args.risk)
+    if held:
+        out["withheld"] = held
     emit(out, args.json)
     return 0
 
@@ -936,6 +989,9 @@ def cmd_assign(args):
         usage_error(f"not a ticket key: {args.ticket}", "Expected a key like JDW-123")
     if args.implementer and args.implementer not in ctx.by_id:
         usage_error(f"unknown lane: {args.implementer}", "Lane ids are in lanes.toml")
+    check_repo(args.repo)
+    ctx.limit_to(args.repo, args.trial)
+    held = withheld_rows(ctx, args.cls, args.risk)
 
     lock = None
     if not args.no_log:
@@ -949,6 +1005,8 @@ def cmd_assign(args):
             out = {"result": res["result"], **base, "reason": res["reason"]}
             if res["result"] == "defer":
                 out["defer_until"] = res["defer_until"]
+            if held:
+                out["withheld"] = held
             emit(out, args.json)
             return EXIT_UNPLACED
         lane = res["lane"]
@@ -956,6 +1014,8 @@ def cmd_assign(args):
         out = {"assignment": aid, "lane": lane["id"], "provider": lane["provider"], "model": lane["model"], **base,
                "reason": res["reason"], "review_lane": res["review_lane"], "fallback": res["fallback"],
                "result": "assigned", "logged": not args.no_log}
+        if held:
+            out["withheld"] = held
         if lock:
             pace = ctx.pace
             record = {"id": aid, "at": iso(ctx.now), "lane": lane["id"], "provider": lane["provider"],
@@ -990,7 +1050,7 @@ def cmd_home(args):
 def build_parser():
     p = Parser(prog="agent-pace", description=__doc__.split("\n\n")[0],
                formatter_class=argparse.RawDescriptionHelpFormatter,
-               epilog="examples:\n  agent-pace status\n  agent-pace curve\n  agent-pace assign --class impl --risk R1 --ticket JDW-12\n"
+               epilog="examples:\n  agent-pace status\n  agent-pace curve\n  agent-pace assign --class impl --risk R1 --ticket JDW-12 --repo me/app\n"
                       "  agent-pace ladder --class review --risk R2\n\n"
                       "assign exits 0 when it picked a lane, 3 when the work must wait (result: defer) or no\n"
                       "lane can take it (result: none).")
@@ -1013,6 +1073,10 @@ def build_parser():
     a.set_defaults(func=cmd_assign)
     a.add_argument("--class", dest="cls", required=True, metavar="C")
     a.add_argument("--risk", required=True, metavar="R")
+    a.add_argument("--repo", metavar="OWNER/NAME",
+                   help="repository the work is in; without a confirmed public one, public-only lanes are left out")
+    a.add_argument("--trial", action="store_true",
+                   help="the result is a test and will not ship; opens lanes whose terms allow only that")
     a.add_argument("--exclude", metavar="LANE,...")
     a.add_argument("--ticket", metavar="KEY")
     a.add_argument("--seed", metavar="S")
@@ -1026,6 +1090,10 @@ def build_parser():
     ld.set_defaults(func=cmd_ladder)
     ld.add_argument("--class", dest="cls", required=True, metavar="C")
     ld.add_argument("--risk", required=True, metavar="R")
+    ld.add_argument("--repo", metavar="OWNER/NAME",
+                    help="repository the work is in; without a confirmed public one, public-only lanes are left out")
+    ld.add_argument("--trial", action="store_true",
+                    help="the result is a test and will not ship; opens lanes whose terms allow only that")
     ld.add_argument("--exclude", metavar="LANE,...")
     ld.add_argument("--implementer", metavar="LANE", help="lane that wrote the change, for class review")
     ld.add_argument("--json", action="store_true")

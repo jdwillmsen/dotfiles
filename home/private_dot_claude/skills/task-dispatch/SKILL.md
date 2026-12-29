@@ -28,13 +28,19 @@ stream limits in `delivery.md` ("Finish before starting"): an assignment that
 never runs still counts against its lane.
 
 ```
-agent-pace assign --class <impl|impl-large|review-fix|review|research|spike|docs|test|ops|summarize> --risk <R0..R3> --ticket <KEY> [--implementer <lane>]
+agent-pace assign --class <impl|impl-large|review-fix|review|research|spike|docs|test|ops|summarize> --risk <R0..R3> --ticket <KEY> --repo <OWNER/NAME> [--implementer <lane>] [--trial]
 ```
 
 Use the `lane`, `provider` and `model` it returns. If it says `defer`, the lane
 that may do this work is out of quota until the reset it names; queue the work,
 do not give it to a lane the tier does not allow. Each call is logged, so
 dispatch only when you will actually run the task.
+
+`--repo` is the repository the code is in. Some free providers keep or train on
+prompts, so their lanes are left out unless GitHub says that repository is
+public; never name another one to open them. `--trial` opens lanes whose terms
+allow testing only: pass it only when the result will not ship. `withheld` in
+the output names the lanes left out and why.
 
 ## 3. Brief and launch
 
@@ -48,7 +54,7 @@ dispatch only when you will actually run the task.
 - Keep the brief short: a long rulebook pasted into every brief costs tokens and
   is skimmed. Put shared rules in a file inside the worktree and name it.
 - Several workers at once: each gets its own worktree and branch. Respect each
-  lane's concurrency; NIM GLM breaks above about three.
+  lane's concurrency; the NIM route breaks above about three in total.
 
 ## 4. Verify, never trust the summary
 

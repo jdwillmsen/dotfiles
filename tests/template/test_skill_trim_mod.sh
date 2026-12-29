@@ -12,7 +12,7 @@ PY=python3
 # A stale on-disk path is replaced, and sibling env vars survive.
 existing='{"env":{"CLAUDE_CODE_PLUGIN_DIRS":"/stale/path","MY_VAR":"1"}}'
 out="$(printf '%s' "$existing" | HOME="$tmp/home" bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
-echo "$out" | EXPECT="$tmp/home/.claude/mods/skill-trim" "$PY" -c 'import json,os,sys; e=json.load(sys.stdin)["env"]; \
+echo "$out" | EXPECT="$tmp/home/.claude/mods/skill-trim:$tmp/home/.claude/mods/subagent-rows" "$PY" -c 'import json,os,sys; e=json.load(sys.stdin)["env"]; \
  assert e["CLAUDE_CODE_PLUGIN_DIRS"]==os.environ["EXPECT"], "plugin dir not enforced: "+e["CLAUDE_CODE_PLUGIN_DIRS"]; \
  assert e["MY_VAR"]=="1", "sibling env var lost"; print("PASS")'
 
@@ -20,7 +20,7 @@ echo "$out" | EXPECT="$tmp/home/.claude/mods/skill-trim" "$PY" -c 'import json,o
 # round-trips to the exact path.
 quoted_home="$tmp/h\"q\\x"
 out="$(printf '{}' | HOME="$quoted_home" bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
-echo "$out" | EXPECT="$quoted_home/.claude/mods/skill-trim" "$PY" -c 'import json,os,sys; e=json.load(sys.stdin)["env"]; \
+echo "$out" | EXPECT="$quoted_home/.claude/mods/skill-trim:$quoted_home/.claude/mods/subagent-rows" "$PY" -c 'import json,os,sys; e=json.load(sys.stdin)["env"]; \
  assert e["CLAUDE_CODE_PLUGIN_DIRS"]==os.environ["EXPECT"], "quoted HOME mangled: "+e["CLAUDE_CODE_PLUGIN_DIRS"]; print("PASS")'
 
 # chezmoi skips dot-prefixed source names, so the manifest lives under

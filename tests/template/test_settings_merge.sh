@@ -18,7 +18,17 @@ echo "$out" | "$PY" -c 'import json,sys; d=json.load(sys.stdin); \
  assert d["model"]=="haiku", "user model overwritten"; \
  assert d["statusLine"]["command"]=="claude-status", "statusLine missing"; \
  assert d["statusLine"]["refreshInterval"]==10, "refreshInterval default missing"; \
- assert d["subagentStatusLine"]["command"]=="claude-status -subagents", "subagentStatusLine missing"; print("PASS")'
+ assert "subagentStatusLine" not in d, "deprecated subagentStatusLine written"; print("PASS")'
+
+# A machine set up before the subagent-rows mod still has the deprecated key.
+# Only the claude-status value is ours to drop.
+out="$(printf '%s' '{"subagentStatusLine":{"type":"command","command":"claude-status -subagents"}}' | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
+echo "$out" | "$PY" -c 'import json,sys; d=json.load(sys.stdin); \
+ assert "subagentStatusLine" not in d, "deprecated subagentStatusLine kept"; \
+ assert d["statusLine"]["command"]=="claude-status", "main statusLine lost"; print("PASS")'
+out="$(printf '%s' '{"subagentStatusLine":{"type":"command","command":"my-rows"}}' | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"
+echo "$out" | "$PY" -c 'import json,sys; d=json.load(sys.stdin); \
+ assert d["subagentStatusLine"]["command"]=="my-rows", "own subagentStatusLine dropped"; print("PASS")'
 
 # A fresh install (no existing file) takes the dotfiles model default.
 out="$(printf '' | bash "$here/home/private_dot_claude/modify_settings.json.json.tmpl")"

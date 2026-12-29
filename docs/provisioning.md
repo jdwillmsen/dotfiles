@@ -612,12 +612,13 @@ reach them — see the same document.
 Installing those providers also widened what no-mistakes itself can review
 with: `no-mistakes doctor` reports every agent binary it recognises, and until
 codex, grok and opencode were on the box, `claude` was the only one. Script
-`54` sets its `agent` key to the ordered fallback list declared as
-`noMistakesAgent`, but on its own that list only covers an agent that fails
-to start. Script `56` adds `quota_routing`, which moves a run on to the next
-agent when one hits its usage limit. It points the quota report at a command
-that always fails, so the free models stay first. A turn in which OpenCode has
-already run tools is still not retried on another agent.
+`54` sets its `agent` key to the list declared as `noMistakesAgent`. That list
+is `claude` alone, because the pipeline reviews code at every risk tier and in
+private repos, which no other lane is cleared for. At a Claude usage limit the
+run stops, and `no-mistakes axi retry --run <id>` continues it from the failed
+step once the window reopens. Script `56` adds `quota_routing`, which would
+move a run on to the next agent at a usage limit; with one agent listed it has
+nothing to switch to.
 
 That key lives in `~/.no-mistakes/config.yaml`, which the tool ships full of
 documented defaults and extends on upgrade. Script `54` rewrites the one line

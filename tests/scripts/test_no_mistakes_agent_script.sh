@@ -19,6 +19,8 @@ bash_bin="$(command -v bash)"
 
 want="$(chezmoi execute-template --source "$here/home" '{{ .noMistakesAgent }}')"
 [ -n "$want" ] || fail "noMistakesAgent is not declared in the data"
+# The pipeline reviews private and high-risk code, so a fallback may not be added in passing.
+[ "$want" = "[claude]" ] || fail "the pipeline may run on an agent other than claude" "$want"
 
 render() {  # $1 = sandbox home -> prints the rendered trigger
     HOME="$1" chezmoi execute-template --source "$here/home" --destination "$1" <"$trigger"

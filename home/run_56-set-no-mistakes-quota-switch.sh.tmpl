@@ -33,7 +33,7 @@ note="# Added by dotfiles script 56. Lets a run move to the next agent listed ab
 content="$(cat "$config")"
 if [[ "$content" == *"$old_note"* ]]; then
     tmp="$(mktemp "${config}.XXXXXX")"
-    printf '%s\n' "${content/"$old_note"/"$note"}" >"$tmp"
+    printf '%s\n' "${content%%"$old_note"*}${note}${content#*"$old_note"}" >"$tmp"
     mv "$tmp" "$config"
     echo "no-mistakes quota switch: updated the old comment in $config"
 fi

@@ -27,7 +27,9 @@ done < <(jq -r '.provider | to_entries[] | [.key, .value.npm, .value.options.bas
 # A session started without a model may be in a private repo, and only agent-pace
 # checks that. So every model OpenCode picks by itself stays on the LAN.
 lanes="$here/home/dot_config/agents/lanes.toml"
-[ -n "$(jq -r '.model // empty' "$cfg")" ] || fail "no default model, so OpenCode would pick one itself"
+for key in model small_model; do
+    [ -n "$(jq -r --arg k "$key" '.[$k] // empty' "$cfg")" ] || fail "no $key, so OpenCode would pick one itself"
+done
 while IFS= read -r model; do
     python3 -I - "$lanes" "$model" <<'PY' || fail "a default model may send private code out" "$model"
 import sys, tomllib

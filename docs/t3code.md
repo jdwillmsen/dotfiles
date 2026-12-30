@@ -233,11 +233,11 @@ Versions are pinned in the `agentClis` table described in
 is a one-line edit there.
 
 Muse Code has no free tier: it is installed but answers nothing, and T3 lists no
-models for it, until someone signs in. The free way to a Muse model is OpenCode's
-`opencode/muse-ember-1.1-free`. Meta's contributor mode, which trains on what a
-session sends, is on by default for subscriptions; dotfiles holds it off in
-`~/.config/muse/settings.json`. Muse's launcher updates itself, so its
-`agentClis` version is a record of what was checked, not a hold.
+models for it, until someone signs in. OpenCode's catalog has a free Muse model,
+but it has no lane in `lanes.toml`, so agents do not use it. Meta's contributor
+mode, which trains on what a session sends, is on by default for subscriptions;
+dotfiles holds it off in `~/.config/muse/settings.json`. Muse's launcher updates
+itself, so its `agentClis` version is a record of what was checked, not a hold.
 
 **Sign-ins run in your own terminal, never through an agent.** Each command
 above prints or exchanges a credential, and an agent's shell tool persists that
@@ -317,6 +317,11 @@ and which refuses a placeholder key, and NVIDIA NIM, which reads
 `PLATFORMCTL_JDWLABS_NVIDIA_API_KEY` from the environment. Anything OpenCode
 already knows from its own catalog — Anthropic, OpenAI, OpenRouter — is reached
 through `opencode auth login` instead and needs nothing in that file.
+
+The default model is the LAN one, because a session started without a model may
+be in a private repo and nothing checks that. Its 32K window suits short
+prompts only, and OpenCode has no setting that moves a session to another model.
+Name a free hosted model only when `agent-pace assign --repo <owner/name>` returns it.
 
 That variable comes from `~/.config/agent-secrets.env` (mode 600, never in
 git), which `exports.sh` sources for shells and the `20-agent-secrets.conf`

@@ -24,6 +24,23 @@ while IFS=$'\t' read -r name npm base; do
     esac
 done < <(jq -r '.provider | to_entries[] | [.key, .value.npm, .value.options.baseURL] | @tsv' "$cfg")
 
+# A session started without a model may be in a private repo, and only agent-pace
+# checks that. So every model OpenCode picks by itself stays on the LAN.
+lanes="$here/home/dot_config/agents/lanes.toml"
+[ -n "$(jq -r '.model // empty' "$cfg")" ] || fail "no default model, so OpenCode would pick one itself"
+while IFS= read -r model; do
+    python3 -I - "$lanes" "$model" <<'PY' || fail "a default model may send private code out" "$model"
+import sys, tomllib
+lanes = [l for l in tomllib.load(open(sys.argv[1], "rb"))["lane"] if l["model"] == sys.argv[2]]
+sys.exit(not lanes or any(l.get("public_only") or l.get("trial_only") for l in lanes))
+PY
+    case "$model" in gpu-stack/*) ;; *) fail "a default model is not on the LAN" "$model" ;; esac
+done < <(jq -r '.model, .small_model, ((.agent, .agents, .mode) // {} | .[]? | .model?) | select(. != null) | if type == "string" then . else tojson end' "$cfg")
+case "$(jq -r '.provider["gpu-stack"].options.baseURL' "$cfg")" in
+    http://192.168.*) ;;
+    *) fail "the gpu-stack provider does not point at the LAN" ;;
+esac
+
 # A key in the file would be a credential in git. `{env:VAR}` is OpenCode's own
 # indirection; the LAN server wants no credential and is given a placeholder.
 while IFS=$'\t' read -r name key; do

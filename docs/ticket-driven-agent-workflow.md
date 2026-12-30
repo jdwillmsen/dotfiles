@@ -80,8 +80,8 @@ a per-run ticket limit, and no run when quota is above the gate in approach 9.
 
 ### 4. Cheap-first model ladder with escalation
 
-Route by task: free OpenCode (glm-5.3-flash-free, deepseek-v4.1-flash-free,
-minimax-m3.1-flash-free) for implementation and review-fix rounds; Sonnet for
+Route by task: a free lane for R0 implementation and review-fix rounds in a
+public repo, only when `agent-pace assign --repo` returns one; Sonnet for
 research, spikes and anything a free model failed; Opus only for planning,
 final pre-merge review, security and architecture. Skip Codex/Grok on the free
 plans, NIM above 3 concurrent, retired NIM models (GLM 5.3, kimi-k3), NIM DeepSeek and local-chat for
@@ -142,7 +142,7 @@ Work in bursts inside the 1-hour cache window, settle or compact a thread
 before a long break, and start new threads rather than resuming after hours of
 idle. Gate unattended dispatch on `agent-metrics providers`: above about 80%
 on the five-hour or seven-day window, pause Opus and Sonnet dispatch and
-spill to free models or wait.
+spill to the lanes `agent-pace assign` still offers, or wait.
 
 - Cost: the idle re-warm leak was $369 for gaps over an hour, 15% of spend; about 40% looks avoidable.
 - Effort: low for the habit, medium for an automated gate.

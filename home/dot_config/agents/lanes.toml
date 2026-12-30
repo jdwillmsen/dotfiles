@@ -132,8 +132,8 @@ concurrency = 1
 prior = 0.80
 public_only = true
 classes = ["impl", "review-fix", "test", "docs", "research"]
-unavailable_until = "2026-12-30T00:00:00Z"
-notes = "Tested 2026-12-29: 8 of 8 in one run, then refused with the rest of the OpenCode free route after about 185 requests. The quota is per internet address, so every agent shares it. OpenCode says the provider keeps no prompts, but does not name the provider, so public code only."
+unavailable_until = "2027-01-01T10:00:00Z"
+notes = "Tested 2026-12-29 and 30: 15 of 16. The miss was as coordinator, where it skipped a worker's report. The quota is per internet address, so every agent shares it: about 290 requests ended it on 2026-12-30, and it took 21 to 27 hours to return the time before. OpenCode says the provider keeps no prompts, but does not name the provider, so public code only."
 
 [[lane]]
 id = "opencode-iceman-free"
@@ -149,7 +149,7 @@ prior = 0.60
 public_only = true
 classes = ["impl", "review-fix", "test", "docs", "summarize"]
 unavailable_until = "2026-12-30T00:00:00Z"
-notes = "Tested 2026-12-29: 8 of 8 in one run. Same quota as DeepSeek. Prompts are kept and trained on."
+notes = "Tested 2026-12-29 and 30: 16 of 16 in two runs. It still answered on 2026-12-30 while DeepSeek was refused. Prompts are kept and trained on."
 
 [[lane]]
 id = "opencode-glm-flash-free"

@@ -216,11 +216,12 @@ Checked and tested 2026-12-29. This replaces the 2026-09-10 findings, most of
 which no longer hold.
 
 Every option below is behind Claude on multi-step work. They suit short,
-well-scoped tasks whose result is checked.
+well-scoped tasks whose result is checked. This section compares providers; which
+of them an agent may use, and for which repo, is what `agent-pace assign` answers.
 
 | Route | Limit | Verdict |
 |---|---|---|
-| OpenCode free models | No published number; counted per internet address. About 185 requests in 35 minutes ended it for every model | Best quality (DeepSeek V4.1 Flash), but runs out quickly |
+| OpenCode free models | No published number; counted per internet address. On 2026-12-30 roughly 290 requests in 25 minutes ended it for most models; it had come back 21 to 27 hours after the previous stop | Best quality (DeepSeek V4.1 Flash), but runs out quickly |
 | NVIDIA NIM | About 40 requests a minute (third party) | Steadiest. Trial terms bar production use, and prompts are kept |
 | Kilo Gateway, no account | No published number; counted per internet address | Works without a key; a wrong key is refused with 401. Free models may train on prompts |
 | Antigravity | One weekly pool for all Gemini models | Personal plan |

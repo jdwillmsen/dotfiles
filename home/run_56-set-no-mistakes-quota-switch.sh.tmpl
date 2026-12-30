@@ -39,10 +39,10 @@ tmp="$(mktemp "${config}.XXXXXX")"
     printf '%s\n' "$(cat "$config")"
     cat <<'YAML'
 
-# Added by dotfiles script 56. Enabling this also reorders the agents by quota
-# at run start, which would put the paid Claude plan ahead of the free models.
-# An unreadable quota report keeps the configured order and still allows the
-# mid-run switch, so the report command is one that always fails.
+# Added by dotfiles script 56. Lets a run move to the next agent listed above at
+# a usage limit; with one agent listed there is nothing to move to. Enabling it
+# also reorders the agents by quota at run start. An unreadable quota report
+# keeps the configured order, so the report command is one that always fails.
 quota_routing:
   enabled: true
   quota_axi_path: /bin/false

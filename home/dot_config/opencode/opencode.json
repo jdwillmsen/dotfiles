@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "opencode/deepseek-v4.1-flash-free",
+  "model": "gpu-stack/local-chat",
   "provider": {
     "gpu-stack": {
       "npm": "@ai-sdk/openai-compatible",

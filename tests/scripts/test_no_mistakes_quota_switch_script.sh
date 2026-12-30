@@ -58,6 +58,28 @@ run_trigger "$h" 1.111.0
 grep -q "leaving it alone" <<<"$out" || fail "second run did not report a no-op" "$out"
 [ "$after" = "$(cat "$h/.no-mistakes/config.yaml")" ] || fail "second run rewrote the file"
 
+# The comment an earlier version wrote is swapped for the current one, and
+# nothing else in the file moves.
+h="$(new_home)"
+cfg="$h/.no-mistakes/config.yaml"
+section='quota_routing:
+  enabled: true
+  quota_axi_path: /bin/false
+trailing_key: kept'
+printf '%s\n' '
+# Added by dotfiles script 56. Enabling this also reorders the agents by quota
+# at run start, which would put the paid Claude plan ahead of the free models.
+# An unreadable quota report keeps the configured order and still allows the
+# mid-run switch, so the report command is one that always fails.' "$section" >>"$cfg"
+settings="$(grep -v '^#' "$cfg")"
+run_trigger "$h" 1.111.0
+if grep -q "free models" "$cfg"; then fail "the old comment is still there" "$(cat "$cfg")"; fi
+[ "$(grep -c "Added by dotfiles script 56" "$cfg")" = 1 ] || fail "the comment is missing or doubled" "$(cat "$cfg")"
+[ "$settings" = "$(grep -v '^#' "$cfg")" ] || fail "replacing the comment changed a setting" "$(cat "$cfg")"
+before="$(cat "$cfg")"
+run_trigger "$h" 1.111.0
+[ "$before" = "$(cat "$cfg")" ] || fail "a second run changed the file again"
+
 # A hand-written section, an older binary and a foreign destination are left alone.
 h="$(new_home)"
 printf 'quota_routing:\n  enabled: false\n' >>"$h/.no-mistakes/config.yaml"

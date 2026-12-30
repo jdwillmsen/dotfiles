@@ -20,6 +20,23 @@ if [ ! -f "$config" ]; then
     echo "no-mistakes quota switch: no $config — run 'no-mistakes init' in a repo first"
     exit 0
 fi
+# Machines set up while free models led the agent list still carry a comment that
+# says so. Only that exact text is replaced; the settings below it stay as found.
+old_note="# Added by dotfiles script 56. Enabling this also reorders the agents by quota
+# at run start, which would put the paid Claude plan ahead of the free models.
+# An unreadable quota report keeps the configured order and still allows the
+# mid-run switch, so the report command is one that always fails."
+note="# Added by dotfiles script 56. Lets a run move to the next agent listed above at
+# a usage limit; with one agent listed there is nothing to move to. Enabling it
+# also reorders the agents by quota at run start. An unreadable quota report
+# keeps the configured order, so the report command is one that always fails."
+content="$(cat "$config")"
+if [[ "$content" == *"$old_note"* ]]; then
+    tmp="$(mktemp "${config}.XXXXXX")"
+    printf '%s\n' "${content/"$old_note"/"$note"}" >"$tmp"
+    mv "$tmp" "$config"
+    echo "no-mistakes quota switch: updated the old comment in $config"
+fi
 if grep -Eq "^(quota_routing|\"quota_routing\"|'quota_routing')[[:space:]]*:" "$config"; then
     echo "no-mistakes quota switch: $config already has a quota_routing section — leaving it alone"
     exit 0
@@ -37,12 +54,8 @@ fi
 tmp="$(mktemp "${config}.XXXXXX")"
 {
     printf '%s\n' "$(cat "$config")"
+    printf '\n%s\n' "$note"
     cat <<'YAML'
-
-# Added by dotfiles script 56. Lets a run move to the next agent listed above at
-# a usage limit; with one agent listed there is nothing to move to. Enabling it
-# also reorders the agents by quota at run start. An unreadable quota report
-# keeps the configured order, so the report command is one that always fails.
 quota_routing:
   enabled: true
   quota_axi_path: /bin/false

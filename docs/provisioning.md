@@ -625,7 +625,8 @@ documented defaults and extends on upgrade. Script `54` rewrites the one line
 and leaves the rest byte for byte, the same reasoning as `52` and T3's
 `settings.json`: chezmoi managing a file the application owns freezes it at
 whatever version wrote the copy in the source dir. The daemon reads its config
-at startup, so the change lands on `no-mistakes daemon restart`.
+at startup, so the change lands on `no-mistakes daemon restart`, run
+while no pipeline is active; until then it keeps using the old list.
 
 Script `55` adds `commit.trailers` to the same file, from
 `noMistakesCommitTrailers`, so the fix commits the pipeline makes name the

@@ -85,6 +85,9 @@ for lane in opened:
         assert lane["status"] == "explore" and lane["max_risk"] == "R0", f"{lane['id']} may take work above R0"
         assert "review" not in lane["classes"], f"{lane['id']} may review"
         assert lane.get("public_only") is True, f"{lane['id']} may take private code"
+    if lane["provider"] == "cursor":
+        assert lane.get("public_only") is True, f"{lane['id']} may take private code"
+        assert "review" not in lane["classes"], f"{lane['id']} may review"
 nim = [l for l in lanes.values() if l["model"].startswith("nvidia/")]
 assert nim and all(l.get("public_only") is True and l.get("trial_only") is True for l in nim), "a NIM lane lost a limit"
 assert sum(l["concurrency"] for l in nim if l["status"] != "paused") <= 3, "more than three NIM requests at once"
@@ -1059,7 +1062,7 @@ open(sys.argv[2], "w").write(re.sub(r"(?m)^unavailable_until = .*\n", "", s))
 PY
 AGENT_PACE_LANES="$tmp/live-open.toml" run 0 ladder --class docs --risk R0 --repo me/closed --trial --json
 check "not {'opencode-deepseek-flash-free', 'opencode-iceman-free', 'opencode-kilo-glyph', 'opencode-nim-qwen4', 'opencode-nim-inkling-mini',
-  'opencode-nim-nemotron-super-vl'} & {r['lane'] for r in j['ladder']}" "a live public-only lane takes private code"
+  'opencode-nim-nemotron-super-vl', 'grok-build-4-7', 'grok-build-composer'} & {r['lane'] for r in j['ladder']}" "a live public-only lane takes private code"
 
 # Only limited lanes can review here, so nothing hides one being picked.
 python3 -I - "$tmp/limited.toml" "$tmp/limited-review.toml" <<'PY'

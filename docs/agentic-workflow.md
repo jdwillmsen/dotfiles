@@ -227,7 +227,7 @@ it.
 | Main-session planning; architecture, final pre-merge review, security, and a bug Sonnet already failed on — in any session or subagent | Claude Opus 5.6 (Fable 5.2 for the hardest, held to about 1% of dispatches) |
 | Implementation, research, routine review | Claude Sonnet 5.6 — the subagent default |
 | Search, summarizing, log reading | Claude Haiku 5.5 |
-| Bulk or mechanical edits, docs, test scaffolding, overflow implementation | The lane `agent-pace assign --class <class> --risk <tier> --repo <owner/name>` picks. Do not choose a free model by hand: every open OpenCode lane takes R0 work in a public repo only, and the NVIDIA NIM ones (Nemotron 3.5 Super VL, Qwen4 35B, Inkling 2 Mini) also need `--trial`, for work that will not ship |
+| Bulk or mechanical edits, docs, test scaffolding, overflow implementation | The lane `agent-pace assign --class <class> --risk <tier> --repo <owner/name>` picks. Do not choose a free model by hand: every open OpenCode lane takes R0 work in a public repo only, and the NVIDIA NIM ones (Nemotron 3.5 Super VL, Qwen4 35B, Inkling 2 Mini) also need `--trial`, for work that will not ship. The Grok trial lanes take public repos only too |
 | Short plain prompts, private or unlimited | OpenCode or Pi on `gpu-stack/local-chat`. No agent tasks: its 32K window is too small once the tool's own prompt is in it |
 | Second-opinion review from another model family | Codex (GPT-6 Luna). Grok does no reviews during its trial |
 | Defensive security work on our own code and infrastructure that needs the Cyber Verification Program | Claude Mythos 5.2, chosen by hand; never a lane, subagent default or unattended job |

@@ -51,6 +51,10 @@ the output names the lanes left out and why.
   all the worker has: ticket key, goal, repo and worktree path, files and
   constraints, the exact commands that prove it works, the commit trailers for
   that model, "no push, no PR, use /usr/bin/git inside the worktree".
+- For a `cursor` lane, set `target.options`: `fastMode: false`, and for Grok 4.7
+  also `contextWindow: "256k"`. T3 defaults to fast at 500k, which uses up the
+  weekly pool three times as fast. Pick only Grok and Composer models there:
+  others are billed on top of the plan.
 - Keep the brief short: a long rulebook pasted into every brief costs tokens and
   is skimmed. Put shared rules in a file inside the worktree and name it.
 - Several workers at once: each gets its own worktree and branch. Respect each

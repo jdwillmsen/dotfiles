@@ -280,8 +280,8 @@ max_risk = "R1"
 concurrency = 2
 prior = 0.60
 public_only = true
-classes = ["impl", "review-fix", "test", "docs", "review", "research", "summarize"]
-notes = "Two-week Grok trial, begun by 2026-12-31: pause this lane and give its share back to codex-luna when the trial ends. Launch with fastMode false and contextWindow 256k: T3 defaults to fast at 500k, which costs three times as much of the weekly pool. Public code only until the account's privacy mode is confirmed."
+classes = ["impl", "review-fix", "test", "docs", "research", "summarize"]
+notes = "Two-week Grok trial, over by 2027-01-14: then pause both grok-build lanes and give their 18 points back to codex-luna. Starts at R1 instead of R0 because the trial is too short to widen it step by step; no reviews until it has results. Public code only until the account's privacy mode is confirmed."
 
 [[lane]]
 id = "grok-build-composer"
@@ -296,7 +296,7 @@ concurrency = 1
 prior = 0.55
 public_only = true
 classes = ["docs", "test", "summarize"]
-notes = "Same trial and weekly pool as grok-build-4-7, at under half the price per token. Launch with fastMode false."
+notes = "Same trial, end date and weekly pool as grok-build-4-7, at under half the price per token. Answered a one-line probe on 2026-12-31."
 
 [[lane]]
 id = "grok-4-7"

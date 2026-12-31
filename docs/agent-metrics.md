@@ -108,6 +108,8 @@ What a provider reports varies, and a missing window is not a clean bill:
 - **Claude** reports a five-hour, a weekly and a per-model weekly window.
 - **Codex** reports one monthly window for the free plan.
 - **Cursor** reports a monthly total split into Cursor models and other models.
+  That is the legacy plans' layout. The X Subscription plans have one weekly
+  pool for Grok and Composer; how T3 reports it is unchecked.
 - **Grok, Antigravity, OpenCode** report no windows. Grok does enforce a limit
   (a session here failed with "usage limit reached"); T3 just cannot see it.
 

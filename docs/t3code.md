@@ -306,7 +306,8 @@ provider's environment, so a CLI that says "Logged in" can still show "Not
 authenticated" in T3. A 2026-10-30 probe on the Free tier was refused for
 Composer 2.5 and Gemini 4 Argon ("Model unavailable on Free") and hit the usage
 limit on Auto, though Cursor's published model list says Free includes Composer;
-re-probe before relying on either.
+re-probe before relying on either. On 2026-12-31, with the two-week Grok trial,
+Grok 4.7, Composer 2.5 and Auto all answered.
 
 ### OpenCode models
 

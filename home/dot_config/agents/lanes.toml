@@ -260,13 +260,43 @@ provider = "codex"
 model = "gpt-6-luna"
 family = "openai"
 status = "active"
-share = 23
+share = 5
 max_risk = "R1"
 concurrency = 2
 prior = 0.85
 classes = ["review", "research", "impl", "review-fix"]
 unavailable_until = "2027-01-26T00:00:00Z"
 notes = "ChatGPT Free plan has no usage left until 2027-01-26; a test on 2026-12-27 never started. Fast second-opinion R1 reviewer."
+
+[[lane]]
+id = "grok-build-4-7"
+group = "free"
+provider = "cursor"
+model = "grok-4.7"
+family = "xai"
+status = "active"
+share = 14
+max_risk = "R1"
+concurrency = 2
+prior = 0.60
+public_only = true
+classes = ["impl", "review-fix", "test", "docs", "review", "research", "summarize"]
+notes = "Two-week Grok trial, begun by 2026-12-31: pause this lane and give its share back to codex-luna when the trial ends. Launch with fastMode false and contextWindow 256k: T3 defaults to fast at 500k, which costs three times as much of the weekly pool. Public code only until the account's privacy mode is confirmed."
+
+[[lane]]
+id = "grok-build-composer"
+group = "free"
+provider = "cursor"
+model = "composer-2.5"
+family = "cursor"
+status = "explore"
+share = 4
+max_risk = "R0"
+concurrency = 1
+prior = 0.55
+public_only = true
+classes = ["docs", "test", "summarize"]
+notes = "Same trial and weekly pool as grok-build-4-7, at under half the price per token. Launch with fastMode false."
 
 [[lane]]
 id = "grok-4-7"
@@ -280,7 +310,7 @@ max_risk = "R1"
 concurrency = 1
 prior = 0.60
 classes = ["impl", "review-fix", "test", "docs", "review", "research"]
-notes = "Legacy grok ACP retired; Grok Build (cursor) not signed in on 2026-12-24."
+notes = "Legacy grok ACP retired; the grok-build lanes on the cursor provider replace it. Kept so its history maps here."
 
 [[lane]]
 id = "antigravity-gemini-flash"
@@ -309,7 +339,7 @@ max_risk = "R0"
 concurrency = 1
 prior = 0.55
 classes = ["docs", "test", "review-fix", "summarize"]
-notes = "Legacy grok ACP retired; Grok Build (cursor) not signed in on 2026-12-24."
+notes = "Legacy grok ACP retired; the grok-build lanes on the cursor provider replace it. Kept so its history maps here."
 
 [[lane]]
 id = "grok-build"
@@ -323,7 +353,7 @@ max_risk = "R0"
 concurrency = 1
 prior = 0.55
 classes = ["impl", "test", "docs"]
-notes = "Legacy grok ACP retired; Grok Build (cursor) not signed in on 2026-12-24."
+notes = "Legacy grok ACP retired; the grok-build lanes on the cursor provider replace it. Kept so its history maps here."
 
 [[lane]]
 id = "antigravity-gemini-flash-medium"

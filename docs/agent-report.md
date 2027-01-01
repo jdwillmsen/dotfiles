@@ -9,8 +9,9 @@ The design is in
 
 ## What a run does
 
-0. The service first runs `agent-metrics collect`, so a catch-up run after
-   downtime never reports from stale data.
+0. The service first runs `agent-metrics collect --no-enrich`, so a catch-up
+   run after downtime never reports from stale data. Merged and reverted states
+   come from the daily `agent-eval-collect` pass, not from the report.
 1. Computes the window and an equal previous one, all in UTC (below). The
    timers assume the box runs in UTC; the windows are UTC either way, but the
    calendar slots are in local time.

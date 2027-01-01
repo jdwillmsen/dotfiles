@@ -36,7 +36,7 @@ When your first message says PRACTICE RUN, Claude is working and a Claude lead i
 
 ### 0. Should you be working?
 
-Run `claude-standin check` before you send or start anything, and again before each new worker. Go on only when it prints `verdict: continue`. Anything else, including an error or no output, means stop: write the state file and stop.
+Your latest message gives your check command, `claude-standin check --run <id>`. Run it before you send or start anything, and again before each new worker. Go on only when it prints `verdict: continue`. Anything else, including an error or no output, means stop: write the state file and stop.
 
 ### 1. Look
 
@@ -61,7 +61,7 @@ Do not send a message to a thread whose model is Claude while Claude is out: it 
 
 ### 3. Start new work, only if all of these are true
 
-- `claude-standin check` says continue.
+- Your check command says continue.
 - No worker in the list has this ticket already, not even an idle or stopped one. A second worker on the same ticket makes a mess.
 - The ticket is labelled R0 (docs, tests, comments). Run `change-class --plan FILE` on the ticket text. If it says anything higher, or you are unsure, do not start.
 - `gh repo view OWNER/NAME --json visibility` says `PUBLIC`.
@@ -115,7 +115,7 @@ End your reply with one plain line the owner can read: what you did and what wai
 - A step would need something on the Never list.
 - Two routes in a row are out of quota.
 - Two workers you started have failed.
-- `claude-standin check` says stop. Write the state file one last time and hand over to the lead.
+- Your check command says stop. Write the state file one last time and hand over to the lead.
 
 ## When the lead returns
 

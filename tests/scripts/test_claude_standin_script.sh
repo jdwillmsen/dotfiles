@@ -33,6 +33,8 @@ cat >"$tmp/t3" <<'SH'
 d="$(dirname "$0")"
 printf '%s ' "$@" | tr '\n' ' ' >>"$d/calls"
 echo >>"$d/calls"
+run="$(printf '%s ' "$@" | grep -o 'check --run [0-9a-f]*' | tail -1 | awk '{print $3}')"
+[ -z "$run" ] || echo "$run" >"$d/run"
 case "$2" in
 add) ;;
 start)
@@ -65,6 +67,8 @@ at() {
     CLAUDE_STANDIN_NOW="$((t0 + minutes * 60))" "$standin" "$@" >"$out" 2>&1 || got=$?
     [ "$got" = "$want" ] || fail "claude-standin $* at +${minutes}m exited $got, want $want" "$(cat "$out")"
 }
+# The stand-in's own check, with the run id its latest message gave.
+chk() { at "$1" "$2" check --run "$(cat "$tmp/run")"; }
 has() { grep -qF -- "$1" "$out" || fail "${2:-missing: $1}" "$(cat "$out")"; }
 count() {
     local n
@@ -121,12 +125,12 @@ count "thread send thread-1 Next round." 1
 status running
 at 120 0 tick
 count "thread send thread-1 Next round." 1 "a busy stand-in was sent another round"
-at 120 0 check
+chk 120 0
 has "verdict: continue"
 
 # ── Claude back: ask it to stop, tell the lead only once its turn has ended ──
 claude ok
-at 130 3 check
+chk 130 3
 has "verdict: stop"
 at 130 0 tick
 has "result: stopping"
@@ -252,7 +256,7 @@ running
 status running
 at 20 0 off
 count "Stop: the stand-in was switched off" 1
-at 21 3 check
+chk 21 3
 status completed
 at 30 0 tick
 at 40 0 tick
@@ -266,7 +270,7 @@ at 0 0 drill
 has "practice: true"
 count "thread start --title Stand-in: practice run" 1
 count "READ ONLY" 1
-at 1 0 check
+chk 1 0
 has "read only"
 at 2 1 drill
 at 10 0 tick
@@ -307,7 +311,7 @@ status running
 claude ok
 at 20 0 tick
 claude out
-at 21 3 check
+chk 21 3
 
 # ── Off during an unconfirmed start stops what turns out to exist ──
 reset
@@ -317,7 +321,7 @@ touch "$tmp/lose"
 echo 'not json' >"$tmp/badlist"
 at 0 1 drill
 at 1 0 off
-at 2 3 check
+chk 2 3
 rm "$tmp/badlist" "$tmp/lose"
 at 10 0 tick
 count "thread send thread-9 Stop: the stand-in was switched off" 1
@@ -360,6 +364,41 @@ at 110 0 tick
 at 120 0 tick
 count "thread start" 1 "the stuck thread was reused"
 
+# ── Only the current run may carry on ──
+running
+old="$(cat "$tmp/run")"
+status waiting
+at 20 0 tick
+at 90 0 tick
+claude ok
+status completed
+at 100 0 tick
+claude out
+at 110 0 tick
+at 120 0 tick
+chk 121 0
+at 121 3 check --run "$old"
+has "not the current"
+at 121 3 check
+
+# ── A deleted earlier thread is not waited on for ever ──
+earlier
+status 'x"'
+at 50 0 tick
+at 120 0 tick
+rm "$tmp/nosend"
+at 130 0 tick
+count "thread start" 1 "a thread that cannot be read blocked a new one"
+
+# ── A notice T3 keeps refusing is dropped in the end ──
+running
+status failed
+at 41 0 tick
+touch "$tmp/nosend"
+at 72 0 tick
+for m in $(seq 82 10 230); do at "$m" 0 tick; done
+grep -q '"unsent"' "$CLAUDE_STANDIN_STATE/state.json" && fail "a refused notice was kept for ever"
+
 # ── A notice T3 did not take is sent later ──
 running
 status failed
@@ -383,7 +422,7 @@ grep -q '"gave_up": true' "$CLAUDE_STANDIN_STATE/state.json" && fail "one failed
 # ── A switch that is off stops a thread by itself, whatever else was recorded ──
 running
 sed -i 's/"enabled": true/"enabled": false/' "$CLAUDE_STANDIN_STATE/state.json"
-at 20 3 check
+chk 20 3
 has "switched off"
 
 # ── Its own folder, registered only when T3 does not know it ──

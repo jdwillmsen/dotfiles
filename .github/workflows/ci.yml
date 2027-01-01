@@ -123,8 +123,8 @@ jobs:
           # A re-run of one shard replaces its earlier list instead of failing on the name.
           overwrite: true
 
-  chezmoi-apply:
-    name: template tests and apply
+  template-tests:
+    name: template unit tests
     runs-on: ubuntu-latest
     env:
       CHEZMOI_AGE_KEY: ${{ secrets.CHEZMOI_AGE_KEY }}
@@ -136,6 +136,33 @@ jobs:
 
       - name: Template unit tests
         run: for t in tests/template/*.sh; do bash "$t"; done
+
+      # Several tests do a full apply, which installs and starts a no-mistakes
+      # daemon inside a sandbox HOME. Nothing else in a job that runs this step
+      # installs one, so any surviving daemon means the harness teardown
+      # regressed.
+      - &stray-daemon-check
+        name: No daemon left running
+        run: |
+          # shellcheck disable=SC2009  # pgrep is not installed everywhere
+          stray="$(ps -eo pid=,args= |
+            grep -F 'no-mistakes daemon' | grep -v grep || true)"
+          if [ -n "$stray" ]; then
+            echo "the tests leaked a daemon:"
+            echo "$stray"
+            exit 1
+          fi
+
+  chezmoi-apply:
+    name: chezmoi apply and smoke
+    runs-on: ubuntu-latest
+    env:
+      CHEZMOI_AGE_KEY: ${{ secrets.CHEZMOI_AGE_KEY }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install chezmoi
+        run: sh -c "$(curl -fsLS get.chezmoi.io)" -- -b "$HOME/.local/bin"
 
       - name: chezmoi doctor
         run: |
@@ -172,24 +199,14 @@ jobs:
         # dummy): tests/smoke.sh's chez_apply does a real full apply that
         # decrypts encrypted_ source files, and a bad key would abort the
         # whole apply on first decrypt failure.
-        run: |
-          bash tests/smoke.sh
-          # The apply above installs and starts a no-mistakes daemon inside its
-          # sandbox HOME, and nothing else in this job installs one anywhere, so
-          # any surviving daemon means the harness teardown regressed.
-          # shellcheck disable=SC2009  # pgrep is not installed everywhere
-          stray="$(ps -eo pid=,args= |
-            grep -F 'no-mistakes daemon' | grep -v grep || true)"
-          if [ -n "$stray" ]; then
-            echo "smoke.sh leaked a daemon:"
-            echo "$stray"
-            exit 1
-          fi
+        run: bash tests/smoke.sh
+
+      - *stray-daemon-check
 
   chezmoi:
     # The ruleset requires this name, so it answers for every job above it.
     name: chezmoi verify + smoke
-    needs: [script-tests, chezmoi-apply]
+    needs: [script-tests, template-tests, chezmoi-apply]
     # A skipped required check counts as passing, so this must run even when a
     # job it needs failed or the run was cancelled.
     if: always()
@@ -198,10 +215,11 @@ jobs:
       - name: Every job succeeded
         env:
           SCRIPT_TESTS: ${{ needs.script-tests.result }}
+          TEMPLATE_TESTS: ${{ needs.template-tests.result }}
           APPLY: ${{ needs.chezmoi-apply.result }}
         run: |
-          echo "script tests: $SCRIPT_TESTS, template tests and apply: $APPLY"
-          [ "$SCRIPT_TESTS" = success ] && [ "$APPLY" = success ]
+          echo "script tests: $SCRIPT_TESTS, template unit tests: $TEMPLATE_TESTS, apply and smoke: $APPLY"
+          [ "$SCRIPT_TESTS" = success ] && [ "$TEMPLATE_TESTS" = success ] && [ "$APPLY" = success ]
 
       - uses: actions/checkout@v7.0.1
 

@@ -1168,7 +1168,14 @@ for w in "${!cal[@]}"; do
     fi
 done
 if command -v systemd-analyze >/dev/null 2>&1; then
-    systemd-analyze verify --user "$svc" 2>&1 | grep -i "agent-report" | grep -iv "no such file\|not-found" && fail "systemd rejects the service" || true
+    # Captured first: verify exits non-zero on a machine without the installed
+    # binaries, which under pipefail would hide whatever grep found.
+    verified=0
+    out_verify="$(XDG_RUNTIME_DIR="$tmp" systemd-analyze verify --user "$svc" 2>&1)" || verified=$?
+    mine="$(grep "agent-report" <<<"$out_verify" || true)"
+    [ "$verified" -eq 0 ] || [ -n "$mine" ] || fail "systemd-analyze could not check the service" "$out_verify"
+    bad="$(grep -Ev ': Command [^ ]*/\.local/bin/(agent-metrics|agent-report) is not executable: No such file or directory$' <<<"$mine" || true)"
+    [ -z "$bad" ] || fail "systemd rejects the service" "$bad"
 fi
 
 # ── Trigger: stubbed systemctl/loginctl ──

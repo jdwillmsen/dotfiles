@@ -106,7 +106,7 @@ Write `~/projects/jdwillmsen/reports/free-models/state/<UTC time>.json`. Make a 
 }
 ```
 
-Use an empty list when there is nothing. Use `"unknown"` when you could not find out. Never fill a gap with a guess. A state file is read by the owner and the lead: keep private code out of it.
+Every `thread` is the thread id, never its title: the lead opens it from this file. Use an empty list when there is nothing. Use `"unknown"` when you could not find out. Never fill a gap with a guess. A state file is read by the owner and the lead: keep private code out of it.
 
 End your reply with one plain line the owner can read: what you did and what waits.
 

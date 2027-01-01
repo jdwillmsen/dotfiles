@@ -7,7 +7,7 @@ Date: 2026-10-09. Piece 1 of 5 of the workflow audit loop.
 `agent-audit` reports on agent usage per window and stops at a Jira ticket.
 The agreed direction is a loop that changes the workflow: measure every
 session, show trends, and open reviewable PRs against this repo. It is built
-in five pieces, each with its own spec and plan:
+in five pieces, each with its own spec:
 
 1. **Metrics store, daily collector, budget ledger and quota log** (this spec).
 2. Reports for daily, weekly, biweekly, monthly, quarterly and yearly

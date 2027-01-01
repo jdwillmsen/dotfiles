@@ -233,6 +233,10 @@ it.
 | Second-opinion review from another model family | Codex (GPT-6 Luna). Grok does no reviews during its trial |
 | Defensive security work on our own code and infrastructure that needs the Cyber Verification Program | Claude Mythos 5.2, chosen by hand; never a lane, subagent default or unattended job |
 
+In T3, Mythos works only through the `claude_direct` provider, which uses the
+owner's own sign-in. Through `claudeAgent` (the hub) it fails with
+`400 unknown provider for model`, although T3 lists it there.
+
 Mythos access is for the approved account holder and internal use only, so a
 guest or another person never drives a thread on it. It costs what Fable does
 and shares its weekly cap.

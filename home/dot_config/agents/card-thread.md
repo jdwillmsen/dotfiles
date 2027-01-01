@@ -39,7 +39,8 @@ To withdraw later, send any message naming owner/repo#N.
 Card answer from "{title}".
 Question: {the exact question}
 Answer: <the owner's answer, word for word>
-4. End your turn with those three lines.
+4. Only if step 3 succeeded, call mcp__t3-code__t3_thread_organize with action "settle" and no threadId, so this thread leaves the sidebar.
+5. End your turn with those three lines.
 ```
 
 For a question that is not an approval, give your own message, question, header
@@ -60,8 +61,9 @@ merge-captain approve-from-chat owner/repo#N --thread <card thread id> --card
 ```
 
 If the owner typed the fallback line instead, record it with `--quote` and the
-lead's own thread id. Then settle the card thread. If no message arrived, read
-the card thread at the next round.
+lead's own thread id. The card thread settles itself once its message is sent;
+settle it yourself if it did not. If no message arrived, read the card thread at
+the next round.
 
 ## Replacing or dropping a card
 

@@ -5,7 +5,7 @@ here="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$here/tests/lib.sh"
 chez_require_key
 dest="$(chez_sandbox)"
-chez_apply "$(chez_init personal)" "$dest" >/dev/null 2>&1 || true
+out="$(chez_apply "$(chez_init personal)" "$dest" 2>&1)" || { echo "FAIL: apply failed"; echo "$out"; exit 1; }
 for f in aliases exports functions; do
     [ -f "$dest/.config/shell/$f.sh" ] || { echo "FAIL: missing $f.sh"; exit 1; }
 done

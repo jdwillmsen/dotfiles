@@ -104,14 +104,18 @@ def save(state):
     os.replace(tmp, STATE_FILE)
 
 
-def call(argv):
-    """Output of a command, or None when it did not succeed."""
+def call(argv, quiet=False):
+    """Output of a command, or None when it did not succeed. `quiet` keeps the
+    command's own words, which can name a private repo, out of ours."""
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as e:
-        print(f"claude-standin: {argv[0]}: {e}", file=sys.stderr)
+        if not quiet:
+            print(f"claude-standin: {argv[0]}: {e}", file=sys.stderr)
         return None
     if r.returncode != 0:
+        if quiet:
+            return None
         print(f"claude-standin: {' '.join(argv[:3])} exited {r.returncode}: {r.stderr.strip()[:300]}",
               file=sys.stderr)
         return None
@@ -428,7 +432,7 @@ def tick(state):
 def is_public(repo, seen):
     """Only GitHub saying so counts; anything else is private."""
     if repo not in seen:
-        out = call([GH, "repo", "view", str(repo), "--json", "visibility"])
+        out = call([GH, "repo", "view", str(repo), "--json", "visibility"], quiet=True)
         try:
             seen[repo] = json.loads(out)["visibility"] == "PUBLIC"
         except (TypeError, ValueError, KeyError):

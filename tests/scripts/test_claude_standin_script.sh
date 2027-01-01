@@ -443,7 +443,7 @@ count "Your supervisor adds: skip the blue thread" 1
 reset
 export CLAUDE_STANDIN_GH="$tmp/gh" CLAUDE_STANDIN_PROJECTS="$tmp/project" CLAUDE_STANDIN_ROUNDS="$tmp/rounds"
 # shellcheck disable=SC2016  # the stub expands these itself
-printf '#!/bin/sh\ncase "$3" in o/public) v=PUBLIC ;; o/secret) v=PRIVATE ;; *) exit 1 ;; esac\nprintf '\''{"visibility":"%%s"}\\n'\'' "$v"\n' >"$tmp/gh"
+printf '#!/bin/sh\ncase "$3" in o/public) v=PUBLIC ;; o/secret) v=PRIVATE ;; *) echo "no repository $3" >&2; exit 1 ;; esac\nprintf '\''{"visibility":"%%s"}\\n'\'' "$v"\n' >"$tmp/gh"
 chmod +x "$tmp/gh"
 mkdir -p "$tmp/rounds"
 echo '{"started":[{"thread":"mine"}]}' >"$tmp/rounds/2027-01-01T00:00Z.json"

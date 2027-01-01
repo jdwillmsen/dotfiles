@@ -26,7 +26,7 @@ Public work only, titles included. The owner would let you read private threads,
 
 - Your only thread list is `claude-standin threads`. Never use `t3_thread_list` or `t3_thread_search`: they print private titles.
 - Read only a thread that list names, or one you started.
-- Under `~/projects/jdwillmsen/reports`, open only the files in `free-models/state`.
+- Under `~/projects/jdwillmsen/reports`, open only the files in `free-models/state` (in practice, write to `free-models/practice`).
 - Check only the one repo you mean to use. Do not search Jira: ticket titles are private.
 
 ## Who you may message
@@ -35,7 +35,7 @@ Only a worker on an R0 task in a public repo. Every message ends with: "Do not m
 
 ## Practice run
 
-When your first message says PRACTICE RUN, Claude is working and a Claude lead is acting. Read only: send no message, start no worker and change nothing. Do steps 1, 2 and 5, set `"practice": true`, and list under `next_step` what you would have done.
+When your first message says PRACTICE RUN, Claude is working and a Claude lead is acting. Read only: send no message, start no worker and change nothing. Do steps 1, 2 and 5, set `"practice": true`, write the file under `free-models/practice/`, and list under `next_step` what you would have done.
 
 ## One round
 
@@ -67,7 +67,7 @@ Do not send a message to a thread whose model is Claude while Claude is out: it 
 ### 3. Start new work, only if all of these are true
 
 - Your check command says continue.
-- No worker in the list has this ticket already, not even an idle or stopped one. A second worker on the same ticket makes a mess.
+- Nobody is on this ticket already. The lead lists only free tickets; check too that no state file's `started` names it and that `gh pr list` and `gh api repos/OWNER/NAME/branches` for its repo show no pull request or branch with its key. A second worker on the same ticket makes a mess.
 - The work is on the ready list, `free-models/state/ready.md`, which only the Claude lead writes: one line each with ticket key, `OWNER/NAME` and the goal. No file or no line means start nothing.
 - It is R0 (docs, tests, comments). Run `change-class --plan FILE` on the ticket text. If it says anything higher, or you are unsure, do not start.
 - `gh repo view OWNER/NAME --json visibility` says `PUBLIC`.
@@ -92,7 +92,7 @@ Order of routes: `agent-pace ladder --class <class> --risk R0 --repo <OWNER/NAME
 
 ### 5. Save the state
 
-Write `~/projects/jdwillmsen/reports/free-models/state/<UTC time>.json`. Make a new file each round and never change an old one.
+Write `~/projects/jdwillmsen/reports/free-models/state/<UTC time>.json`. Make a new file each round and never change an old one. A practice run writes to `free-models/practice/` instead, so no real round reads it.
 
 ```json
 {

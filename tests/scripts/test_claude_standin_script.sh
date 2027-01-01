@@ -34,6 +34,7 @@ d="$(dirname "$0")"
 printf '%s ' "$@" | tr '\n' ' ' >>"$d/calls"
 echo >>"$d/calls"
 case "$2" in
+add) ;;
 start)
     # The start must already be on disk, or a run cut short here would repeat it.
     grep -q '"pending"' "$CLAUDE_STANDIN_STATE/state.json" 2>/dev/null || echo nopending >>"$d/calls"
@@ -385,6 +386,20 @@ sed -i 's/"enabled": true/"enabled": false/' "$CLAUDE_STANDIN_STATE/state.json"
 at 20 3 check
 has "switched off"
 
+# ── Its own folder, registered only when T3 does not know it ──
+reset
+at 0 0 on
+count "project add" 0
+reset
+echo 'not json' >"$tmp/badlist"
+at 0 0 on
+count "project add $tmp/project --title Stand-in" 1
+
+# ── A supervisor's conditions reach the practice thread ──
+reset
+at 0 0 drill --note "skip the blue thread"
+count "Your supervisor adds: skip the blue thread" 1
+
 # ── An unreadable agent-pace starts nothing ──
 reset
 printf '#!/bin/sh\nexit 1\n' >"$tmp/pace"
@@ -398,5 +413,50 @@ count "thread start" 0
 echo '{' >"$CLAUDE_STANDIN_STATE/state.json"
 at 30 1 tick
 has "cannot read"
+
+# ── The units and the script that enables the timer ──
+units="$here/home/dot_config/systemd/user"
+trigger="$here/home/run_onchange_61-enable-claude-standin.sh.tmpl"
+grep -qx 'ExecStart=%h/.local/bin/claude-standin tick' "$units/claude-standin.service" || fail "service ExecStart"
+grep -q '^Environment=PATH=%h/.local/bin:' "$units/claude-standin.service" || fail "service needs a PATH"
+grep -q '^TimeoutStartSec=' "$units/claude-standin.service" || fail "service needs a hard timeout"
+grep -qx 'Persistent=false' "$units/claude-standin.timer" || fail "a missed tick must not be caught up"
+grep -qx 'Unit=claude-standin.service' "$units/claude-standin.timer" || fail "timer target"
+for u in claude-standin.service claude-standin.timer; do
+    grep -qF "include \"dot_config/systemd/user/$u\" | sha256sum" "$trigger" ||
+        fail "the trigger does not re-run when $u changes"
+done
+if command -v chezmoi >/dev/null 2>&1; then
+    : >"$tmp/empty.toml"
+    chezmoi execute-template --source "$here" --config "$tmp/empty.toml" <"$trigger" >"$tmp/run.sh" ||
+        fail "the enable script does not render"
+    shellcheck -s bash "$tmp/run.sh" || fail "the enable script does not lint"
+else
+    cp "$trigger" "$tmp/run.sh"
+fi
+trig="$tmp/trig"
+mkdir -p "$trig/bin" "$trig/home/.config/systemd/user" "$trig/home/.local/bin"
+cat >"$trig/bin/systemctl" <<'STUB'
+#!/bin/sh
+if [ "$2" = "show-environment" ]; then echo "HOME=$STUB_MANAGER_HOME"; exit 0; fi
+echo "$*" >>"$CALL_LOG"
+STUB
+chmod +x "$trig/bin/systemctl"
+enable() {  # $1 the user manager's home
+    : >"$trig/calls"
+    PATH="$trig/bin:/usr/bin:/bin" HOME="$trig/home" BASH_ENV=/dev/null XDG_CONFIG_HOME="$trig/home/.config" \
+        CALL_LOG="$trig/calls" STUB_MANAGER_HOME="$1" bash "$tmp/run.sh" >"$out" 2>&1 ||
+        fail "the enable script failed" "$(cat "$out")"
+}
+enable "$trig/home"
+[ ! -s "$trig/calls" ] || fail "enabled with no unit or no T3" "$(cat "$trig/calls")"
+cp "$units/claude-standin.timer" "$trig/home/.config/systemd/user/"
+printf '#!/bin/sh\n' >"$trig/home/.local/bin/t3"
+chmod +x "$trig/home/.local/bin/t3"
+enable /elsewhere
+[ ! -s "$trig/calls" ] || fail "a scratch destination enabled a live timer" "$(cat "$trig/calls")"
+enable "$trig/home"
+grep -qx -- '--user enable --now claude-standin.timer' "$trig/calls" || fail "the timer is not enabled" "$(cat "$trig/calls")"
+grep -q 'claude-standin on' "$trig/calls" && fail "the enable script switched the stand-in on"
 
 echo "ok: claude-standin"

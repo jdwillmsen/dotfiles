@@ -1285,6 +1285,7 @@ for p in home/private_dot_claude/skills/agent-browser/SKILL.md \
     home/private_dot_claude/skills/tmux-keys/run_once_x.sh \
     home/.chezmoiscripts/run_x.sh \
     home/private_dot_claude/hooks/executable_guard-shared-browser.sh \
+    home/private_dot_claude/hooks/executable_guard-pc-input.sh \
     home/private_dot_claude/mods/other/hooks/register.js \
     home/private_dot_claude/mods/skill-trim/hooks/register.js \
     home/private_dot_claude/hooks/executable_verify-jira-transition.sh \

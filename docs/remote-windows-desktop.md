@@ -28,9 +28,15 @@ public one.
   session is up, which is how the owner can tell the screen has been taken
   over. `-Mode stop` removes it. The VNC server is firewalled to the devbox's
   tailnet address.
-- **Do not click or type while a game is on screen.** Check with a screenshot
-  first. Input during play interferes with the game and may trip anti-cheat
-  (see the open risk below).
+- **Agents do not click or type on the rig at all.** On 2026-12-31 a one-off
+  script moved the owner's mouse with no notice and left Alt held down, so they
+  could not type. The `guard-pc-input.sh` hook blocks such scripts for Claude
+  Code; the shared rules cover the other agents. Use OBS WebSocket, files or
+  SSH, and ask the owner to make a click nothing else can.
+- **Do not install Cua Driver here.** An open report
+  ([trycua/cua#8102](https://github.com/trycua/cua/issues/8102)) links its idle
+  background task to a permanent Valorant and hardware ban. The cause is
+  unproven, but Vanguard's driver runs on this PC from boot.
 - **Check the rig with `rig.ps1` from the `gaming-rig` checkout.** `rig.ps1`
   with no arguments prints the current state; `rig.ps1 verify` exits 1 when a
   tweak has drifted; `rig.ps1 inventory <area>` (for example `services`) lists
@@ -65,15 +71,13 @@ Limits learned the hard way:
 
 | Tool | Shares the live console | Notes |
 |---|---|---|
-| **TightVNC server** | Yes, mirrors the physical screen | Best fit for "watch and take over". (TigerVNC's own wiki says official Windows server support ended in 2020, so it is not recommended here.) Agent side: `vncdotool` for screenshots and clicks. Bind to the Tailscale interface only; set a password. No GPU capture, so heavy motion is laggy. |
+| **TightVNC server** | Yes, mirrors the physical screen | Best fit for "watch and take over". (TigerVNC's own wiki says official Windows server support ended in 2020, so it is not recommended here.) Agent side: `vncdotool` for screenshots only. Bind to the Tailscale interface only; set a password. No GPU capture, so heavy motion is laggy. |
 | **Sunshine + Moonlight** | Yes | GPU (NVENC) capture, lowest latency, built for games. Moonlight is a client app, not scriptable, so it suits the human, not an agent. |
 | **RDP** | No: connecting locks or replaces the console session | Unsuitable while streaming. `TermService` is stopped on the rig and RDP is off (`fDenyTSConnections = 1`); leave it that way. |
-| **PowerShell screenshot + input injection** (AutoHotkey or `SendInput` inside an Interactive task) | Yes | Zero install and nothing listening. Fiddly for input; fine for occasional clicks. |
+| **PowerShell screenshot** (inside an Interactive task) | Yes | Zero install and nothing listening. Looking only: input injection is blocked (see the access rules). |
 
-Recommendation: start with the zero-install screenshot path (already works), and
-if clicking is needed add **TightVNC bound to Tailscale** plus `vncdotool` on the
-devbox. Keep Sunshine/Moonlight for the human playing remotely. The devbox has
-`x11vnc` but no VNC viewer, so a viewer or `vncdotool` has to be provisioned.
+Recommendation: use the zero-install screenshot path, and TightVNC through
+`vncdotool` only to look (`capture`). Sunshine/Moonlight is for the human.
 
 Open risks, unverified: whether Riot Vanguard or other anti-cheat flags a VNC
 server or input injection while a game runs. Test with the game closed first and

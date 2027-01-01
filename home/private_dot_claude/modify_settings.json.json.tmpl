@@ -146,6 +146,12 @@ ENFORCED='{
         "hooks": [
           { "type": "command", "command": "$HOME/.claude/hooks/guard-shared-browser.sh" }
         ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "$HOME/.claude/hooks/guard-pc-input.sh" }
+        ]
       }
     ],
     "PostToolUse": [

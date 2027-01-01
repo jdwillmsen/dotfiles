@@ -130,6 +130,11 @@ classify it up yourself.
       chmod 700 "$ask" && SUDO_ASKPASS="$ask" sudo -k -A <cmd> </dev/null
   )
   ```
+- Never move the mouse or send keystrokes on one of the owner's PCs: no
+  `SetCursorPos`, `SendInput` or `SendKeys` scripts, AutoHotkey, `vncdo` clicks
+  or typing, or Cua Driver. It takes their pointer with no notice, and one
+  script left Alt held down. Use the app's API, a file or SSH; if only a click
+  will do, ask the owner to make it. Screenshots are fine.
 - Dotfiles are chezmoi-managed: edit `~/.local/share/chezmoi`, never the
   deployed file.
 - Before trusting a clean-looking result from `gh`, `kubectl` or

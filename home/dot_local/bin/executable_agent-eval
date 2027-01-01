@@ -92,6 +92,10 @@ FAILURE_KINDS = ("none", "infra", "quota", "timeout", "quality")
 WINDOWS = ("daily", "weekly", "biweekly", "monthly")
 NOTE_MAX = 200
 GH_TIMEOUT_S = 60
+ENRICH_OWNED = ("merged", "reverted", "pr")
+# A ticket with a known merged or closed result is looked at this rarely: only a late revert or a
+# second pull request can still change it.
+SETTLED_RECHECK_DAYS = 7
 SINCE_MAX_DAYS = 3650
 # Only for keys lanes.toml leaves out; the file's values always win.
 EVAL_DEFAULTS = {"prior_weight": 6, "min_samples": 8, "explore_fraction": 0.15, "cooldown_failures": 3,
@@ -954,6 +958,92 @@ def enrich_targets(group, found):
     return [newest(done)] if done else []
 
 
+# When each ticket was last looked up. Kept beside the ledger, not in it, so a check that learns
+# nothing adds no outcome row.
+CHECKED_FILE = "enrich-state.json"
+
+
+def load_checked():
+    path = ledger_path(CHECKED_FILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        log(f"{tilde(path)}: unreadable ({type(e).__name__}); every ticket counts as never checked")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict) and parse_ts(v.get("at"))}
+
+
+def mark_checked(key, group, settled):
+    path = ledger_path(CHECKED_FILE)
+    data = load_checked()
+    data[key] = {"at": now().isoformat(), "settled": settled, "ids": sorted(o["id"] for o in group)}
+    try:
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{CHECKED_FILE}.")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+    except OSError as e:
+        die(EXIT_FAIL, f"cannot write {tilde(path)}: {e.strerror}")
+
+
+def new_attempts(group, entry):
+    return not entry or bool({o["id"] for o in group} - set(entry.get("ids") or ()))
+
+
+def is_due(group, entry, at):
+    if new_attempts(group, entry) or not entry.get("settled"):
+        return True
+    return at - parse_ts(entry["at"]) >= dt.timedelta(days=SETTLED_RECHECK_DAYS)
+
+
+def check_order(key, group, entry):
+    """Never looked up (or holding an attempt not seen then) first, those closest to leaving the
+    window ahead; then the longest unchecked."""
+    if new_attempts(group, entry):
+        return 0, min(o.get("at") or "" for o in group), key
+    return 1, parse_ts(entry["at"]).isoformat(), key
+
+
+def apply_enrich(changes):
+    """Append enriched rows on top of the ledger as it is now, not as it was when the run began:
+    `record` and `collect` write during a long pass, and a field they changed since is left alone.
+    An id dropped meanwhile is not brought back. Returns the number of rows written."""
+    if not changes:
+        return 0
+    path = ledger_path("outcomes.jsonl")
+    try:
+        with open(path, "r+", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            lines = fh.readlines()
+            latest = {}
+            for line in lines:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and obj.get("id") in changes:
+                    latest[obj["id"]] = obj
+            rows = []
+            for oid, row in latest.items():
+                before, fields = changes[oid]
+                new = {**row, **{k: v for k, v in fields.items() if row.get(k) == before.get(k)}}
+                if new != row:
+                    rows.append(json.dumps(new, ensure_ascii=False) + "\n")
+            if rows:
+                # A line cut off by an earlier crash must not swallow the first new row.
+                if lines and not lines[-1].endswith("\n"):
+                    rows.insert(0, "\n")
+                fh.write("".join(rows))
+    except OSError as e:
+        die(EXIT_FAIL, f"cannot write {tilde(path)}: {e.strerror}")
+    return sum(r != "\n" for r in rows)
+
+
 def cmd_enrich(args):
     owners = load_owners()
     cutoff = now() - dt.timedelta(days=args.since)
@@ -967,24 +1057,41 @@ def cmd_enrich(args):
     # of it is final, so target selection still sees the attempt that owns the PR.
     by_ticket = {k: g for k, g in by_ticket.items()
                  if not all(o.get("merged") is False and o.get("pr") for o in g)}
-    updates, errors, limited = [], 0, False
-    for key, group in sorted(by_ticket.items()):
+    checked, at = load_checked(), now()
+    due = sorted((k for k, g in by_ticket.items() if is_due(g, checked.get(k), at)),
+                 key=lambda k: check_order(k, by_ticket[k], checked.get(k)))
+    updated, attempted, errors, limited, out_of_time = 0, 0, 0, False, False
+    started = time.monotonic()
+    for key in due:
+        group = by_ticket[key]
+        left = len(due) - attempted
+        if args.max_minutes and time.monotonic() - started >= args.max_minutes * 60:
+            log(f"time budget spent; stopping with {left} due ticket(s) unchecked, "
+                "the next run takes the longest unchecked first")
+            out_of_time = True
+            break
         try:
             everything = unique_prs([p for owner in owners for p in gh_search(key, False, owner)])
             merged_prs = unique_prs([p for owner in owners for p in gh_search(key, True, owner)])
         except RateLimited as e:
-            # Not a failure of the ticket: what was learned is kept and the next run resumes.
-            log(f"{key}: {e}; stopping, the next run continues")
+            # Not a failure of the ticket, so it keeps its place at the front of the queue.
+            log(f"{key}: {e}; stopping with {left} due ticket(s) unchecked, "
+                "the next run takes the longest unchecked first")
             limited = True
             break
         except RuntimeError as e:
             log(f"{key}: {e}")
+            attempted += 1
             errors += 1
+            # Sent to the back of the queue, so one failing ticket cannot hold up the rest.
+            mark_checked(key, group, False)
             continue
+        attempted += 1
         landed = [p for p in merged_prs if not is_revert(p)]
         reverts = [p for p in merged_prs if is_revert(p)]
         work = [p for p in everything if not is_revert(p)]
-        for o in enrich_targets(group, everything):
+        targets, changes, settled = enrich_targets(group, everything), {}, []
+        for o in targets:
             new = dict(o)
             own = next((p for p in work if p.get("url") == o.get("pr")), None)
             if own:
@@ -1002,11 +1109,15 @@ def cmd_enrich(args):
                 if not new.get("pr") and work:
                     new["pr"] = (landed or work)[0].get("url")
             if new != o:
-                updates.append(new)
-    append_jsonl("outcomes.jsonl", updates)
-    emit({"owners": len(owners), "tickets": len(by_ticket), "outcomes_checked": len(outs), "updated": len(updates),
-          "errors": errors, "rate_limited": limited, "since_days": args.since})
-    return EXIT_FAIL if by_ticket and errors == len(by_ticket) else 0
+                changes[o["id"]] = (o, {k: new[k] for k in ENRICH_OWNED if new.get(k) != o.get(k)})
+            settled.append(new.get("merged") is not None)
+        # Saved before the ticket is marked: a run killed in between searches it again.
+        updated += apply_enrich(changes)
+        mark_checked(key, group, bool(settled) and all(settled))
+    emit({"owners": len(owners), "tickets": len(by_ticket), "outcomes_in_window": len(outs), "due": len(due),
+          "checked": attempted, "updated": updated, "errors": errors, "rate_limited": limited,
+          "out_of_time": out_of_time, "since_days": args.since})
+    return EXIT_FAIL if attempted and errors == attempted else 0
 
 
 # ── scoreboard, weights, verdicts ────────────────────────────────────────────
@@ -1321,6 +1432,8 @@ def build_parser():
 
     e = sub.add_parser("enrich", help="join outcomes to pull requests by ticket key")
     e.add_argument("--since", **days_arg(COLLECT_DAYS))
+    e.add_argument("--max-minutes", type=int, default=0, metavar="N",
+                   help="stop starting tickets after N minutes, ahead of a caller's timeout (default: no limit)")
 
     s = sub.add_parser("scoreboard", help="per lane and class results")
     s.add_argument("--since", **days_arg(DEFAULT_DAYS))

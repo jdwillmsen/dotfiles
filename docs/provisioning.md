@@ -194,13 +194,17 @@ for i in range(8):
 k = []
 while True:
     k.append(os.urandom(32 << 20)); time.sleep(0.2)'
-journalctl -k -n 40 | grep -i oom
+journalctl --user -u t3code-oomproof.scope -n 10
 ```
 
-Expected within about a minute: the kernel reports a kill in
-`t3code-oomproof.scope`, the scope is gone, every other agent is still listed by
+Expected within about a minute: the log says a process of
+`t3code-oomproof.scope` was killed by the OOM killer and the unit failed with
+result `oom-kill`, every other agent is still listed by
 `systemctl --user list-units 't3code-*'`, and T3's `MainPID` is unchanged. Abort
 from a second shell with `systemctl --user kill -s KILL t3code-oomproof.scope`.
+Before a second run, clear the failed unit with
+`systemctl --user reset-failed t3code-oomproof.scope`. The kernel's own kill
+report needs `sudo journalctl -k`.
 
 ### Rolling back
 

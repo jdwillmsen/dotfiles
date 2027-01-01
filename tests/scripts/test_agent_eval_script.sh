@@ -877,7 +877,8 @@ r = json.load(open(sys.argv[1]))["rows"][0]
 assert r["attempts"] == 6 and r["success"] == 5, r
 PY
 AGENT_EVAL_GH="$tmp/no-gh" run 1 enrich
-grep -q "^error:\|^errors: 4$" "$out" || fail "a missing gh was not reported" "$(cat "$out")"
+# Only the open ticket and the one with no pull request are still due.
+grep -q "^errors: 2$" "$out" || fail "a missing gh was not reported" "$(cat "$out")"
 
 # GitHub's search rate limit stops the run cleanly: what is known is kept, the next run continues, no failure.
 cat >"$tmp/gh-limited" <<'STUB'
@@ -1039,6 +1040,121 @@ for bad in "$tmp/no-streams.json" "$tmp/bad-streams.json" "$tmp/empty-streams.js
     grep -q "^error:" "$out" || fail "enrich with $bad printed no structured error" "$(cat "$out")"
 done
 [ ! -e "$GH_LOG" ] || fail "enrich searched without a usable streams map" "$(cat "$GH_LOG")"
+
+# ── enrich keeps what it finds and picks up where it stopped ──
+# Merged for every key. FAIL_AT=<key> makes that ticket's first search hit the rate limit, or with
+# FAIL_HOW=kill takes agent-eval down the way a systemd timeout would, but without any cleanup.
+cat >"$tmp/gh-resume" <<'STUB'
+#!/usr/bin/env bash
+key="${*: -1}"
+owner=""
+for ((i = 1; i <= $#; i++)); do
+    if [ "${!i}" = --owner ]; then j=$((i + 1)); owner="${!j}"; fi
+done
+echo "$key" >>"$GH_KEYS"
+if [ "$key" = "${FAIL_AT:-}" ]; then
+    if [ "${FAIL_HOW:-}" = kill ]; then kill -KILL "$PPID"; else echo "API rate limit exceeded" >&2; fi
+    exit 1
+fi
+[ "$owner" = jdwlabs ] || { echo '[]'; exit 0; }
+printf '[{"number":1,"title":"feat: %s","url":"https://github.com/jdwlabs/r/pull/%s","state":"closed"}]\n' "$key" "${key#*-}"
+STUB
+chmod +x "$tmp/gh-resume"
+export GH_KEYS="$tmp/gh.keys"
+asked() { awk '!seen[$0]++' "$GH_KEYS" | tr '\n' ' '; } # the tickets searched, in order
+merged_ids() {
+    python3 -I - "$AGENT_EVAL_STATE/outcomes.jsonl" <<'PY'
+import json, sys
+rows = {r["id"]: r for r in map(json.loads, open(sys.argv[1]))}
+print(" ".join(sorted(i for i, r in rows.items() if r["merged"] is True)))
+PY
+}
+enrich_at() { # time rc args... : one enrich with the clock at $1, logging the searched keys afresh
+    local when="$1" rc="$2"
+    shift 2
+    : >"$GH_KEYS"
+    AGENT_EVAL_NOW="$when" AGENT_EVAL_GH="$tmp/gh-resume" run "$rc" enrich "$@"
+}
+
+fresh enrich-resume
+for k in 31 32 33 34; do
+    rec_at "2026-10-20T10:$k:00+00:00" --id "r-$k" --lane claude-sonnet --class impl --status completed --ticket "JDW-$k"
+done
+FAIL_AT=JDW-33 FAIL_HOW=kill enrich_at 2026-10-21T00:00:00+00:00 137
+[ "$(merged_ids)" = "r-31 r-32" ] || fail "a killed run lost what it had found" "$(merged_ids)"
+FAIL_AT=JDW-34 enrich_at 2026-10-21T01:00:00+00:00 0
+[ "$(asked)" = "JDW-33 JDW-34 " ] || fail "the next run did not start where the killed one stopped" "$(asked)"
+[ "$(merged_ids)" = "r-31 r-32 r-33" ] || fail "a rate-limited run lost what it had found" "$(merged_ids)"
+grep -q "^rate_limited: true$" "$out" || fail "the rate limit was not reported" "$(cat "$out")"
+grep -q "JDW-34: .*stopping with 1 due ticket(s) unchecked" "$err" || fail "the rate limit log is wrong" "$(cat "$err")"
+enrich_at 2026-10-21T02:00:00+00:00 0
+[ "$(asked)" = "JDW-34 " ] || fail "settled tickets were searched again, or the limited one was not" "$(asked)"
+enrich_at 2026-10-22T00:00:00+00:00 0
+[ "$(asked)" = "" ] && grep -q "^due: 0$" "$out" || fail "settled tickets were due a day later" "$(cat "$out")"
+# A week on they are looked at again, longest unchecked first, for a late revert.
+enrich_at 2026-10-29T00:00:00+00:00 0
+[ "$(asked)" = "JDW-31 JDW-32 JDW-33 JDW-34 " ] || fail "the weekly recheck order is wrong" "$(asked)"
+# A new attempt on a settled ticket makes it due at once.
+rec_at 2026-10-29T01:00:00+00:00 --id r-32b --lane claude-haiku --class impl --status completed --ticket JDW-32
+enrich_at 2026-10-29T02:00:00+00:00 0
+[ "$(asked)" = "JDW-32 " ] || fail "a new attempt did not make its ticket due" "$(asked)"
+
+# The state file only orders the work: without a usable one every ticket is simply due again.
+printf '%s' 'not json' >"$AGENT_EVAL_STATE/enrich-state.json"
+enrich_at 2026-10-29T03:00:00+00:00 0
+grep -q "^due: 4$" "$out" || fail "a damaged state file was not treated as empty" "$(cat "$out" "$err")"
+
+# A ledger written before this change (no state file, missing fields, a line cut off mid-write) loads,
+# keeps every byte it had and gains only the enriched rows.
+fresh enrich-old
+printf '%s\n' '{"id":"old-1","at":"2026-10-20T00:00:00+00:00","ticket":"JDW-41","status":"completed"}' \
+    >"$AGENT_EVAL_STATE/outcomes.jsonl"
+printf '%s' '{"id":"cut' >>"$AGENT_EVAL_STATE/outcomes.jsonl"
+cp "$AGENT_EVAL_STATE/outcomes.jsonl" "$tmp/old-ledger"
+enrich_at 2026-10-21T00:00:00+00:00 0
+cmp -s "$tmp/old-ledger" <(head -c "$(stat -c %s "$tmp/old-ledger")" "$AGENT_EVAL_STATE/outcomes.jsonl") ||
+    fail "enrich rewrote existing ledger lines" "$(cat "$AGENT_EVAL_STATE/outcomes.jsonl")"
+tail -n 1 "$AGENT_EVAL_STATE/outcomes.jsonl" |
+    python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["id"]=="old-1" and r["merged"] is True, r' ||
+    fail "the old row was not enriched on its own line" "$(cat "$AGENT_EVAL_STATE/outcomes.jsonl")"
+
+# A write by another command during a long pass is not overwritten with what enrich read at the start.
+fresh enrich-race
+rec_at 2026-10-20T00:00:00+00:00 --id race-1 --lane claude-sonnet --class impl --status completed --ticket JDW-51
+cat >"$tmp/gh-race" <<'STUB'
+#!/usr/bin/env bash
+if [ ! -e "$AGENT_EVAL_STATE/raced" ]; then
+    : >"$AGENT_EVAL_STATE/raced"
+    head -n 1 "$AGENT_EVAL_STATE/outcomes.jsonl" |
+        python3 -I -c 'import json,sys; r=json.load(sys.stdin); r["review_findings"]=3; print(json.dumps(r))' \
+            >>"$AGENT_EVAL_STATE/outcomes.jsonl"
+fi
+echo '[{"number":1,"title":"feat: JDW-51","url":"https://github.com/jdwlabs/r/pull/51","state":"closed"}]'
+STUB
+chmod +x "$tmp/gh-race"
+AGENT_EVAL_GH="$tmp/gh-race" run 0 enrich
+tail -n 1 "$AGENT_EVAL_STATE/outcomes.jsonl" |
+    python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["review_findings"]==3 and r["merged"] is True, r' ||
+    fail "enrich overwrote a row written during its run" "$(cat "$AGENT_EVAL_STATE/outcomes.jsonl")"
+
+# With a time budget it stops between tickets and says how many are left.
+fresh enrich-budget
+for k in 61 62 63; do
+    rec_at 2026-10-20T00:00:00+00:00 --id "b-$k" --lane claude-sonnet --class impl --status completed --ticket "JDW-$k"
+done
+: >"$GH_KEYS"
+AGENT_EVAL_GH="$tmp/gh-resume" python3 -I -B - "$ae" >"$out" 2>"$err" <<'PY' || fail "the time budget run crashed" "$(cat "$out" "$err")"
+import importlib.machinery, importlib.util, sys, types
+loader = importlib.machinery.SourceFileLoader("agent_eval", sys.argv[1])
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(tool)
+ticks = iter(range(0, 100000, 25))
+tool.time = types.SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda s: None)
+assert tool.main(["enrich", "--max-minutes", "3"]) == 0
+PY
+grep -q "^out_of_time: true$" "$out" || fail "the budget did not stop the run" "$(cat "$out")"
+grep -q "due ticket(s) unchecked" "$err" || fail "the budget stop was not logged" "$(cat "$err")"
+[ -n "$(merged_ids)" ] && [ "$(merged_ids)" != "b-61 b-62 b-63" ] || fail "the budget run did not stop part way" "$(merged_ids)"
 
 # ── report ──
 # Window arithmetic is the same as agent-report's compute_windows, across a month of anchor dates.

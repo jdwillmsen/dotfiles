@@ -69,6 +69,8 @@ WEEKLY_WINDOW_S = 7 * 86400
 OWN_DIRS = ("sessions", "quota", "providers", "ledger", "reports", "labels", "site", "findings", "delivery")
 QUOTA_LOCAL_KEEP_S = 35 * 86400
 QUOTA_WINDOWS = ("five_hour", "seven_day")
+# A cache this far behind the newest is one T3 no longer checks.
+QUOTA_CACHE_LAG_S = 30 * 60
 # T3 Code keeps each provider's plan and quota windows fresh in these files;
 # the snapshot reads them rather than asking any provider itself.
 T3_CACHES = Path(os.environ.get("AGENT_METRICS_T3_CACHES", HOME / ".t3/caches"))
@@ -774,19 +776,34 @@ def local_providers():
     return [r for r in read_jsonl(STATE / "providers.jsonl") if is_amount(r.get("at")) and isinstance(r.get("provider"), str)]
 
 
-def log_quota_from_cache(cache):
-    """T3 Code sessions draw no status line, so its Claude cache is the only
-    quota feed while nobody has a terminal session open."""
-    if not isinstance(cache, dict) or cache.get("instanceId") != "claudeAgent":
-        return
+def claude_quota(cache):
+    """(checked at, windows) of a cache for a Claude provider that reports any."""
+    if not isinstance(cache, dict) or "claudeAgent" not in (cache.get("driver"), cache.get("instanceId")) \
+            or cache.get("enabled") is False:
+        return None
     limits = cache.get("usageLimits") if isinstance(cache.get("usageLimits"), dict) else {}
     at = parse_ts(limits.get("checkedAt"))
-    if at is None:
+    windows = [w for w in provider_windows(limits) if w["id"] in QUOTA_WINDOWS]
+    return (at, windows) if at is not None and windows else None
+
+
+def log_quota_from_caches(caches):
+    """T3 Code sessions draw no status line, so its Claude caches are the only
+    quota feed while nobody has a terminal session open. The provider's name
+    does not matter, and where windows differ the fuller one is kept."""
+    seen = [x for x in map(claude_quota, caches) if x]
+    if not seen:
         return
-    row = {"at": int(at)}
-    for w in provider_windows(limits):
-        if w["id"] not in QUOTA_WINDOWS:
+    at = max(checked for checked, _ in seen)
+    best = {}
+    for checked, windows in seen:
+        if at - checked > QUOTA_CACHE_LAG_S:
             continue
+        for w in windows:
+            if w["id"] not in best or w["used_pct"] > best[w["id"]]["used_pct"]:
+                best[w["id"]] = w
+    row = {"at": int(at)}
+    for w in best.values():
         row[f"{w['id']}_pct"] = w["used_pct"]
         resets = parse_ts(w.get("resets_at"))
         if resets is not None:
@@ -803,16 +820,17 @@ def log_quota_from_cache(cache):
 def snapshot_providers():
     """Append one reading per provider cache T3 Code keeps. Returns the readings."""
     at = int(now().timestamp())
-    readings = []
+    readings, caches = [], []
     for path in sorted(T3_CACHES.glob("*.json")) if T3_CACHES.is_dir() else []:
         try:
             cache = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        log_quota_from_cache(cache)
+        caches.append(cache)
         reading = provider_reading(cache, at)
         if reading and reading["provider"] not in ("_invalid", "_redacted", ""):
             readings.append(reading)
+    log_quota_from_caches(caches)
     if readings:
         with ProviderLogLock(), open(STATE / "providers.jsonl", "a") as fh:
             fh.write("".join(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in readings))

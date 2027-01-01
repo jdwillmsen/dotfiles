@@ -52,7 +52,7 @@ Advisory hooks print context for the agent; the guards deny the call. Every hook
 | `guard-delivery-state.sh` | PreToolUse, writing and reading tools | Blocks edits to merge-captain state and delivery policy ([merge-captain.md](merge-captain.md)) |
 | `verify-jira-transition.sh` | PostToolUse, `transitionJiraIssue` | Tells the agent to re-read the status with `getJiraIssue` and retry once, since a transition can report success unchanged |
 | `guard-shared-browser.sh` | PreToolUse, `Bash` | Denies a command that connects to the agent-browser CDP port without a lease (a network tool, inline code, or a script it runs); text that only mentions the URL passes. Points to `agent-browser start`/`py`/`stop` ([agent-browser.md](agent-browser.md)) |
-| `guard-pc-input.sh` | PreToolUse, `Bash` and `PowerShell` | Denies scripted mouse and keyboard input on the owner's PCs: a script with raw input calls that is sent or run over SSH or PowerShell, `vncdo` clicks and keys, AutoHotkey, Cua Driver. Screenshots and ordinary SSH pass ([remote-windows-desktop.md](remote-windows-desktop.md)) |
+| `guard-pc-input.sh` | PreToolUse, `Bash` and `PowerShell` | Denies scripted mouse and keyboard input on the owner's PCs: a script with raw input calls that is sent or run over SSH or PowerShell, `vncdo` clicks and keys, AutoHotkey, Cua Driver, `nircmd` input actions. Screenshots and ordinary SSH pass ([remote-windows-desktop.md](remote-windows-desktop.md)) |
 
 ### Deliberately skipped
 

@@ -35,6 +35,18 @@ fixture vncapi.py 'from vncdotool import api
 c = api.connect("10.0.0.9::5900"); c.mouseMove(1, 2); c.mousePress(1)'
 fixture vnclocal.py 'from vncdotool import api
 c = api.connect("127.0.0.1::5971"); c.mouseMove(1, 2)'
+fixture copies.py 'subprocess.run(["scp", "click.ps1", "me@pc:"])'
+fixture copyshot.py 'subprocess.run(["scp", "shot.ps1", "me@pc:"])'
+mkdir -p "$W/looks"
+fixture looks/shot.ps1 '$g.CopyFromScreen(0,0,0,0,$m.Size)'
+fixture looks/notes.md 'SetCursorPos(1,2)'
+fixture commits.sh "git commit -F - <<'E'
+SetCursorPos(1,2)
+E
+ssh me@pc hostname"
+fixture pipes.sh "cat <<'E' | ssh me@pc powershell -
+[D]::SetCursorPos(1,2)
+E"
 
 payload() {  # command [tool name]
     python3 -I -c 'import json,sys; print(json.dumps({"session_id":"s","hook_event_name":"PreToolUse",
@@ -121,6 +133,50 @@ denies "uvx with a password lookup" 'uvx --from vncdotool vncdotool -s 10.0.0.9:
 denies "vncdotool API" "python3 vncapi.py"
 denies "AutoHotkey" "ssh me@pc hostname; AutoHotkey64.exe go.ahk"
 denies "cua-driver" "cua-driver call list_apps"
+denies "AutoHotkey over ssh" "ssh me@pc 'AutoHotkey64.exe go.ahk'"
+denies "AutoHotkey over ssh, unquoted" "ssh -o BatchMode=yes -p 22 me@pc AutoHotkey64.exe go.ahk"
+denies "AutoHotkey by full path" "ssh me@pc '& \"C:\Program Files\AutoHotkey\AutoHotkey64.exe\" go.ahk'"
+denies "AutoHotkey through Start-Process" "ssh me@pc 'powershell -Command \"Start-Process AutoHotkey64.exe go.ahk\"'"
+denies "AutoHotkey in a heredoc" "ssh me@pc powershell - <<'E'
+AutoHotkey64.exe go.ahk
+E"
+denies "cua-driver over ssh" "ssh me@pc 'cua-driver call click'"
+denies "AutoHotkey script sent" "scp go.ahk me@pc:"
+for action in sendkey sendkeypress sendmouse setcursor setcursorwin movecursor; do
+    denies "nircmd $action" "nircmd.exe $action 1 2"
+    denies "nircmd $action over ssh" "ssh me@pc 'nircmd.exe $action 1 2'"
+done
+denies "vncdo with --server=" "vncdo --server=10.0.0.9::5900 click 1"
+denies "vncdo with attached -s" "vncdo -s10.0.0.9::5900 click 1"
+denies "vncdotool as a module" "python3 -m vncdotool.command -s 10.0.0.9::5900 click 1"
+
+# Forms of sending that do not name the script directly.
+denies "glob" "scp *.ps1 me@pc:"
+denies "directory" "scp -r . me@pc:"
+denies "directory by rsync" "rsync -a tools/ me@pc:"
+denies "loop over scripts" 'for f in shot.ps1 click.ps1; do scp "$f" me@pc:; done'
+denies "file piped into ssh" "cat click.ps1 | ssh me@pc powershell -"
+denies "file piped across lines" "cat click.ps1 |
+  ssh me@pc powershell -"
+denies "file redirected into ssh" "ssh me@pc powershell - < click.ps1"
+denies "directory piped into ssh" "tar cz tools | ssh me@pc tar xz"
+denies "file pasted into ssh" 'ssh me@pc "$(cat click.ps1)"'
+denies "variable read from a heredoc" "read -r -d '' P <<'E'
+$click
+E
+ssh me@pc \"\$P\""
+denies "copied under another name" "cp click.ps1 a.ps1 && scp a.ps1 me@pc:"
+denies "copied into a temporary directory" 'D=$(mktemp -d); cp click.ps1 $D/x.ps1; scp $D/x.ps1 me@pc:'
+denies "edited by sed then sent" "sed 's/10/20/' click.ps1 > b.ps1; scp b.ps1 me@pc:"
+denies "sftp batch" "sftp me@pc <<'E'
+put click.ps1
+E"
+denies "python that copies an input script" "python3 copies.py"
+denies "python -c calling ssh" "python3 -c 'import os; os.system(\"ssh me@pc [D]::SetCursorPos(1,2)\")'"
+denies "shell script piping a heredoc" "bash pipes.sh"
+denies "apostrophe in a comment" "# don't
+scp click.ps1 me@pc:"
+denies "escaped apostrophe" "echo it\\'s; scp click.ps1 me@pc:"
 
 # Looking, ordinary remote work and text that only names an API.
 allows "vncdo capture" "vncdo -s 10.0.0.9::5900 pause 1 capture move.png"
@@ -148,6 +204,38 @@ E"
 allows "xdotool on the devbox display" "DISPLAY=:99 xdotool click 1"
 allows "missing script" "./nope.sh; scp nope.ps1 me@pc:"
 allows "unrelated command" "git status"
+allows "nircmd screenshot" "nircmd.exe savescreenshot a.png"
+allows "nircmd screenshot over ssh" "ssh me@pc 'nircmd.exe savescreenshot a.png'"
+allows "looking for AutoHotkey" "ssh me@pc 'Get-Process AutoHotkey*'"
+allows "reading a script beside ssh" "cat click.ps1; ssh me@pc hostname"
+allows "deleting a script beside ssh" "rm click.ps1; ssh me@pc hostname"
+allows "committing a script beside ssh" "git add click.ps1 && git commit -m x && ssh me@pc hostname"
+allows "deleting a script on the PC" "ssh me@pc 'Remove-Item click.ps1'"
+allows "fetching a script" "scp me@pc:click.ps1 click.ps1"
+allows "directory without input scripts" "scp -r looks me@pc:"
+allows "glob without input scripts" "scp looks/*.ps1 me@pc:"
+allows "python that copies a screenshot script" "python3 copyshot.py"
+allows "commit message from a nested heredoc" "git commit -m \"\$(cat <<'E'
+fix: don't call SetCursorPos(x) through 'ssh pc'
+E
+)\" && ssh me@pc hostname"
+allows "PR body from a nested heredoc" "gh pr create --body \"\$(cat <<'E'
+It called mouse_event(2) and \`scp click.ps1 me@pc:\`.
+E
+)\"; ssh me@pc hostname"
+allows "script that commits a message" "bash commits.sh"
+allows "apostrophe in a comment before a commit" "# don't
+git commit -m 'drop SetCursorPos(x); scp click.ps1 me@pc:'"
+allows "escaped apostrophe before a commit" "echo it\\'s; git commit -m 'drop SetCursorPos(x); scp click.ps1 me@pc:'"
+allows "vncdo with a local --server=" "vncdo --server=127.0.0.1::5971 move 1 2 click 1"
+allows "vncdo with a local attached -s" "vncdo -s127.0.0.1::5971 click 1"
+allows "vncdo with no server" "vncdo click 1"
+allows "vncdo with a local server in a variable" 'H=127.0.0.1::5971; vncdo -s $H click 1'
+allows "PowerShell tool reading a script" "Get-Content click.ps1" PowerShell
+allows "PowerShell tool staging a script" "git add click.ps1" PowerShell
+allows "PowerShell tool searching" "Select-String -Path *.ps1 -Pattern 'SetCursorPos('" PowerShell
+allows "running this test" "cd $here && bash tests/scripts/test_guard_pc_input_script.sh"
+allows "running the hook" "bash $hook"
 
 # A variable that refers to itself must not loop, and a huge command must not stall the session.
 start=$(date +%s)
@@ -155,7 +243,24 @@ allows "self-referring variable" 'N=$N; A=$B; B=$A; $N x; $A y; ssh me@pc hostna
 OUT="$(python3 -I -c 'import json; print(json.dumps({"tool_name":"Bash","cwd":"/tmp",
     "tool_input":{"command":"ssh " + "a" * 400000 + " $(" * 20000}}))' | HOME="$tmp" "$hook")"
 [ -z "$OUT" ] || fail "a huge command should pass" "$OUT"
-[ $(($(date +%s) - start)) -le 5 ] || fail "hook took too long"
+
+generated() {  # python expression for a command
+    OUT="$(python3 -I -c 'import json,sys; print(json.dumps({"tool_name":"Bash","cwd":sys.argv[2],
+        "tool_input":{"command":eval(sys.argv[1])}}))' "$1" "$W" |
+        (ulimit -v 1000000; HOME="$tmp" timeout 3 "$hook"))" || fail "hook failed or took over 3 s on: $1"
+    [ -z "$OUT" ] || fail "should be allowed: $1" "$OUT"
+}
+generated '"cd a\n" * 2000 + "scp " + " ".join(f"f{i}.ps1" for i in range(3000)) + " me@pc:"'
+generated '"A=1 " * 15000 + "; ssh me@pc hostname"'
+generated '"A=1 " * 125000 + "; ssh me@pc hostname"'
+generated '"ssh me@pc hostname " + "<<E " * 15000'
+generated '"ssh me@pc hostname " + "<<E" * 20000'
+generated '"A=xxxxxxxx\n" + "A=\"$A$A\"\n" * 36 + "ssh me@pc $A"'
+generated '"echo x > a.sh\n" + "cat a.sh a.sh > b.sh; cat b.sh b.sh > a.sh\n" * 40 + "ssh me@pc hostname"'
+generated '"ssh a|" * 9000 + "ssh a"'
+generated '"scp -r looks a:;" * 3500'
+generated '"$(" * 20000 + "ssh"'
+[ $(($(date +%s) - start)) -le 25 ] || fail "hook took too long"
 
 # Broken input never stops a command.
 for bad in '' 'not json ssh' '{"tool_input":null,"x":"ssh"}' '{"tool_input":{"command":["ssh"]}}'; do

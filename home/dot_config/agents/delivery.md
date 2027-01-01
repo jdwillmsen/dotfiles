@@ -60,6 +60,8 @@ rules. Follow the repo's own rollout rules.
   the owner's whole T3 message, exactly
   `approve owner/repo#N <full 40-char head sha>`. Show them that line as the
   fallback, and that a retraction must name owner/repo#N.
+- The Claude lead never waits on a card: it asks each one from a side thread,
+  as `~/.config/agents/card-thread.md` describes. Only the lead does this.
 - A PR that needs an approving review is opened as the bot. GitHub blocks
   self-approval and these repos have one maintainer, so one opened under the
   human's `gh` auth can only merge by bypass. Before `gh pr create`, check

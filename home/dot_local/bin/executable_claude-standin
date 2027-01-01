@@ -48,6 +48,7 @@ PENDING_S = 5 * 60
 # An outage that resumes this soon goes back to the same thread.
 REUSE_S = 6 * 3600
 MAX_FAILURES = 2
+OUTBOX = 5
 BUSY = ("preparing", "queued", "starting", "running", "waiting")
 FAILED = ("failed", "cancelled", "interrupted", "rolled_back")
 TIMEOUT_S = 90
@@ -197,9 +198,14 @@ def over(state, claude):
     return "the limit's stated end passed and nothing shows Claude is still out"
 
 
+def deliver(state, thread, message):
+    """Send, and keep what T3 did not take for the next tick."""
+    if thread and not send(thread, message):
+        state["unsent"] = (state.get("unsent", []) + [[thread, message]])[-OUTBOX:]
+
+
 def tell_lead(state, message):
-    if state.get("lead"):
-        send(state["lead"], message)
+    deliver(state, state.get("lead"), message)
 
 
 def clear(state):
@@ -235,10 +241,12 @@ def stop(state, why):
 
 def give_up(state, why):
     thread = state.get("thread")
-    send(thread, f"Nothing is standing in any more: {why}. Do nothing further. Reply only with 'noted'.")
+    deliver(state, thread, f"Nothing is standing in any more: {why}. Do nothing further. Reply only with 'noted'.")
     tell_lead(state, f"The stand-in gave up: {why}. Nothing is standing in. Check {ROUNDS} and thread {thread}.")
     state["gave_up"] = True
     clear(state)
+    # A thread that failed or stuck is not the one to go back to.
+    state.pop("previous_thread", None)
     say(result="gave up", why=why, thread=thread)
 
 
@@ -246,6 +254,8 @@ def adopt(state, thread):
     pending = state.pop("pending")
     state.update(thread=thread, drill=pending["drill"], started_at=pending["at"], last_round_at=now(), failures=0)
     say(result="started", thread=thread, practice=str(pending["drill"]).lower())
+    if pending.get("cancelled"):
+        stop(state, "the stand-in was switched off")
 
 
 def launch(state, drill):
@@ -315,15 +325,13 @@ def run_thread(state, claude):
     if status is None or status in BUSY or now() - state.get("last_round_at", 0) < ROUND_S:
         say(result="standing in", thread=thread, thread_status=status)
         return
-    if status in FAILED:
-        state["failures"] = state.get("failures", 0) + 1
-        if state["failures"] >= MAX_FAILURES:
-            give_up(state, f"its model failed {MAX_FAILURES} times")
-            return
-    else:
-        state["failures"] = 0
+    failures = state.get("failures", 0) + 1 if status in FAILED else 0
+    if failures >= MAX_FAILURES:
+        give_up(state, f"its model failed {MAX_FAILURES} times")
+        return
     if send(thread, round_message("Next round.")):
-        state["last_round_at"] = now()
+        # Counted with the next round, so one failed round is not counted twice.
+        state.update(last_round_at=now(), failures=failures)
         say(result="next round", thread=thread)
     else:
         say(result="failed", why="T3 did not take the message; the next tick tries again")
@@ -341,10 +349,14 @@ def begin(state):
         return
     previous = state.get("previous_thread")
     if previous and now() - state.get("ended_at", 0) < REUSE_S:
+        sent = send(previous, round_message("Claude is out again."))
+        status = None if sent else thread_status(previous)
         # A busy thread after a failed send means only the reply was lost.
-        if send(previous, round_message("Claude is out again.")) or thread_status(previous) in BUSY:
+        if sent or status in BUSY:
             state["pending"] = {"title": TITLE, "at": now(), "drill": False}
             adopt(state, previous)
+        elif status is None:
+            say(result="failed", why="T3 cannot say whether the earlier thread took the message")
         else:
             state.pop("previous_thread")
             say(result="failed", why="the earlier thread took no message; the next tick starts a new one")
@@ -353,6 +365,8 @@ def begin(state):
 
 
 def tick(state):
+    for thread, message in state.pop("unsent", []):
+        deliver(state, thread, message)
     claude = claude_now()
     if claude["state"] == "out":
         state["out_until"] = claude["until"] or now()
@@ -393,6 +407,8 @@ def report(state, cmd):
         why = "no stand-in is running"
     elif state.get("stopping"):
         why = state["stopping"]
+    elif (state.get("pending") or {}).get("cancelled"):
+        why = "the stand-in was switched off"
     elif state.get("drill") or (state.get("pending") or {}).get("drill"):
         say(verdict="continue", practice="true", limit="read only: send and start nothing")
         return 0
@@ -428,6 +444,8 @@ def main():
             say(switch="on", lead=state.get("lead"))
         elif cmd == "off":
             state["enabled"] = False
+            if state.get("pending"):
+                state["pending"]["cancelled"] = True
             if state.get("thread") and not state.get("stopping"):
                 stop(state, "the stand-in was switched off")
             say(switch="off")

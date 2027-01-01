@@ -107,7 +107,7 @@ them needs a hand-kept status-to-column mapping that breaks whenever one
 project's workflow changes.
 
 Whether the available Atlassian API can create dashboards and gadgets is
-unverified. If it cannot, the plan supplies the filters and exact gadget
+unverified. If it cannot, the owner gets the filters and exact gadget
 settings for a one-time manual build.
 
 ## GitHub views

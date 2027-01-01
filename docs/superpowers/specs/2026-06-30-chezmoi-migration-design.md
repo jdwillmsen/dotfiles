@@ -1,7 +1,7 @@
 # Chezmoi Migration — Design
 
 Date: 2026-06-30
-Status: Approved (design), pending implementation plan
+Status: Approved (design)
 Branch: `feat/chezmoi-migration`
 
 ## Summary

@@ -33,6 +33,7 @@ merged="$(jq --argjson want "$wanted" '
     (.providers.claudeAgent // {}) as $legacy
     | .favorites = $want.favorites
     | .defaultModelSelection = $want.defaultModelSelection
+    | .fallbackModelSelection = $want.fallbackModelSelection
     | .textGenerationModelSelection = $want.textGenerationModelSelection
     | .providerInstances.claudeAgent |= (
         # T3 migrates its older per-provider block only into an instance without a

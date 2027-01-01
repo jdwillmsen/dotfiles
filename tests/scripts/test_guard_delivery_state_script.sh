@@ -105,6 +105,13 @@ blocked "a not-yet-existing nested path" Write file_path "$S/agent-eval/sub/new.
 # ── ...and leaves every other path alone ──
 allowed "a scratch file" Write file_path "/tmp/notes.txt"
 allowed "the repo copy of the policy" Edit file_path "$H/worktrees/dotfiles/home/dot_config/agents/merge-captain.toml"
+for f in card-thread.md standin.md; do
+    blocked "Write on $f" Write file_path "$C/$f"
+    blocked "sed -i on $f" Bash command "sed -i s/a/b/ $C/$f"
+    allowed "the repo copy of $f" Edit file_path "$H/worktrees/dotfiles/home/dot_config/agents/$f"
+done
+allowed "the stand-in's doc, which only shares a suffix" Edit file_path "$H/worktrees/dotfiles/docs/claude-standin.md"
+allowed "sed -i on the stand-in's doc" Bash command "sed -i s/a/b/ $H/worktrees/dotfiles/docs/claude-standin.md"
 allowed "the repo copy of the merge-gate rules" Edit file_path "$H/worktrees/dotfiles/home/dot_config/agents/delivery.md"
 allowed "another delivery.md" Write file_path "$tmp/work/docs/delivery.md"
 allowed "the repo copy of the tool" Edit file_path "$H/worktrees/dotfiles/home/dot_local/bin/executable_merge-captain"

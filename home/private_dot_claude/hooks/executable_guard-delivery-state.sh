@@ -26,7 +26,7 @@ IFS= read -r -d '' input || true
 mentions_protected() {
     local v
     case $1 in
-        *merge-captain* | *agent-eval* | *change-risk* | *lanes.toml* | *delivery.md* | *MERGE_CAPTAIN_*) return 0 ;;
+        *merge-captain* | *agent-eval* | *change-risk* | *lanes.toml* | *delivery.md* | *card-thread.md* | *standin.md* | *MERGE_CAPTAIN_*) return 0 ;;
     esac
     for v in MERGE_CAPTAIN_TOKENS MERGE_CAPTAIN_STATE AGENT_EVAL_STATE MERGE_CAPTAIN_CONFIG AGENT_PACE_LANES \
         AGENT_EVAL_LANES; do
@@ -162,7 +162,7 @@ build_protected() {
     for base in "$HOME/.config" "${XDG_CONFIG_HOME:-}"; do
         if [[ -n $base ]]; then
             for f in change-risk lanes merge-captain; do files+=("$base/agents/$f.toml"); done
-            files+=("$base/agents/delivery.md")
+            for f in delivery card-thread standin; do files+=("$base/agents/$f.md"); done
         fi
     done
     for var in MERGE_CAPTAIN_STATE AGENT_EVAL_STATE; do

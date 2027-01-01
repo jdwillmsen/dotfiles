@@ -198,8 +198,9 @@ dotfiles source (a change to that file is R3, so a person approves it).
   trailers for that (`Assisted-by:`), and falls back to "unknown" without them.
 - GitHub search allows 30 calls a minute, and `agent-eval enrich` needs two per
   ticket per owner, so a large backlog takes several daily runs. Each ticket's
-  result is saved as it is found. A run that stops on the limit, its time budget
-  (`--max-minutes`) or a timeout leaves the rest unchecked, and the next one
+  result is saved as it is found. A limit hit is retried after 60 seconds, up to
+  three times in a row and never past the time budget (`--max-minutes`). A run
+  that then stops on the limit, its budget or a timeout leaves the rest unchecked, and the next one
   starts with the never-checked and then the longest-unchecked tickets
   (`enrich-state.json` beside the ledgers). A ticket with a merged or closed
   result is looked at again only weekly, or when it gets a new attempt.

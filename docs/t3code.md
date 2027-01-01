@@ -347,7 +347,8 @@ OpenCode's own catalog.
 
 ### Models
 
-Favorites, the default model and the text-generation model are declared under
+Favorites, the default and fallback models and the text-generation model are
+declared under
 `t3Models` in `home/.chezmoidata.yaml` and merged into T3's settings by
 `run_after_55-sync-t3-models.sh.tmpl` on every apply. A choice changed in T3's
 picker lasts until the next apply, so change it in the data file. Project

@@ -46,6 +46,7 @@ s="$h/.t3/userdata/settings.json"
 cat >"$s" <<'JSON'
 {"favorites":[{"provider":"claudeAgent","model":"claude-fable-5-1"}],
  "defaultModelSelection":{"instanceId":"codex","model":"old"},
+ "fallbackModelSelection":{"instanceId":"opencode","model":"old"},
  "projectSettingsOverrides":{"p":{"defaultModelSelection":{"instanceId":"codex","model":"mine"}}},
  "keep":1,
  "providerInstances":{"claudeAgent":{"driver":"claudeAgent","enabled":true,"config":{"customModels":[{"slug":"hand"}]}}}}
@@ -54,6 +55,7 @@ run_trigger "$h"
 [ "$rc" -eq 0 ] || fail "trigger failed" "$out"
 jq -e '([.favorites[].model] | index("claude-mythos-5-2") and index("claude-opus-5-6") and (index("claude-fable-5-1") | not))
     and .defaultModelSelection.model == "claude-opus-5-6"
+    and (.fallbackModelSelection | .instanceId != null and .instanceId != "claudeAgent" and .model != "old")
     and .textGenerationModelSelection.model == "claude-haiku-5-5"
     and .projectSettingsOverrides.p.defaultModelSelection.model == "mine"
     and .keep == 1

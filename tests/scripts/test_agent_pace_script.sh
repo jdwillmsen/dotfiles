@@ -99,6 +99,12 @@ for lane, risk in (("antigravity-gemini-flash", "R1"), ("antigravity-gemini-flas
     assert lanes[lane].get("public_only") is True, f"{lane} may take private code"
     assert lanes[lane]["max_risk"] == risk, f"{lane} may not take work above {risk}"
     assert "review" not in lanes[lane]["classes"], f"{lane} may review"
+gemini = [lanes[l] for l in ("antigravity-gemini-flash", "antigravity-gemini-flash-medium")]
+# Both draw on one weekly pool. Move this date when the pool runs out again; drop it when the hold is retired.
+back = dt.datetime.fromisoformat("2027-01-07T20:35:00Z")
+assert all(dt.datetime.fromisoformat(l["unavailable_until"]) >= back for l in gemini), "a Gemini lane opens before its quota is back"
+assert gemini[0]["unavailable_until"] == gemini[1]["unavailable_until"], "the Gemini lanes share a pool but not a hold"
+assert gemini[1]["classes"] == ["docs", "test", "summarize"], "the second Gemini lane may take other work"
 muse = lanes["opencode-muse-ember-free"]
 assert muse["classes"] == ["docs", "test"] and muse["concurrency"] == 1, "Muse Ember is approved for docs and tests, one at a time"
 flint = lanes["opencode-flint-1-1-free"]

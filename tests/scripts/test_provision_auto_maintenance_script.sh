@@ -86,8 +86,14 @@ oncal="$(sed -n 's/^OnCalendar=//p' "$timer")"
 [ "$oncal" = "*-*-* 08..12:30:00 UTC" ] || fail "unexpected default window '$oncal'"
 if command -v systemd-analyze >/dev/null 2>&1; then
     systemd-analyze calendar "$oncal" >/dev/null || fail "systemd rejects OnCalendar '$oncal'"
-    systemd-analyze verify "$svc" "$timer" 2>&1 | grep -v 'devbox-reboot-guard\b.*not executable\|No such file' \
-        | grep -i 'error\|invalid' && fail "systemd-analyze verify flagged the units"
+    # Captured first: verify exits non-zero on a machine without the installed
+    # guard, which under pipefail would hide whatever grep found.
+    verified=0
+    out_verify="$(systemd-analyze verify "$svc" "$timer" 2>&1)" || verified=$?
+    mine="$(grep 'devbox-reboot-guard' <<<"$out_verify" || true)"
+    [ "$verified" -eq 0 ] || [ -n "$mine" ] || fail "systemd-analyze could not check the units" "$out_verify"
+    bad="$(grep -Ev ': Command /usr/local/sbin/devbox-reboot-guard is not executable: No such file or directory$' <<<"$mine" || true)"
+    [ -z "$bad" ] || fail "systemd-analyze verify flagged the units" "$bad"
 fi
 
 grep -qx "systemctl daemon-reload" <<<"$calls" || fail "no daemon-reload" "$calls"

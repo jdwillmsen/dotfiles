@@ -37,7 +37,18 @@ fixture vnclocal.py 'from vncdotool import api
 c = api.connect("127.0.0.1::5971"); c.mouseMove(1, 2)'
 fixture copies.py 'subprocess.run(["scp", "click.ps1", "me@pc:"])'
 fixture copyshot.py 'subprocess.run(["scp", "shot.ps1", "me@pc:"])'
-mkdir -p "$W/looks"
+mkdir -p "$W/looks" "$W/vbs" "$W/docs"
+fixture docs/a.md 'text'
+fixture vbs/k.vbs 'WshShell.SendKeys "{ENTER}"'
+fixture vbs/p.py 'import time, pyautogui'
+fixture vbs/c.cs 'Cursor.Position = new Point(1,2);'
+fixture looks/db.py 'cursor.position = 5'
+fixture vncname.py 'from vncdotool import api
+HOST = "127.0.0.1::5971"
+c = api.connect(HOST); c.mouseMove(1, 2)'
+fixture vncnamepc.py 'from vncdotool import api
+HOST = "10.0.0.9::5900"
+c = api.connect(HOST); c.mouseMove(1, 2)'
 fixture looks/shot.ps1 '$g.CopyFromScreen(0,0,0,0,$m.Size)'
 fixture looks/notes.md 'SetCursorPos(1,2)'
 fixture commits.sh "git commit -F - <<'E'
@@ -137,6 +148,11 @@ denies "AutoHotkey over ssh" "ssh me@pc 'AutoHotkey64.exe go.ahk'"
 denies "AutoHotkey over ssh, unquoted" "ssh -o BatchMode=yes -p 22 me@pc AutoHotkey64.exe go.ahk"
 denies "AutoHotkey by full path" "ssh me@pc '& \"C:\Program Files\AutoHotkey\AutoHotkey64.exe\" go.ahk'"
 denies "AutoHotkey through Start-Process" "ssh me@pc 'powershell -Command \"Start-Process AutoHotkey64.exe go.ahk\"'"
+denies "AutoHotkey through cmd" "ssh me@pc 'cmd /c \"AutoHotkey64.exe go.ahk\"'"
+denies "script written by tee" "tee x.ps1 <<'E'
+$click
+E
+scp x.ps1 me@pc:"
 denies "AutoHotkey in a heredoc" "ssh me@pc powershell - <<'E'
 AutoHotkey64.exe go.ahk
 E"
@@ -178,6 +194,23 @@ denies "apostrophe in a comment" "# don't
 scp click.ps1 me@pc:"
 denies "escaped apostrophe" "echo it\\'s; scp click.ps1 me@pc:"
 
+denies "VBScript SendKeys statement" "scp vbs/k.vbs me@pc:"
+denies "module later in an import list" "scp vbs/p.py me@pc:"
+denies "cursor position from C#" "scp vbs/c.cs me@pc:"
+denies "vncdotool API with a named PC" "python3 vncnamepc.py"
+denies "directory after cd" "cd tools && scp -r . me@pc:"
+denies "sending after a subshell changed directory" "(cd docs && ls); scp click.ps1 me@pc:"
+denies "sending after a cd that cannot be followed" 'cd "$(git rev-parse --show-toplevel)" && scp click.ps1 me@pc:'
+denies "heredoc saved as a script on the PC" "ssh me@pc 'cat > x.ps1' <<'E'
+$click
+E"
+denies "heredoc into a bare remote shell" "ssh me@pc <<'E'
+$click
+E"
+denies "remote heredoc saved as a script" "ssh me@pc \"cat > x.ps1 <<'E'
+$click
+E\""
+
 # Looking, ordinary remote work and text that only names an API.
 allows "vncdo capture" "vncdo -s 10.0.0.9::5900 pause 1 capture move.png"
 allows "vncdo on the devbox display" 'V="vncdo -s 127.0.0.1::5971"; $V move 1 2 click 1'
@@ -204,6 +237,27 @@ E"
 allows "xdotool on the devbox display" "DISPLAY=:99 xdotool click 1"
 allows "missing script" "./nope.sh; scp nope.ps1 me@pc:"
 allows "unrelated command" "git status"
+allows "copying a directory after cd" "cd docs && scp -r . me@pc:"
+allows "rsync after cd" "cd docs && rsync -a ./ me@pc:d/"
+allows "glob after cd" "cd docs && scp *.ps1 me@pc:"
+allows "name missing after cd" "cd docs && scp click.ps1 me@pc:"
+allows "directory after a cd inside a substitution" 'cd docs; R=$(cd ../tools && pwd); scp -r . me@pc:'
+allows "a lower-case cursor position" "scp looks/db.py me@pc:"
+allows "python that edits text" "python3 - <<'E'
+p='docs/a.md'; s=open(p).read()
+s=s.replace('ssh me@pc', 'do not call SetCursorPos(x), see click.ps1'); open(p,'w').write(s)
+E"
+allows "notes stored on a remote host" "ssh srv 'cat > notes.md' <<'E'
+It called SetCursorPos(1,2).
+E"
+allows "notes stored by a remote heredoc" "ssh srv \"cat > notes.md <<'E'
+It called SetCursorPos(1,2).
+E\""
+allows "commit message sent to a remote host" "ssh srv 'cd r && git commit -F -' <<'E'
+drop SetCursorPos(x)
+E"
+allows "vncdotool API with a named local display" "python3 vncname.py"
+allows "vncdo on the IPv6 loopback" "vncdo -s [::1]::5971 click 1"
 allows "nircmd screenshot" "nircmd.exe savescreenshot a.png"
 allows "nircmd screenshot over ssh" "ssh me@pc 'nircmd.exe savescreenshot a.png'"
 allows "looking for AutoHotkey" "ssh me@pc 'Get-Process AutoHotkey*'"

@@ -31,6 +31,12 @@ PROJECT = os.environ.get("CLAUDE_STANDIN_PROJECT") or str(
     Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "claude-standin/work")
 ROUNDS = Path(os.environ.get("CLAUDE_STANDIN_ROUNDS")
               or HOME / "projects/jdwillmsen/reports/free-models/state")
+GH = os.environ.get("CLAUDE_STANDIN_GH") or "gh"
+# T3 lists threads per project, so these are the ones the stand-in may hear of.
+PROJECTS = (os.environ.get("CLAUDE_STANDIN_PROJECTS") or os.pathsep.join(
+    str(HOME / p) for p in ("projects/jdwillmsen", "projects/jdwlabs", "projects/dotablaze-tech",
+                            ".local/share/chezmoi", "projects/fwb-minecraft"))).split(os.pathsep)
+RECENT_S = 86400
 # The lane whose provider and model the stand-in runs on.
 LANE = "grok-build-4-7"
 TITLE = "Stand-in: Claude is out"
@@ -190,6 +196,7 @@ def new_run():
 
 def round_message(head, run):
     return (f"{head}\n\nYou are the stand-in. Read {PLAYBOOK} and do exactly one round, then stop.\n"
+            f"Your thread list comes only from `{command('threads')}`.\n"
             f"Before you send or start anything, run `{command('check --run ' + run)}`. Unless it prints "
             "`verdict: continue`, write the state file and stop.")
 
@@ -199,7 +206,8 @@ def opening(drill, run, note=None):
         extra = f" Your supervisor adds: {note}" if note else ""
         return (f"PRACTICE RUN: Claude is fine and a Claude lead is working. You are the stand-in, rehearsing.\n\n"
                 f"Read {PLAYBOOK}, including its practice section, and do one round READ ONLY: send no message, "
-                "start no worker, change nothing, and do not open threads about private repos. Write the state "
+                "start no worker and change nothing. Your thread list comes only from "
+                f"`{command('threads')}`; do not use any other thread list or search. Write the state "
                 "file with \"practice\": true, listing what you would have done. A Claude lead checks it. Where "
                 f"the playbook says to run your check, run `{command('check --run ' + run)}`." + extra)
     return round_message("Claude has stopped answering, so the Grok stand-in has taken over safe work. "
@@ -417,6 +425,55 @@ def tick(state):
         begin(state)
 
 
+def is_public(repo, seen):
+    """Only GitHub saying so counts; anything else is private."""
+    if repo not in seen:
+        out = call([GH, "repo", "view", str(repo), "--json", "visibility"])
+        try:
+            seen[repo] = json.loads(out)["visibility"] == "PUBLIC"
+        except (TypeError, ValueError, KeyError):
+            seen[repo] = False
+    return seen[repo]
+
+
+def started_by_standin():
+    ids = set()
+    for path in sorted(ROUNDS.glob("*.json"))[-20:]:
+        try:
+            ids.update(w["thread"] for w in json.loads(path.read_text())["started"] if w.get("thread"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return ids
+
+
+def threads():
+    """The thread list the stand-in works from. Titles are never printed, and a
+    thread is listed only when every pull request on it is in a public repo, or
+    the stand-in started it."""
+    seen, rows, unread, own = {}, [], [], started_by_standin()
+    for project in PROJECTS:
+        out = call([T3, "thread", "list", "--project", project, "--json"])
+        try:
+            listed = json.loads(out)
+            for t in listed:
+                prs = t.get("pullRequests") or []
+                # T3 lists only a few of a long thread's pull requests, and an unseen one may be private.
+                if t.get("pullRequestCount", 0) != len(prs) or not (prs or t["threadId"] in own):
+                    continue
+                if now() - (epoch(t.get("updatedAt")) or 0) > RECENT_S:
+                    continue
+                if all(is_public(p.get("repository"), seen) for p in prs):
+                    rows.append((t["threadId"], t.get("status"), " ".join(p.get("url", "") for p in prs)))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            unread.append(project)
+    print(f"threads[{len(rows)}]{{id,status,pull_requests}}:")
+    for row in rows:
+        print("  " + ",".join(str(x or "") for x in row))
+    if unread:
+        say(unreadable=" ".join(unread))
+    return EXIT_FAIL if len(unread) == len(PROJECTS) else 0
+
+
 def report(state, cmd, run=None):
     """status and check read only, so they never wait behind a slow tick."""
     if cmd == "status":
@@ -453,6 +510,7 @@ def main():
     on.add_argument("--lead", help="thread to tell when the stand-in stops")
     sub.add_parser("off", help="switch off and stop a running stand-in")
     sub.add_parser("tick", help="one timer step")
+    sub.add_parser("threads", help="public threads the stand-in may read, without titles")
     drill = sub.add_parser("drill", help="one read-only practice round now, whatever Claude's state")
     drill.add_argument("--note", help="extra conditions from whoever supervises the round")
     check = sub.add_parser("check", help=f"exit 0 to carry on, {EXIT_STOP} to stop")
@@ -460,6 +518,8 @@ def main():
     args = ap.parse_args()
     cmd = args.cmd or "status"
 
+    if cmd == "threads":
+        return threads()
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     if cmd in ("status", "check"):
         return report(load(), cmd, getattr(args, "run", None))

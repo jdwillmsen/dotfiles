@@ -48,6 +48,7 @@ waiting for an hour.
 claude-standin                      # switch, current stand-in, Claude's state
 claude-standin on --lead <thread>   # let the timer act; tell this thread after
 claude-standin off                  # stop now and stay off
+claude-standin threads              # public threads, no titles; the stand-in's only list
 claude-standin drill --note <text>  # one supervised, read-only practice round
 claude-standin check --run <id>     # used by the stand-in: exit 3 means stop
 ```
@@ -55,8 +56,15 @@ claude-standin check --run <id>     # used by the stand-in: exit 3 means stop
 The switch is per box and off until turned on. Turn it on where the lead runs,
 and nowhere else, so there is only ever one stand-in.
 
+## What the stand-in sees
+
+Public work only until its account's Privacy Mode is confirmed. `threads` lists
+a thread from the last day only when every pull request on it is in a public
+repo, or the stand-in started it; a thread with more pull requests than T3 lists
+is left out. It starts new work only from `state/ready.md`, which the lead keeps.
+
 ## Limits
 
 The stand-in's rules are instructions. Nothing technically stops its session from
-running a command the playbook forbids. It also reads private threads, so their
-text reaches the stand-in model's provider.
+running a command the playbook forbids or opening a thread it should not. A
+thread qualifies by its pull requests, not by what is written in it.

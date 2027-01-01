@@ -12,9 +12,10 @@
 # Screenshots, file copies, ordinary remote commands and text that only mentions an API (commit messages, grep, docs)
 # pass. xdotool passes too: it drives the devbox's own virtual display.
 #
-# It reads command text and local files, so a script already on the PC is missed. It stops cooperating agents that
-# forgot the rule, not a determined process. Any fault, and any command past the size limits, exits 0 with no output,
-# so a broken hook never stops a command.
+# It covers input sent from the devbox to a PC. Claude Code running on a PC itself, through Git Bash, is mostly not
+# covered. It reads command text and local files, so a script already on the PC is missed. It stops cooperating agents
+# that forgot the rule, not a determined process. Any fault, and any command past the size limits, exits 0 with no
+# output, so a broken hook never stops a command.
 set -u
 trap 'exit 0' ERR
 
@@ -36,21 +37,23 @@ import base64, fnmatch, functools, itertools, json, os, re, sys
 
 # Call, declaration and import forms only, so searching for a name is not taken for using it.
 INPUT = re.compile(r"\b(SetCursorPos|mouse_event|keybd_event|SendInput)\s*\(|\b(SendKeys)\]?\s*::\s*Send"
-                   r"|\.(SendKeys)\s*\(|\b(Cursor\]?\s*::\s*Position)\s*=(?!=)"
-                   r"|\b(?:import|from)\s+(pyautogui|pynput)\b", re.IGNORECASE)
+                   r"|\.(SendKeys)(?:\s*\(|\s+[\"\x27])"
+                   r"|\b(Cursor\]?\s*::\s*Position|(?-i:Cursor\.Position))\s*=(?!=)"
+                   r"|\b(?:import|from)\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*){0,20}(pyautogui|pynput)\b", re.IGNORECASE)
 VNC_API = re.compile(r"\.(?:mouseMove|mousePress|mouseDown|mouseUp|mouseDrag|keyPress|keyDown|keyUp)\s*\(")
 VNC_ACTIONS = {"move", "mousemove", "click", "mousedown", "mouseup", "drag", "key", "keydown", "keyup", "type",
                "typefile"}
 VNC = {"vncdo", "vncdotool", "vncdotool.command"}
-LOCAL = re.compile(r"^(?:127\.|localhost|::?\d)")
-LOCAL_API = re.compile(r"connect\(\s*[\"\x27](?:127\.|localhost|:)")
+LOCAL = re.compile(r"^(?:127\.|localhost|::?\d|\[::1\])")
+CONNECT = re.compile(r"\bconnect\(\s*(?:[\"\x27]([^\"\x27]*)|(\w+))")
+STRING_ASSIGN = re.compile(r"\b(\w+)\s*=\s*[\"\x27]([^\"\x27]*)")
 TOOLS = re.compile(r"^(?:autohotkey\w*|cua-driver)$")
 NIRCMD_ACTIONS = {"sendkey", "sendkeypress", "sendmouse", "setcursor", "setcursorwin", "movecursor"}
 SHELLS = {"bash", "sh", "zsh", "dash", "source", "."}
 POWERSHELL = {"powershell", "pwsh"}
 COPIERS = {"scp", "rsync", "sftp"}
 RUNNER = re.compile(r"^(?:python[0-9.]*|py|uv|uvx|pipx)$")
-LAUNCHERS = {"start-process", "start", "saps", "new-scheduledtaskaction"}
+LAUNCHERS = {"start-process", "start", "saps", "new-scheduledtaskaction", "cmd"}
 SEARCH = {"grep", "rg", "egrep", "fgrep", "findstr", "select-string", "sls"}
 ECHO = {"echo", "printf", "write-output", "write-host"}
 TEXT_TOOLS = SEARCH | ECHO | {"git", "gh", "jira", "sed", "awk"}
@@ -59,7 +62,8 @@ KEYWORDS = {"then", "do", "else", "if", "elif", "while", "until", "!", "{", "}",
 WRAPPERS = {"timeout", "nohup", "time", "sudo", "env", "exec", "command", "nice", "setsid", "stdbuf", "xvfb-run",
             "xargs"}
 ASSIGN = re.compile(r"^(\w+)=")
-SPAWN = re.compile(r"[\"\x27](?:ssh|scp|sftp|rsync|powershell(?:\.exe)?|pwsh)[\"\x27 ]", re.IGNORECASE)
+SENDER_TEXT = re.compile(r"[\"\x27](?:ssh|scp|sftp|rsync|powershell(?:\.exe)?|pwsh)[\"\x27 ]", re.IGNORECASE)
+SPAWN = re.compile(r"\b(?:subprocess|Popen|create_subprocess_\w+|os\.(?:system|popen|exec|spawn|posix_spawn))")
 SCRIPT = re.compile(r"[^/\\]\.(?:ps1|psm1|py|cs|ahk|vbs|js|bat|cmd|sh)$", re.IGNORECASE)
 # A copied directory is often a whole repository, so only what Windows would run is read there.
 TREE_SCRIPT = re.compile(r"\.(?:ps1|psm1|py|cs|ahk|vbs|bat|cmd)$", re.IGNORECASE)
@@ -69,7 +73,7 @@ FILE_SUBST = re.compile(r"\$\((?:\s*(?:cat|base64|iconv)\s|<)([^()]*)\)")
 SSH_VALUE_FLAG = re.compile(r"^-[bcDEeFIiJLlmOopQRSWw]$")
 
 PLAIN = re.compile(r"[^\s\\\x27\"`$;&|()<>#]+")
-PS_PLAIN = re.compile(r"[^\s\x27\"`;&|{}>#]+")
+PS_PLAIN = re.compile(r"[^\s\x27\"`;&|{}<>#]+")
 QUOTED_PLAIN = re.compile(r"[^\"\\$`]+")
 PS_QUOTED_PLAIN = re.compile(r"[^\"`]+")
 VAR = re.compile(r"\$(?:\{(\w+)[^}\n]*\}|(\w+))")
@@ -84,7 +88,6 @@ MAX_PARSED = 512 * 1024    # characters, over the command and every script it le
 MAX_EXPANDED = 256 * 1024  # characters, over all variables
 MAX_LOOKUPS = 5000         # paths tried and directory entries seen
 MAX_FILES = 40
-MAX_DIRS = 8
 MAX_UPSTREAM = 10
 MAX_DEPTH = 4
 
@@ -123,15 +126,17 @@ def join(texts):
 
 class Command:
     def __init__(self, source=None):
+        # dirs: where its relative paths may point; more than one only when a script may have changed directory.
         # stdin: heredocs and here-strings. files: `< file`. out: `> file`. source: the command piped into this one.
-        self.words, self.raw, self.stdin, self.files, self.out, self.source = [], "", [], [], None, source
+        self.words, self.raw, self.stdin, self.files, self.out = [], "", [], [], None
+        self.source, self.dirs, self.head, self.args = source, [], "", []
 
 
 class Lexer:
     """Splits shell text into simple commands; one inside $(...) is listed too, and stays in the text of its owner."""
 
-    def __init__(self, guard, text, ps):
-        self.guard, self.s, self.ps, self.pending, self.found = guard, text, ps, [], []
+    def __init__(self, guard, text, dirs, ps):
+        self.guard, self.s, self.dirs, self.ps, self.pending, self.found = guard, text, dirs, ps, [], []
 
     def run(self):
         self.block(0, False)
@@ -139,7 +144,7 @@ class Lexer:
 
     def block(self, i, nested):
         s, ps, plain = self.s, self.ps, PS_PLAIN if self.ps else PLAIN
-        cur, prev, start, word, target, opened, subshells = Command(), None, i, None, None, 0, 0
+        cur, prev, start, word, target, opened, subshells = Command(), None, i, None, None, 0, [self.dirs]
 
         def add(text):
             nonlocal word
@@ -165,8 +170,12 @@ class Lexer:
             if cur.words or piped:
                 cur.raw = s[start:i]
                 if self.guard.strip(cur, ps):
+                    cur.dirs = self.dirs
                     self.found.append(cur)
                     prev = cur
+                    if cur.head in ("cd", "pushd", "set-location"):
+                        entered = next(filter(os.path.isdir, self.guard.paths(cur.words[-1], self.dirs)), None)
+                        self.dirs = [entered] if entered else self.dirs
                 cur = Command(prev if piped else None)
             start = i
 
@@ -190,7 +199,7 @@ class Lexer:
             elif ch in "\"\x27":
                 text, i = self.quoted(i, here=ps and word is not None and word[-1].endswith("@"))
                 add(text)
-            elif ch in "$`" or pair in ("<(", ">("):
+            elif ch in "$`" or (pair in ("<(", ">(") and not ps):
                 text, i = self.dollar(i)
                 # An unquoted variable splits into words; a command substitution is kept whole.
                 if text.split() != [text] and "$(" not in text and ch == "$" and target is None \
@@ -209,6 +218,9 @@ class Lexer:
                 else:
                     add(ch)
                     i += 1
+            elif ps and ch == "<" and not HEREDOC.match(s, i):
+                add(ch)
+                i += 1
             elif s.startswith("<<<", i):
                 end_word()
                 target = "stdin"
@@ -238,13 +250,16 @@ class Lexer:
                 opened -= 1
                 add(ch)
                 i += 1
-            elif ch == ")" and nested and not subshells:
-                end_command()
-                return i + 1
             else:
-                subshells += {"(": 1, ")": -1 if subshells else 0}.get(ch, 0)
                 end_command()
                 i += 1
+                if ch == "(":
+                    subshells.append(self.dirs)
+                elif ch == ")" and len(subshells) > 1:
+                    self.dirs = subshells.pop()
+                elif ch == ")" and nested:
+                    self.dirs = subshells[0]
+                    return i
         end_command()
         return i
 
@@ -296,7 +311,7 @@ class Lexer:
             j = s.find("`", i + 1)
             if j < 0:
                 return "`", i + 1
-            self.found.extend(self.guard.parse(s[i + 1:j], False))
+            self.found.extend(self.guard.parse(s[i + 1:j], self.dirs, False))
             return s[i:j + 1], j + 1
         m = ARITHMETIC.match(s, i)
         if m:
@@ -318,9 +333,9 @@ class Guard:
         self.texts, self.ran = {}, set()
         self.parsed, self.expanded, self.lookups = MAX_PARSED, MAX_EXPANDED, MAX_LOOKUPS
 
-    def parse(self, text, ps):
+    def parse(self, text, dirs, ps):
         self.parsed -= len(text)
-        return Lexer(self, text, ps).run() if self.parsed >= 0 else []
+        return Lexer(self, text, dirs, ps).run() if self.parsed >= 0 else []
 
     def expand(self, text):
         def value(m):
@@ -352,7 +367,8 @@ class Guard:
             elif not (word in KEYWORDS or word.endswith("()") or (wrapped and re.match(r"-|\d", word))):
                 break
             k += 1
-        command.words = words[k:]
+        command.words, command.args = words[k:], words[k + 1:]
+        command.head = program(words[k]) if command.words else ""
         return bool(command.words)
 
     def paths(self, token, dirs):
@@ -384,21 +400,19 @@ class Guard:
         folder, pattern = os.path.split(token.replace("\\", "/"))
         is_glob = re.search(r"[*?\[]", pattern)
         for root in self.paths(folder if is_glob else token, dirs):
-            matches = [p for p in list(self.written)[:MAX_FILES] if p.startswith(root + "/")]
-            try:
-                for parent, subdirs, files in os.walk(root):
-                    subdirs[:] = [d for d in subdirs if not is_glob and not d.startswith(".") and d != "node_modules"]
-                    self.lookups -= len(files) + 1
-                    if self.lookups <= 0:
-                        break
-                    matches += [os.path.join(parent, f) for f in files]
-            except (OSError, ValueError):
-                pass
-            matches = [p for p in matches if TREE_SCRIPT.search(p)
-                       and (not is_glob or fnmatch.fnmatch(os.path.relpath(p, root), pattern))]
-            if matches:
-                return matches
-        return []
+            if os.path.isdir(root) or any(p.startswith(root + "/") for p in self.written):
+                break
+        else:
+            return []
+        found = [p for p in self.written if p.startswith(root + "/")]
+        for parent, subdirs, files in os.walk(root):
+            subdirs[:] = [d for d in subdirs if not is_glob and not d.startswith(".") and d != "node_modules"]
+            self.lookups -= len(files) + 1
+            if self.lookups <= 0:
+                break
+            found += [os.path.join(parent, f) for f in files]
+        return [p for p in found if TREE_SCRIPT.search(p)
+                and (not is_glob or fnmatch.fnmatch(os.path.relpath(p, root), pattern))]
 
     def bad_script(self, token, dirs):
         if token.lower().endswith(".ahk"):
@@ -406,96 +420,78 @@ class Guard:
         path, text = self.read(token, dirs)
         return f"{name(path)} calls {used(text)}" if used(text) else None
 
-    def own_input(self, command, dirs):
+    def own_input(self, command):
         yield from command.stdin
         for token in command.files:
             if SCRIPT.search(token):
-                yield self.read(token, dirs)[1]
+                yield self.read(token, command.dirs)[1]
 
-    def output(self, command, dirs):
+    def output(self, command):
         """Texts a local command prints: what it was given, what it echoes and the scripts it reads."""
-        head, args = program(command.words[0]), command.words[1:]
-        yield from self.own_input(command, dirs)
-        text = " ".join(args)
-        if head in ECHO or used(text):
+        yield from self.own_input(command)
+        text = " ".join(command.args)
+        if command.head in ECHO or used(text):
             yield text
-        if head not in NAMES_ONLY:
-            for token in args:
-                if SCRIPT.search(token):
-                    yield self.read(token, dirs)[1]
-                elif head == "tar" and not token.startswith("-"):
-                    yield from map(self.text, self.scripts_under(token, dirs))
+        for token in command.args if command.head not in NAMES_ONLY else []:
+            if SCRIPT.search(token):
+                yield self.read(token, command.dirs)[1]
+            elif command.head == "tar" and not token.startswith("-"):
+                yield from map(self.text, self.scripts_under(token, command.dirs))
 
-    def upstream(self, command, dirs):
+    def upstream(self, command):
         for _ in range(MAX_UPSTREAM):
             command = command.source
             # A search prints matches and a sender prints the remote output, not what went into them.
-            if not command or program(command.words[0]) in SEARCH | COPIERS | {"ssh"}:
+            if not command or command.head in SEARCH | COPIERS | {"ssh"}:
                 return
-            yield from self.output(command, dirs)
+            yield from self.output(command)
 
-    def stdin(self, command, dirs):
-        yield from self.own_input(command, dirs)
-        yield from self.upstream(command, dirs)
+    def stdin(self, command):
+        yield from self.own_input(command)
+        yield from self.upstream(command)
 
     def check(self, text, dirs, on_pc=False, depth=0):
         """on_pc: the text runs on a PC, as PowerShell; otherwise it is shell text run on this machine."""
         if depth > MAX_DEPTH:
             return None
-        for command in self.parse(text, on_pc):
-            head, args = program(command.words[0]), command.words[1:]
-            why = self.judge(command, head, args, dirs, on_pc, depth + 1)
+        for command in self.parse(text, dirs, on_pc):
+            why = self.tool(command.head, command.args) or self.judge(command, on_pc, depth + 1)
             if why:
                 return why
-            if head in ("cd", "pushd", "set-location") and args:
-                dirs = (self.paths(args[-1], dirs[:1]) + dirs)[:MAX_DIRS]
-            self.record(command, head, args, dirs)
+            self.record(command)
         return None
 
-    def judge(self, command, head, args, dirs, on_pc, depth):
-        why = self.tool(head, args)
-        if why:
-            return why
+    def judge(self, command, on_pc, depth):
+        head, args, dirs = command.head, command.args, command.dirs
         if head == "ssh":
             while args and args[0].startswith("-"):
                 args = args[2 if SSH_VALUE_FLAG.match(args[0]) else 1:]
-            return self.on_pc(" ".join(args[1:]), command, dirs, depth)
+            return self.on_pc(" ".join(args[1:]), command, depth)
         if head in POWERSHELL:
             inline = after(args, r"-c(?:ommand)?$")
             why = None if inline else first(self.bad_script(a, dirs) for a in args if SCRIPT.search(a))
-            return why or self.on_pc(" ".join(inline or [a for a in args if a[:1] != "-"]), command, dirs, depth)
-        if head == "cmd":
-            return self.on_pc(" ".join(after(args, r"/[ck]$") or []), command, dirs, depth)
+            return why or self.on_pc(" ".join(inline or [a for a in args if a[:1] != "-"]), command, depth)
         if head in COPIERS:
-            return self.copied(command, head, args, dirs)
-        if head in SHELLS or head.endswith(".sh"):
-            inline = after(args, r"-\w*c$") if head in SHELLS else None
-            if inline:
-                return self.check(inline[0], dirs, on_pc, depth)
-            script = next((w for w in command.words if w.endswith(".sh")), None)
-            if script:
-                return self.helper(script, dirs, depth)
-            return first(self.check(t, dirs, on_pc, depth) for t in self.stdin(command, dirs))
-        if on_pc:
-            why = self.runs_on_pc(command, head, dirs)
-            if why:
-                return why
-        if RUNNER.match(head) or head.endswith(".py"):
-            inline = after(args, r"-c$")
-            if inline:
-                return self.code(inline[0], dirs, writes=True)
-            script = next((w for w in command.words if w.endswith(".py")), None)
-            if script:
-                return self.helper(script, dirs, depth)
-            return first(self.code(t, dirs, writes=True) for t in self.stdin(command, dirs))
-        return None
+            return self.copied(command)
+        why = self.runs_on_pc(command) if on_pc else None
+        shell = head in SHELLS or head.endswith(".sh")
+        if why or not (shell or RUNNER.match(head) or head.endswith(".py")):
+            return why
+
+        def run(text):
+            return self.check(text, dirs, on_pc, depth) if shell else self.code(text, dirs, writes=True)
+        inline = after(args, r"-\w*c$")
+        script = next((w for w in command.words if w.endswith(".sh" if shell else ".py")), None)
+        if inline:
+            return run(inline[0])
+        return self.helper(script, dirs, depth) if script else first(map(run, self.stdin(command)))
 
     def tool(self, head, args):
         if TOOLS.match(head) or (head in ("nircmd", "nircmdc") and NIRCMD_ACTIONS & {a.lower() for a in args}):
             return f"{head} sends mouse or keyboard input"
         if head in LAUNCHERS:
-            return first(self.tool(program(a), args[i + 1:]) for i, a in enumerate(args[:20])
-                         if program(a) not in LAUNCHERS)
+            args = " ".join(args).split()[:20]
+            return first(self.tool(program(a), args[i + 1:]) for i, a in enumerate(args) if program(a) not in LAUNCHERS)
         if head in VNC or RUNNER.match(head):
             at = -1 if head in VNC else max((i for i, a in enumerate(args) if name(a) in VNC), default=None)
             if at is not None and VNC_ACTIONS & set(args[at + 1:]):
@@ -504,50 +500,48 @@ class Guard:
                     return "vncdo moves the pointer or presses keys"
         return None
 
-    def on_pc(self, text, command, dirs, depth):
+    def takes_script(self, commands):
+        """Whether what these commands read on a PC is run or saved as a script, rather than stored as text."""
+        for command in commands:
+            head, names = command.head, [*command.words, command.out or ""]
+            if head in POWERSHELL | SHELLS | {"cmd", "tar"} or RUNNER.match(head) \
+                    or (head not in TEXT_TOOLS and any(map(SCRIPT.search, names))):
+                return True
+        return not commands
+
+    def on_pc(self, text, command, depth):
         """Judges what a command runs on a PC: its arguments, local files pasted into them, and its input."""
-        for m in FILE_SUBST.finditer(text):
-            why = first(self.bad_script(t, dirs) for t in m.group(1).split() if SCRIPT.search(t))
-            if why:
-                return why
-        return first(self.check(t, dirs, True, depth) for t in [text, *self.stdin(command, dirs)])
-
-    def runs_on_pc(self, command, head, dirs):
-        if SCRIPT.search(command.words[0]) or RUNNER.match(head) or head in LAUNCHERS:
-            why = first(self.bad_script(w, dirs) for w in command.words if SCRIPT.search(w))
-            if why:
-                return why
-        if head in TEXT_TOOLS and not SCRIPT.search(command.out or ""):
+        dirs = command.dirs
+        pasted = [t for m in FILE_SUBST.finditer(text) for t in m.group(1).split() if SCRIPT.search(t)]
+        why = first(self.bad_script(t, dirs) for t in pasted) or self.check(text, dirs, True, depth)
+        if why or not (command.stdin or command.files or command.source):
+            return why
+        if command.head == "ssh" and not self.takes_script(self.parse(text, dirs, True)):
             return None
-        if used(command.raw):
-            return f"the command calls {used(command.raw)}"
-        for word in command.words:
-            if BASE64.match(word):
-                try:
-                    bare = word.rstrip("=")
-                    text = base64.b64decode(bare + "=" * (-len(bare) % 4)).decode("utf-16-le", "replace")
-                except ValueError:
-                    continue
-                if used(text):
-                    return f"the encoded command calls {used(text)}"
-        return None
+        return first(self.check(t, dirs, True, depth) for t in self.stdin(command))
 
-    def copied(self, command, head, args, dirs):
-        if head == "sftp":
-            sources = [t for text in self.stdin(command, dirs) for line in text.split("\n")
+    def runs_on_pc(self, command):
+        head, why = command.head, None
+        if SCRIPT.search(command.words[0]) or RUNNER.match(head) or head in LAUNCHERS:
+            why = first(self.bad_script(w, command.dirs) for w in command.words if SCRIPT.search(w))
+        if why or (head in TEXT_TOOLS and not SCRIPT.search(command.out or "")):
+            return why
+        texts = [command.raw, *(command.stdin if self.takes_script([command]) else [])]
+        texts += [base64.b64decode(w[:len(w) // 4 * 4]).decode("utf-16-le", "replace")
+                  for w in command.words if BASE64.match(w)]
+        return first(used(t) and f"the command calls {used(t)}" for t in texts)
+
+    def copied(self, command):
+        if command.head == "sftp":
+            sources = [t for text in self.stdin(command) for line in text.split("\n")
                        if re.match(r"\s*(?:re|m)?put\s", line) for t in line.split()[1:]]
         else:
-            paths = [a for a in args if not a.startswith("-")]
+            paths = [a for a in command.args if not a.startswith("-")]
             last = max((i for i, p in enumerate(paths) if REMOTE.match(p) or "$" in p), default=0)
             sources = [t for p in paths[:last] for t in {p, *p.split()}]
-        for token in sources:
-            if REMOTE.match(token):
-                continue
-            tokens = [token] if SCRIPT.search(token) and "*" not in token else self.scripts_under(token, dirs)
-            why = first(self.bad_script(t, dirs) for t in tokens)
-            if why:
-                return why
-        return None
+        return first(self.bad_script(path, command.dirs) for token in sources if not REMOTE.match(token)
+                     for path in ([token] if SCRIPT.search(token) and "*" not in token
+                                  else self.scripts_under(token, command.dirs)))
 
     def helper(self, token, dirs, depth):
         path, text = self.read(token, dirs)
@@ -560,10 +554,13 @@ class Guard:
 
     def code(self, text, dirs, writes=False):
         """Judges python source. writes: also note the scripts it may create for a later part of the command."""
-        if "vncdotool" in text and VNC_API.search(text) and not LOCAL_API.search(text):
-            return "python code moves the pointer or presses keys over VNC"
+        if "vncdotool" in text and VNC_API.search(text):
+            strings = dict(STRING_ASSIGN.findall(text))
+            hosts = [m.group(1) or strings.get(m.group(2), "") for m in CONNECT.finditer(text)]
+            if hosts and not any(map(LOCAL.match, hosts)):
+                return "python code moves the pointer or presses keys over VNC"
         call = used(text)
-        sends = SPAWN.search(text)
+        sends = SENDER_TEXT.search(text) and SPAWN.search(text)
         if sends and call:
             return f"python code sends a script that calls {call}"
         names = [t for t in re.split(r"[\s\x27\"`(),;=]+", text) if SCRIPT.search(t)]
@@ -576,19 +573,19 @@ class Guard:
                     self.written[self.paths(token, dirs)[0]] = source
         return None
 
-    def record(self, command, head, args, dirs):
+    def record(self, command):
         """Notes the scripts a local command writes."""
-        if command.out and SCRIPT.search(command.out) and head not in SEARCH | COPIERS | {"ssh"}:
-            texts = itertools.chain(self.output(command, dirs), self.upstream(command, dirs))
-            self.written[self.paths(command.out, dirs)[0]] = join(texts)
-        elif head == "tee":
-            for token in [a for a in args if SCRIPT.search(a)]:
-                self.written[self.paths(token, dirs)[0]] = join(self.stdin(command, dirs))
-        elif head in ("cp", "mv") and len(args) > 1:
-            target = self.paths(args[-1], dirs)[0]
-            for token in [a for a in args[:-1] if SCRIPT.search(a)]:
+        head, dirs, scripts = command.head, command.dirs, [a for a in command.args if SCRIPT.search(a)]
+        if head in ("cp", "mv") and scripts:
+            target = self.paths(command.args[-1], dirs)[0]
+            for token in scripts:
                 path = target if SCRIPT.search(target) else os.path.join(target, name(token))
                 self.written[path] = self.read(token, dirs)[1]
+        elif head == "tee":
+            self.written.update(dict.fromkeys((self.paths(t, dirs)[0] for t in scripts), join(self.stdin(command))))
+        elif SCRIPT.search(command.out or "") and head not in SEARCH | COPIERS | {"ssh"}:
+            texts = itertools.chain(self.output(command), self.upstream(command))
+            self.written[self.paths(command.out, dirs)[0]] = join(texts)
 
 
 def main():

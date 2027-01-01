@@ -153,6 +153,21 @@ unavailable_until = "2026-12-30T00:00:00Z"
 notes = "Tested 2026-12-29 and 30: 16 of 16 in two runs. It still answered on 2026-12-30 while DeepSeek was refused. Prompts are kept and trained on."
 
 [[lane]]
+id = "opencode-muse-ember-free"
+group = "free"
+provider = "opencode"
+model = "opencode/muse-ember-1.1-free"
+family = "muse"
+status = "explore"
+share = 1
+max_risk = "R0"
+concurrency = 1
+prior = 0.60
+public_only = true
+classes = ["docs", "test"]
+notes = "Tested 2026-12-30 and 31: 16 of 16 in two runs, about 11 s for a small task. Prompts are kept for 30 days, not trained on. Shares OpenCode's daily allowance with the other opencode/ lanes: about 20 to 25 minutes of steady work."
+
+[[lane]]
 id = "opencode-glm-flash-free"
 group = "free"
 provider = "opencode"
@@ -320,7 +335,7 @@ provider = "antigravity"
 model = "gemini-helium"
 family = "google"
 status = "active"
-share = 12
+share = 11
 max_risk = "R1"
 concurrency = 2
 prior = 0.70

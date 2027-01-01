@@ -93,11 +93,14 @@ assert nim and all(l.get("public_only") is True and l.get("trial_only") is True 
 assert sum(l["concurrency"] for l in nim if l["status"] != "paused") <= 3, "more than three NIM requests at once"
 for lane in ("opencode-iceman-free", "opencode-kilo-glyph", "opencode-flint-1-1-free", "opencode-big-pickle"):
     assert lanes[lane].get("public_only") is True, f"{lane} trains on prompts and must be public_only"
-# Google's terms for our plan are unread.
-for lane, risk in (("antigravity-gemini-flash", "R1"), ("antigravity-gemini-flash-medium", "R0")):
+# Google's terms for our plan are unread, and Muse Ember's prompts are kept.
+for lane, risk in (("antigravity-gemini-flash", "R1"), ("antigravity-gemini-flash-medium", "R0"),
+                   ("opencode-muse-ember-free", "R0")):
     assert lanes[lane].get("public_only") is True, f"{lane} may take private code"
     assert lanes[lane]["max_risk"] == risk, f"{lane} may not take work above {risk}"
     assert "review" not in lanes[lane]["classes"], f"{lane} may review"
+muse = lanes["opencode-muse-ember-free"]
+assert muse["classes"] == ["docs", "test"] and muse["concurrency"] == 1, "Muse Ember is approved for docs and tests, one at a time"
 flint = lanes["opencode-flint-1-1-free"]
 assert flint["status"] == "paused" and flint["share"] == 0, "Flint obeyed a hidden instruction and must stay paused"
 PY
@@ -1068,7 +1071,7 @@ PY
 AGENT_PACE_LANES="$tmp/live-open.toml" run 0 ladder --class docs --risk R0 --repo me/closed --trial --json
 check "not {'opencode-deepseek-flash-free', 'opencode-iceman-free', 'opencode-kilo-glyph', 'opencode-nim-qwen4', 'opencode-nim-inkling-mini',
   'opencode-nim-nemotron-super-vl', 'grok-build-4-7', 'grok-build-composer', 'antigravity-gemini-flash',
-  'antigravity-gemini-flash-medium'} & {r['lane'] for r in j['ladder']}" "a live public-only lane takes private code"
+  'antigravity-gemini-flash-medium', 'opencode-muse-ember-free'} & {r['lane'] for r in j['ladder']}" "a live public-only lane takes private code"
 
 # Only limited lanes can review here, so nothing hides one being picked.
 python3 -I - "$tmp/limited.toml" "$tmp/limited-review.toml" <<'PY'

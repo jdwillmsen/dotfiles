@@ -155,7 +155,7 @@ echo "$out" | "$PY" -c "$browser_check; print(\"PASS\")"
 # shellcheck disable=SC2016  # the python source carries a literal $HOME, which the settings file keeps unexpanded
 input_check='import json,sys; d=json.load(sys.stdin); pre=d["hooks"]["PreToolUse"]; \
  entries=[e for e in pre if any(h["command"].endswith("guard-pc-input.sh") for h in e["hooks"])]; \
- assert entries==[{"matcher":"Bash|PowerShell","hooks":[{"type":"command","command":"$HOME/.claude/hooks/guard-pc-input.sh"}]}], entries'
+ assert entries==[{"matcher":"Bash|PowerShell","hooks":[{"type":"command","command":"$HOME/.claude/hooks/guard-pc-input.sh","timeout":5}]}], entries'
 echo "$out" | "$PY" -c "$input_check; print(\"PASS\")"
 
 # The retired advisory hooks are dropped from an on-disk list that still carries them from an earlier apply, and the

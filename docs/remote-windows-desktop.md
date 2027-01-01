@@ -64,10 +64,10 @@ Limits learned the hard way:
 - Delete the PNG after reading it. A capture contains whatever is on screen
   (chat, browser tabs, accounts); never keep or attach it.
 - Script files via `scp`, never inline SSH quoting. Never kill all `powershell`.
-- This is look-and-launch, not control. No clicks or typing without an input
-  tool (below).
+- This is look-and-launch, not control: agents never click or type here (see
+  the [access rules](#rig-access-rules)).
 
-## Options for real remote control
+## Options for viewing and human remote control
 
 | Tool | Shares the live console | Notes |
 |---|---|---|
@@ -79,9 +79,8 @@ Limits learned the hard way:
 Recommendation: use the zero-install screenshot path, and TightVNC through
 `vncdotool` only to look (`capture`). Sunshine/Moonlight is for the human.
 
-Open risks, unverified: whether Riot Vanguard or other anti-cheat flags a VNC
-server or input injection while a game runs. Test with the game closed first and
-do not leave input tools running during ranked play.
+Open risk, unverified: whether Riot Vanguard or other anti-cheat flags the VNC
+server used for viewing while a game runs. Stop it before ranked play.
 
 Every install on the rig needs the owner's say-so (standing rule: nothing that
 restarts the PC or touches the stream). The SSH key rule is under

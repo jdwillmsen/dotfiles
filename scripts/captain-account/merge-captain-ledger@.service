@@ -1,0 +1,16 @@
+[Unit]
+Description=Merge captain's ledgers, for the agents' account
+CollectMode=inactive-or-failed
+
+[Service]
+User=merge-captain
+Group=merge-captain
+Environment=HOME=/var/lib/merge-captain
+ExecStart=/usr/bin/python3 -I /opt/merge-captain/bin/merge-captain ledger-serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=60
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes

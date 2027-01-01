@@ -1,6 +1,8 @@
 [Unit]
 Description=Merge captain: classify, review and merge open pull requests by risk tier
 Documentation=file://%h/.local/share/chezmoi/docs/merge-captain.md
+# Once the captain has its own account, its system timer runs it and this one stands down.
+ConditionPathExists=!/etc/merge-captain/active
 
 [Service]
 Type=oneshot

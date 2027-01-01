@@ -377,6 +377,9 @@ wait
 cap="$fx/.local/state/merge-captain"
 ev="$fx/.local/state/agent-eval"
 mkdir -p "$cap" "$ev"
+export AGENT_METRICS_CAPTAIN_ACTIVE="$tmp/captain-active"
+export AGENT_METRICS_CAPTAIN="$tmp/fake-captain"
+touch "$AGENT_METRICS_CAPTAIN_ACTIVE"
 cat >"$cap/log.jsonl" <<'L'
 {"at":"2026-10-08T10:00:00Z","run":"r1","repo":"o/r","pr":7,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tier":"R1","action":"blocked","reason":"checks failed: SECRETCHECK-NAME, other","mode":"live","lane":null}
 {"at":"2026-10-08T10:15:00Z","run":"r2","repo":"o/r","pr":7,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tier":"R1","action":"blocked","reason":"checks failed: SECRETCHECK-NAME, other","mode":"live","lane":null}
@@ -409,14 +412,36 @@ echo x >>"$tmp/enrich-calls"
 echo '{"id":"a-1","at":"2026-10-08T09:30:00Z","lane":"claude-opus","provider":"claudeAgent","model":"claude-opus-5-5","class":"review","risk":"R1","ticket":"JDW-1","status":"completed","failure_kind":"none","duration_s":60,"items":1,"attempt":1,"escalated_from":null,"pr":"https://github.com/o/r/pull/7","ci_first_pass":true,"review_findings":2,"merged":true,"reverted":false,"human_touch":null,"cost_usd":null,"source":"record"}' >>"$ev/outcomes.jsonl"
 EOF2
 chmod +x "$tmp/fake-eval"
+cat >"$tmp/fake-captain" <<EOF2
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$2" >>"$tmp/captain-calls"
+case "\$2" in
+    log) cat "$cap/log.jsonl.1" "$cap/log.jsonl" ;;
+    reviews) cat "$cap/reviews.jsonl" ;;
+    approvals) cat "$cap/approvals.jsonl" ;;
+    rollouts) cat "$cap/rollouts.jsonl" ;;
+    *) exit 2 ;;
+esac
+EOF2
+chmod +x "$tmp/fake-captain"
 dl="$store/delivery"
 rows() { cat "$dl/$1"/*.jsonl 2>/dev/null | wc -l | tr -d ' '; }
 
 run 0 collect --since 30 --dry-run
+[ "$(cat "$tmp/captain-calls")" = "log
+reviews
+approvals
+rollouts" ] || fail "dry-run did not read all four captain ledgers through merge-captain ledger" "$(cat "$tmp/captain-calls" 2>/dev/null)"
 [ ! -e "$dl" ] && [ ! -e "$tmp/enrich-calls" ] || fail "a dry run wrote delivery rows or ran enrich"
 want delivery_rows_added 12 "dry run counts the rows it would mirror"
 
+: >"$tmp/captain-calls"
 AGENT_METRICS_EVAL="$tmp/fake-eval" run 0 collect --since 30
+[ "$(cat "$tmp/captain-calls" 2>/dev/null)" = "log
+reviews
+approvals
+rollouts" ] || fail "delivery did not read all four captain ledgers through merge-captain ledger" "$(cat "$tmp/captain-calls" 2>/dev/null)"
 want eval_enrich ok "enrich runs before the mirror"
 want delivery_rows_added 12 "first mirror"
 [ "$(wc -l <"$tmp/enrich-calls")" = 1 ] || fail "collect did not run enrich exactly once"

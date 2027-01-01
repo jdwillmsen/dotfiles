@@ -1,0 +1,11 @@
+[Unit]
+Description=Merge captain every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+Unit=merge-captain.service
+Persistent=false
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

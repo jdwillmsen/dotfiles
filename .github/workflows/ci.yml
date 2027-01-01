@@ -186,10 +186,25 @@ jobs:
             exit 1
           fi
 
+  captain-account:
+    name: merge-captain account (two accounts, in a container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner is thrown away, and its Docker cannot give systemd a writable cgroup any narrower way.
+      - name: Provision, update, break and remove the captain's account
+        env:
+          CAPTAIN_DOCKER_FLAGS: --privileged
+        run: bash tests/scripts/fixtures/captain-account/run.sh
+
   chezmoi:
     # The ruleset requires this name, so it answers for every job above it.
     name: chezmoi verify + smoke
-    needs: [script-tests, chezmoi-apply]
+    needs: [script-tests, chezmoi-apply, captain-account]
     # A skipped required check counts as passing, so this must run even when a
     # job it needs failed or the run was cancelled.
     if: always()
@@ -199,9 +214,10 @@ jobs:
         env:
           SCRIPT_TESTS: ${{ needs.script-tests.result }}
           APPLY: ${{ needs.chezmoi-apply.result }}
+          CAPTAIN: ${{ needs.captain-account.result }}
         run: |
-          echo "script tests: $SCRIPT_TESTS, template tests and apply: $APPLY"
-          [ "$SCRIPT_TESTS" = success ] && [ "$APPLY" = success ]
+          echo "script tests: $SCRIPT_TESTS, template tests and apply: $APPLY, captain account: $CAPTAIN"
+          [ "$SCRIPT_TESTS" = success ] && [ "$APPLY" = success ] && [ "$CAPTAIN" = success ]
 
       - uses: actions/checkout@v7.0.1
 

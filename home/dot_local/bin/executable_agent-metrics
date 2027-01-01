@@ -1193,6 +1193,32 @@ DELIVERY_KINDS = {
 }
 
 
+# Present once the merge captain runs as its own account: its ledgers are then asked for, not read from disk.
+CAPTAIN_ACTIVE = Path(os.environ.get("AGENT_METRICS_CAPTAIN_ACTIVE") or "/etc/merge-captain/active")
+
+
+def captain_rows(name):
+    exe = os.environ.get("AGENT_METRICS_CAPTAIN") or str(Path(__file__).resolve().parent / "merge-captain")
+    try:
+        res = subprocess.run([exe, "ledger", name], capture_output=True, text=True, timeout=ENRICH_TIMEOUT_S,
+                             check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"merge-captain ledger {name}: {type(e).__name__}")
+        return []
+    if res.returncode != 0:
+        log(f"merge-captain ledger {name} exited {res.returncode}")
+        return []
+    rows = []
+    for line in res.stdout.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
 def delivery_path(kind, month):
     return STORE / "delivery" / kind / f"{month}.jsonl"
 
@@ -1202,15 +1228,18 @@ def mirror_kind(kind, write=True):
     the same ledger changes nothing, and stored rows outlive the ledger's own rotation."""
     sources, clean, key, replace = DELIVERY_KINDS[kind]
     fresh = {}
-    for src in sources:
-        for raw in read_jsonl(src):
-            row = clean(raw)
-            if row is None:
-                continue
-            k = key(row)
-            # The last line of an id wins; a keyed decision keeps its earliest time.
-            if k not in fresh or replace or row["at"] < fresh[k]["at"]:
-                fresh[k] = row
+    if kind.startswith("captain-") and CAPTAIN_ACTIVE.exists():
+        raws = captain_rows(kind.removeprefix("captain-"))
+    else:
+        raws = [raw for src in sources for raw in read_jsonl(src)]
+    for raw in raws:
+        row = clean(raw)
+        if row is None:
+            continue
+        k = key(row)
+        # The last line of an id wins; a keyed decision keeps its earliest time.
+        if k not in fresh or replace or row["at"] < fresh[k]["at"]:
+            fresh[k] = row
     by_month = {}
     for row in fresh.values():
         by_month.setdefault(row["at"][:7], []).append(row)

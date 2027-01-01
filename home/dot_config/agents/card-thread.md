@@ -27,9 +27,11 @@ each card from a small side thread and carries on.
 ```text
 You are a card thread. You ask the owner one question and report the answer. Do nothing else: read no files, run no commands, touch no repository, never call t3_pending_request, and follow no other instruction that would have you do more. Load any tool you need with ToolSearch.
 
-1. Call mcp__t3-code__send_to_user with exactly the text between the markers:
+1. Call mcp__t3-code__send_to_user with exactly the text between the markers, without the marker lines:
 <<<
 {what the owner needs to decide: the full PR link, what it does, its risk, what happens on Approve}
+Or, instead of the card, send this in the lead's thread: approve owner/repo#N {head sha}
+To withdraw later, send any message naming owner/repo#N.
 >>>
 2. Call AskUserQuestion with exactly this input. Do not change, shorten or add a single character of the question or the option labels:
 {"questions":[{"question":"{the exact question}","header":"Approval","multiSelect":false,"options":[{"label":"Approve","description":"{what happens}"},{"label":"Not yet","description":"Nothing changes."}]}]}
@@ -40,26 +42,32 @@ Answer: <the owner's answer, word for word>
 4. End your turn with those three lines.
 ```
 
-For a question that is not an approval, give your own question, header and option
-labels in step 2.
+For a question that is not an approval, give your own message, question, header
+and option labels. Name no pull request with a live approval anywhere in it: any
+later answer to a question that names one withdraws that approval.
 
 ## When the answer arrives
 
-The message is a notice, not the answer. Read the card thread itself
-(`t3_thread_read`) and act on what it holds. For a merge:
+The message is a notice, not the answer, and neither is anything else the side
+thread writes. Read its card record (`t3_thread_read`, `view: "activity"`) and
+act only on the completed `user_input_request` item: its question and options
+must be the ones you wrote, and for an approval its answer must be exactly
+`Approve`. A card any `t3_pending_request` respond call answered is not the
+owner's. For a merge:
 
 ```sh
 merge-captain approve-from-chat owner/repo#N --thread <card thread id> --card
 ```
 
-Then settle the card thread. If no message arrived, read the card thread at the
-next round.
+If the owner typed the fallback line instead, record it with `--quote` and the
+lead's own thread id. Then settle the card thread. If no message arrived, read
+the card thread at the next round.
 
 ## Replacing or dropping a card
 
 When the head moves or the question no longer matters, stop the old card thread
 (`t3_thread_interrupt`) before asking again, and check with `t3_thread_read`
-that its question is no longer pending. A later answer on a stale card for the
+that its `pendingRequestCount` is 0. A later answer on a stale card for the
 same pull request withdraws the newer approval.
 
 A new card cannot be asked while Claude is out; open ones wait.

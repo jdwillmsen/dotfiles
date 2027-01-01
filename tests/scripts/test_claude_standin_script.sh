@@ -35,6 +35,8 @@ printf '%s ' "$@" | tr '\n' ' ' >>"$d/calls"
 echo >>"$d/calls"
 case "$2" in
 start)
+    # The start must already be on disk, or a run cut short here would repeat it.
+    grep -q '"pending"' "$CLAUDE_STANDIN_STATE/state.json" 2>/dev/null || echo nopending >>"$d/calls"
     [ -f "$d/lose" ] && { printf '%s' "$4" >"$d/title"; exit 1; }
     echo "thread-1"
     ;;
@@ -277,6 +279,111 @@ status running
 at 0 0 drill
 at 70 0 tick
 count "thread send thread-1 Stop: the practice run took over an hour" 1
+
+# ── Every start was written down before T3 was asked ──
+running
+count nopending 0
+reset
+at 0 0 drill
+count nopending 0 "a thread was started before it was on disk"
+
+# ── A practice thread is never the one an outage goes back to ──
+reset
+claude ok
+at 0 0 drill
+at 10 0 tick
+has "the practice round finished"
+: >"$tmp/calls"
+claude out
+at 20 0 on
+at 20 0 tick
+at 30 0 tick
+count "thread start" 1 "a real outage reused the practice thread"
+
+# ── While stopping, check says stop even if Claude is out again ──
+running
+status running
+claude ok
+at 20 0 tick
+claude out
+at 21 3 check
+
+# ── Off during an unconfirmed start stops what turns out to exist ──
+reset
+claude ok
+status running
+touch "$tmp/lose"
+echo 'not json' >"$tmp/badlist"
+at 0 1 drill
+at 1 0 off
+at 2 3 check
+rm "$tmp/badlist" "$tmp/lose"
+at 10 0 tick
+count "thread send thread-9 Stop: the stand-in was switched off" 1
+
+# ── Reusing a thread: only a readable, idle one is given up on ──
+earlier() {
+    running
+    claude ok
+    at 20 0 tick
+    at 30 0 tick
+    has "result: stopped"
+    : >"$tmp/calls"
+    claude out
+    at 40 0 tick
+    touch "$tmp/nosend"
+}
+earlier
+status 'x"'
+at 50 0 tick
+at 60 0 tick
+count "thread start" 0 "an unreadable earlier thread was replaced"
+earlier
+status running
+at 50 0 tick
+has "result: started" "a busy earlier thread was not taken back"
+count "thread start" 0
+
+# ── Waiting for an hour is stuck; the next outage gets a fresh thread ──
+running
+status waiting
+at 20 0 tick
+at 90 0 tick
+has "result: gave up"
+claude ok
+status completed
+at 100 0 tick
+: >"$tmp/calls"
+claude out
+at 110 0 tick
+at 120 0 tick
+count "thread start" 1 "the stuck thread was reused"
+
+# ── A notice T3 did not take is sent later ──
+running
+status failed
+at 41 0 tick
+touch "$tmp/nosend"
+at 72 0 tick
+rm "$tmp/nosend"
+: >"$tmp/calls"
+at 80 0 tick
+count "thread send lead-thread The stand-in gave up" 1 "a lost notice was not sent again"
+
+# ── One failed round is not counted twice when T3 refuses the next ──
+running
+status failed
+touch "$tmp/nosend"
+at 41 0 tick
+at 51 0 tick
+at 61 0 tick
+grep -q '"gave_up": true' "$CLAUDE_STANDIN_STATE/state.json" && fail "one failed round was counted twice"
+
+# ── A switch that is off stops a thread by itself, whatever else was recorded ──
+running
+sed -i 's/"enabled": true/"enabled": false/' "$CLAUDE_STANDIN_STATE/state.json"
+at 20 3 check
+has "switched off"
 
 # ── An unreadable agent-pace starts nothing ──
 reset

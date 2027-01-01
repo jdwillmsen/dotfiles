@@ -61,8 +61,10 @@ merge-captain approve-from-chat owner/repo#N --thread <card thread id> --card
 ```
 
 If the owner typed the fallback line instead, record it with `--quote` and the
-lead's own thread id. The card thread settles itself once its message is sent;
-settle it yourself if it did not. If no message arrived, read the card thread at
+lead's own thread id; the card is then still open, so stop its thread with
+`t3_thread_interrupt`, or a later `Not yet` on it withdraws the approval. A card
+thread settles itself once its message is sent; settle it yourself if it did
+not. If no message arrived, read the card thread at
 the next round.
 
 ## Replacing or dropping a card

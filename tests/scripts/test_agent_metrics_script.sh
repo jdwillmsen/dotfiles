@@ -611,6 +611,20 @@ AGENT_METRICS_STATE="$qstate" run 0 providers snapshot
 [ "$(cat "$qstate/quota.jsonl")" = "$(printf '{"at":%s,"five_hour_pct":19,"five_hour_resets_at":%s,"seven_day_pct":15,"seven_day_resets_at":%s}' \
     "$(date -u -d 2026-10-09T11:59:00Z +%s)" "$(date -u -d 2026-10-09T15:00:00Z +%s)" "$(date -u -d 2026-10-12T23:00:00Z +%s)")" ] ||
     fail "the snapshot should log each quota check once, in the status line's shape" "$(cat "$qstate/quota.jsonl" 2>&1)"
+# The feed does not depend on one provider's name: the fullest fresh window of
+# any Claude cache is logged, and a cache T3 stopped checking is ignored.
+rm "$qstate/quota.jsonl"
+echo '{"instanceId":"claudeAgent","models":[{}],"usageLimits":{"checkedAt":"2026-10-09T11:59:00.000Z","windows":[]}}' >"$caches/claudeAgent.json"
+claude_cache() {
+    printf '{"driver":"claudeAgent","instanceId":"%s","models":[{}],"usageLimits":{"checkedAt":"%s","windows":[{"id":"five_hour","usedPercent":%s}]}}\n' "$1" "$2" "$3" >"$caches/$1.json"
+}
+claude_cache second 2026-10-09T11:50:00.000Z 33
+claude_cache third 2026-10-09T11:55:00.000Z 41
+claude_cache dropped 2026-10-08T11:55:00.000Z 99
+AGENT_METRICS_STATE="$qstate" run 0 providers snapshot
+[ "$(cat "$qstate/quota.jsonl")" = "$(printf '{"at":%s,"five_hour_pct":41}' "$(date -u -d 2026-10-09T11:55:00Z +%s)")" ] ||
+    fail "the quota log did not take the fullest fresh Claude window" "$(cat "$qstate/quota.jsonl" 2>&1)"
+rm "$caches/second.json" "$caches/third.json" "$caches/dropped.json"
 unset AGENT_METRICS_T3_CACHES
 
 # ── Budget ──

@@ -81,7 +81,9 @@ line can: Claude Code hands `claude-status` the five-hour and seven-day used
 percentages on every refresh, and it appends them to
 `~/.local/state/agent-metrics/quota.jsonl` at most once every five minutes.
 T3 Code sessions draw no status line, so `providers snapshot` (below) also
-appends the Claude windows T3 last checked, dated at that check. `agent-pace` reads
+appends the Claude windows T3 last checked, dated at that check. The
+provider's name does not matter, and a check over 30 minutes behind the newest
+is ignored. `agent-pace` reads
 this log and the store's hourly `quota/` rollup to learn when in the week the
 quota is used, and bends its pace line to match.
 

@@ -1152,7 +1152,7 @@ grep -qx 'ExecStart=%h/.local/bin/agent-report --window %i' "$svc" || fail "serv
 grep -qx 'NoNewPrivileges=yes' "$svc" && grep -qx 'PrivateTmp=yes' "$svc" || fail "service hardening missing"
 grep -qx 'Nice=10' "$svc" && grep -qx 'IOSchedulingClass=idle' "$svc" || fail "service scheduling hints missing"
 grep -q '^TimeoutStartSec=' "$svc" || fail "service needs a hard timeout"
-grep -qx 'ExecStartPre=%h/.local/bin/agent-metrics collect' "$svc" || fail "a report must collect first, so a catch-up run never reads stale data"
+grep -qx 'ExecStartPre=%h/.local/bin/agent-metrics collect --no-enrich' "$svc" || fail "a report must collect first, so a catch-up run never reads stale data"
 grep -q '^Environment=PATH=.*/usr/bin' "$svc" || fail "service needs a PATH: a user manager starts with a bare one"
 declare -A cal=([daily]="*-*-* 07:00:00" [weekly]="Mon *-*-* 08:40:00" [biweekly]="Mon *-*-* 08:50:00"
     [monthly]="*-*-01 09:10:00" [quarterly]="*-01,04,07,10-01 09:45:00" [yearly]="*-01-01 09:55:00")

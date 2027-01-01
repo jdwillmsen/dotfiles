@@ -26,7 +26,9 @@ reporting host and 05:00 on any other (see "More than one box"):
 5. Folds finished hours of the quota log into `quota/YYYY-MM.jsonl`.
 6. Runs `agent-eval enrich` (joins outcomes to pull requests by ticket key; a
    failure is reported as `eval_enrich: failed` and never fails the run, and
-   `--no-enrich` skips it), then mirrors the delivery ledgers (below).
+   `--no-enrich` skips it), then mirrors the delivery ledgers (below). The
+   timer and the report service pass `--no-enrich`: `agent-eval-collect` runs
+   the one daily pass at 06:45, and a later collect mirrors what it found.
 7. Commits when anything changed and pushes.
 
 A failed push exits 1 with the commit kept; the next run delivers it. The

@@ -224,7 +224,7 @@ of them an agent may use, and for which repo, is what `agent-pace assign` answer
 | OpenCode free models | No published number; counted per internet address. On 2026-12-30 roughly 290 requests in 25 minutes ended it for most models; it had come back 21 to 27 hours after the previous stop | Best quality (DeepSeek V4.1 Flash), but runs out quickly |
 | NVIDIA NIM | About 40 requests a minute (third party) | Steadiest. Trial terms bar production use, and prompts are kept |
 | Kilo Gateway, no account | No published number; counted per internet address | Works without a key; a wrong key is refused with 401. Free models may train on prompts |
-| Antigravity | One weekly pool for all Gemini models | Personal plan |
+| Antigravity | One weekly pool for all Gemini models. On 2026-12-31 a full pool lasted 14 minutes of tests | Good results, but too small to rely on. What the personal plan does with prompts is not checked |
 | OpenRouter `:free` | 20 a minute, 50 a day; 1,000 a day after about $10 of lifetime credit; resets 00:00 UTC | Needs an account |
 | Gemini API | Shown only in the project's AI Studio page; resets midnight Pacific | Needs an account; free prompts are used to improve products |
 | Groq | 8,000 tokens a minute, 100 requests a day | Too small for agents |

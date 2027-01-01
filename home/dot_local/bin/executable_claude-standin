@@ -52,6 +52,7 @@ PENDING_S = 5 * 60
 REUSE_S = 6 * 3600
 MAX_FAILURES = 2
 OUTBOX = 5
+NOTICE_TRIES = 12
 BUSY = ("preparing", "queued", "starting", "running", "waiting")
 FAILED = ("failed", "cancelled", "interrupted", "rolled_back")
 TIMEOUT_S = 90
@@ -183,22 +184,26 @@ def command(verb):
     return f"{Path(__file__).resolve()} {verb}"
 
 
-def round_message(head):
+def new_run():
+    return os.urandom(4).hex()
+
+
+def round_message(head, run):
     return (f"{head}\n\nYou are the stand-in. Read {PLAYBOOK} and do exactly one round, then stop.\n"
-            f"Before you send or start anything, run `{command('check')}`. Unless it prints "
+            f"Before you send or start anything, run `{command('check --run ' + run)}`. Unless it prints "
             "`verdict: continue`, write the state file and stop.")
 
 
-def opening(drill, note=None):
+def opening(drill, run, note=None):
     if drill:
         extra = f" Your supervisor adds: {note}" if note else ""
         return (f"PRACTICE RUN: Claude is fine and a Claude lead is working. You are the stand-in, rehearsing.\n\n"
                 f"Read {PLAYBOOK}, including its practice section, and do one round READ ONLY: send no message, "
                 "start no worker, change nothing, and do not open threads about private repos. Write the state "
                 "file with \"practice\": true, listing what you would have done. A Claude lead checks it. Where "
-                f"the playbook says `claude-standin check`, run `{command('check')}`." + extra)
+                f"the playbook says to run your check, run `{command('check --run ' + run)}`." + extra)
     return round_message("Claude has stopped answering, so the Grok stand-in has taken over safe work. "
-                         "Nothing is merged or changed live. Turn it off with `claude-standin off`.")
+                         "Nothing is merged or changed live. Turn it off with `claude-standin off`.", run)
 
 
 def over(state, claude):
@@ -212,10 +217,10 @@ def over(state, claude):
     return "the limit's stated end passed and nothing shows Claude is still out"
 
 
-def deliver(state, thread, message):
+def deliver(state, thread, message, tries=0):
     """Send, and keep what T3 did not take for the next tick."""
-    if thread and not send(thread, message):
-        state["unsent"] = (state.get("unsent", []) + [[thread, message]])[-OUTBOX:]
+    if thread and not send(thread, message) and tries < NOTICE_TRIES:
+        state["unsent"] = (state.get("unsent", []) + [[thread, message, tries + 1]])[-OUTBOX:]
 
 
 def tell_lead(state, message):
@@ -225,7 +230,7 @@ def tell_lead(state, message):
 def clear(state):
     """Forget the current thread, keeping it for an outage that resumes."""
     thread, drill = state.pop("thread", None), state.pop("drill", False)
-    for key in ("started_at", "last_round_at", "stuck_since", "stopping", "stopping_at", "stop_sent", "out_since"):
+    for key in ("started_at", "last_round_at", "stuck_since", "stopping", "stopping_at", "stop_sent", "out_since", "run"):
         state.pop(key, None)
     state["failures"] = 0
     if not drill:
@@ -266,7 +271,8 @@ def give_up(state, why):
 
 def adopt(state, thread):
     pending = state.pop("pending")
-    state.update(thread=thread, drill=pending["drill"], started_at=pending["at"], last_round_at=now(), failures=0)
+    state.update(thread=thread, drill=pending["drill"], run=pending["run"], started_at=pending["at"],
+                 last_round_at=now(), failures=0)
     say(result="started", thread=thread, practice=str(pending["drill"]).lower())
     if pending.get("cancelled"):
         stop(state, "the stand-in was switched off")
@@ -276,9 +282,10 @@ def launch(state, drill, note=None):
     stamp = dt.datetime.fromtimestamp(now(), dt.timezone.utc).strftime("%d %b %H:%M:%S UTC")
     title = f"{'Stand-in: practice run' if drill else TITLE} ({stamp})"
     # On disk before T3 is asked, so a run cut short is looked for, not repeated.
-    state["pending"] = {"title": title, "at": now(), "drill": drill}
+    run = new_run()
+    state["pending"] = {"title": title, "at": now(), "drill": drill, "run": run}
     save(state)
-    thread = start_thread(title, opening(drill, note))
+    thread = start_thread(title, opening(drill, run, note))
     if thread:
         adopt(state, thread)
     else:
@@ -343,7 +350,7 @@ def run_thread(state, claude):
     if failures >= MAX_FAILURES:
         give_up(state, f"its model failed {MAX_FAILURES} times")
         return
-    if send(thread, round_message("Next round.")):
+    if send(thread, round_message("Next round.", state["run"])):
         # Counted with the next round, so one failed round is not counted twice.
         state.update(last_round_at=now(), failures=failures)
         say(result="next round", thread=thread)
@@ -363,15 +370,18 @@ def begin(state):
         return
     previous = state.get("previous_thread")
     if previous and now() - state.get("ended_at", 0) < REUSE_S:
-        sent = send(previous, round_message("Claude is out again."))
+        run = new_run()
+        sent = send(previous, round_message("Claude is out again.", run))
         status = None if sent else thread_status(previous)
         # A busy thread after a failed send means only the reply was lost.
         if sent or status in BUSY:
-            state["pending"] = {"title": TITLE, "at": now(), "drill": False}
+            state.pop("unreadable_since", None)
+            state["pending"] = {"title": TITLE, "at": now(), "drill": False, "run": run}
             adopt(state, previous)
-        elif status is None:
+        elif status is None and now() - state.setdefault("unreadable_since", now()) < STUCK_S:
             say(result="failed", why="T3 cannot say whether the earlier thread took the message")
         else:
+            state.pop("unreadable_since", None)
             state.pop("previous_thread")
             say(result="failed", why="the earlier thread took no message; the next tick starts a new one")
         return
@@ -379,8 +389,8 @@ def begin(state):
 
 
 def tick(state):
-    for thread, message in state.pop("unsent", []):
-        deliver(state, thread, message)
+    for notice in state.pop("unsent", []):
+        deliver(state, *notice)
     claude = claude_now()
     if claude["state"] == "out":
         state["out_until"] = claude["until"] or now()
@@ -407,7 +417,7 @@ def tick(state):
         begin(state)
 
 
-def report(state, cmd):
+def report(state, cmd, run=None):
     """status and check read only, so they never wait behind a slow tick."""
     if cmd == "status":
         claude = claude_now()
@@ -417,8 +427,11 @@ def report(state, cmd):
             stopping=state.get("stopping"), lead=state.get("lead"), state_files=ROUNDS)
         return 0
     why = None
+    current = state.get("run") or (state.get("pending") or {}).get("run")
     if not state.get("thread") and not state.get("pending"):
         why = "no stand-in is running"
+    elif run != current:
+        why = "this is not the current stand-in's run; use the check command from your latest message"
     elif state.get("stopping"):
         why = state["stopping"]
     elif (state.get("pending") or {}).get("cancelled"):
@@ -442,13 +455,14 @@ def main():
     sub.add_parser("tick", help="one timer step")
     drill = sub.add_parser("drill", help="one read-only practice round now, whatever Claude's state")
     drill.add_argument("--note", help="extra conditions from whoever supervises the round")
-    sub.add_parser("check", help=f"exit 0 to carry on, {EXIT_STOP} to stop")
+    check = sub.add_parser("check", help=f"exit 0 to carry on, {EXIT_STOP} to stop")
+    check.add_argument("--run", help="the run id from the stand-in's latest message")
     args = ap.parse_args()
     cmd = args.cmd or "status"
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     if cmd in ("status", "check"):
-        return report(load(), cmd)
+        return report(load(), cmd, getattr(args, "run", None))
     with open(STATE_DIR / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = load()

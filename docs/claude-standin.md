@@ -49,7 +49,7 @@ claude-standin                      # switch, current stand-in, Claude's state
 claude-standin on --lead <thread>   # let the timer act; tell this thread after
 claude-standin off                  # stop now and stay off
 claude-standin drill --note <text>  # one supervised, read-only practice round
-claude-standin check                # used by the stand-in: exit 3 means stop
+claude-standin check --run <id>     # used by the stand-in: exit 3 means stop
 ```
 
 The switch is per box and off until turned on. Turn it on where the lead runs,

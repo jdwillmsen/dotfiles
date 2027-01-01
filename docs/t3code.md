@@ -234,7 +234,8 @@ is a one-line edit there.
 
 Muse Code has no free tier: it is installed but answers nothing, and T3 lists no
 models for it, until someone signs in. OpenCode's catalog has a free Muse model,
-but it has no lane in `lanes.toml`, so agents do not use it. Meta's contributor
+Muse Ember, with its own lane in `lanes.toml`: docs and tests in public repos
+only, at R0. Meta's contributor
 mode, which trains on what a session sends, is on by default for subscriptions;
 dotfiles holds it off in `~/.config/muse/settings.json`. Muse's launcher updates
 itself, so its `agentClis` version is a record of what was checked, not a hold.

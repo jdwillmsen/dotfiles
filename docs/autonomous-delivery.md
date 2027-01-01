@@ -144,8 +144,8 @@ free model is not marked down for a provider outage.
 ## Adding a model
 
 Add a `[[lane]]` to `lanes.toml` with `status = "explore"`, `max_risk = "R0"` and
-a low share. Set `public_only` if the provider keeps or trains on prompts and
-`trial_only` if its terms bar production use. The lane receives only R0 work. When the scoreboard has enough samples,
+a low share. Set `public_only` if the provider keeps or trains on prompts, or if
+nobody has read its terms, and `trial_only` if its terms bar production use. The lane receives only R0 work. When the scoreboard has enough samples,
 `agent-eval verdicts` says keep, probation or drop; to widen it, change
 `status` to `active` and raise `max_risk` one step at a time.
 

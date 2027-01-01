@@ -35,6 +35,9 @@ export AGENT_PACE_EVAL="$tmp/agent-eval-stub"
 # An empty store, so no test reads history from the machine it runs on.
 export AGENT_PACE_QUOTA_STORE="$tmp/empty-store"
 mkdir -p "$AGENT_PACE_QUOTA_STORE"
+# Nor any session transcript: the ones here decide whether Claude counts as out.
+export AGENT_PACE_TRANSCRIPTS="$tmp/transcripts"
+mkdir -p "$AGENT_PACE_TRANSCRIPTS/proj/sess/subagents"
 
 # The stub prints whatever weights.json holds, the way `agent-eval weights --json` would.
 printf '#!/bin/sh\nexec cat "%s/weights.json"\n' "$tmp" >"$tmp/agent-eval-stub"
@@ -1101,5 +1104,89 @@ check "j['review_lane'] == 'trial'" "a private trial did not pick the trial-only
 run 3 assign --class summarize --risk R3 --seed n --no-log
 grep -q "^result: none" "$out" || fail "work no lane can take is not reported as none" "$(cat "$out")"
 grep -q "^reason: " "$out" || fail "none has no reason" "$(cat "$out")"
+
+# ── Claude out, judged by what requests got back ──
+log="$AGENT_PACE_TRANSCRIPTS/proj/sess.jsonl"
+# reply AGE_MIN / refusal AGE_MIN TEXT [ERROR]: one transcript record.
+said() {
+    python3 - "$now_epoch" "$@" <<'PY'
+import datetime as d, json, sys
+now, kind, age = int(sys.argv[1]), sys.argv[2], float(sys.argv[3])
+stamp = d.datetime.fromtimestamp(now - age * 60, d.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+if kind == "reply":
+    r = {"type": "assistant", "timestamp": stamp, "message": {"model": "claude-sonnet-5", "usage": {"output_tokens": 5}}}
+else:
+    r = {"type": "assistant", "timestamp": stamp, "isApiErrorMessage": True,
+         "error": sys.argv[5] if len(sys.argv) > 5 else "rate_limit",
+         "message": {"model": "<synthetic>", "content": [{"type": "text", "text": sys.argv[4]}]}}
+print(json.dumps(r, separators=(",", ":")))
+PY
+}
+claude_is() {
+    run 0 status --json
+    check "j['claude']['state'] == '$1'" "$2"
+}
+quota 1 10 2 40 3.5
+: >"$log"
+claude_is unknown "no transcript must not count as ok or out"
+said reply 5 >"$log"
+claude_is ok "a recent reply is not ok"
+said reply 45 >"$log"
+claude_is unknown "an old reply proves nothing"
+
+said refusal 3 "You've hit your 5-hour limit · resets 2pm (UTC)" >>"$log"
+claude_is out "a refusal after the last reply is not out"
+check "j['claude']['until'] == '2026-10-23T14:00:00Z' and 'refusing' in j['recommendation']"
+run 0 ladder --class impl --risk R1 --json
+check "j['claude'] == 'out' and not j['five_hour_paused']"
+check "not any(r['lane'].startswith('claude-') for r in j['ladder'])" "ladder offers claude while it is out"
+run 0 shares --json
+check "sum(l['effective_pct'] for l in j['lanes'] if l['group'] == 'claude') == 0" "claude kept weight while out"
+check "'Claude is out' in {l['lane']: l for l in j['lanes']}['claude-sonnet']['note']"
+run 3 assign --class plan --risk R3 --seed o --no-log
+grep -q "defer_until.*2026-10-23T14:00:00Z" "$out" || fail "claude-only work was not deferred" "$(cat "$out")"
+grep -q "Claude is refusing" "$out" || fail "the deferral does not say why" "$(cat "$out")"
+
+# A later reply from any session, subagents included, ends it.
+said reply 1 >"$AGENT_PACE_TRANSCRIPTS/proj/sess/subagents/agent-1.jsonl"
+claude_is ok "a newer reply did not end the outage"
+rm "$AGENT_PACE_TRANSCRIPTS/proj/sess/subagents/agent-1.jsonl"
+
+said refusal 30 "API Error: Request rejected (429) · retry after 1h27m41s" >"$log"
+claude_is out "a stated wait was not believed"
+check "j['claude']['until'] == '2026-10-23T12:57:41Z'" "retry-after was misread"
+said refusal 20 "API Error: Request rejected (429) · rate limit reached" >"$log"
+claude_is out "a refusal with no stated wait was not held"
+said refusal 90 "API Error: Request rejected (429) · rate limit reached" >"$log"
+claude_is unknown "an ended refusal still counts"
+said refusal 3 "You've hit your weekly limit · resets Oct 25, 11pm (UTC)" >"$log"
+claude_is out "a weekly refusal was not believed"
+check "j['claude']['until'] == '2026-10-25T23:00:00Z'" "a dated reset was misread"
+said refusal 3 "API Error: 500 upstream" server_error >"$log"
+claude_is unknown "an error that is not a limit counted as out"
+echo '{"type":"assistant","timestamp":7,"message":null' >"$log"
+claude_is unknown "a broken line broke the check"
+
+# A refusal that names a model holds that family only, and only its reply ends it.
+named="API Error: Request rejected (429) for model claude-opus-5-6"
+{ said refusal 10 "$named"; said reply 5; } >"$log"
+claude_is out "a sonnet reply ended an opus refusal"
+run 0 ladder --class impl --risk R1 --json
+check "'claude-opus' not in [r['lane'] for r in j['ladder']] and 'claude-sonnet' in [r['lane'] for r in j['ladder']]"
+{ said refusal 10 "API Error: Request rejected (429) for model claude-sonnet-5-6"; said reply 5; } >"$log"
+said reply 3 >>"$log"
+claude_is ok "a refusal since answered still counts"
+said refusal 2 "API Error: Request rejected (429) for model claude-haiku-5-5" >"$log"
+said reply 5 >>"$log"
+claude_is ok "a refused side model counted as the lead being out"
+check "j['claude']['out_models'] == ['haiku']"
+{ said refusal 10 "$named"; said refusal 10 "$named"; said refusal 2 "$named"; } >"$log"
+run 0 status --json
+check "j['claude']['refusals'] == 2" "retries in one minute counted twice"
+: >"$log"
+
+quota 90 10 2 40 3.5
+run 0 status --json
+check "j['quota'] == 'stale' and 'quota unknown' in j['recommendation']" "a stale reading is not called unknown"
 
 echo "ok: agent-pace"

@@ -17,9 +17,10 @@ import re
 import subprocess
 import sys
 import tomllib
+import zoneinfo
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # Fast path before any real work: harnesses probe --version constantly.
 if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in ("-v", "-V", "--version"):
@@ -35,6 +36,8 @@ QUOTA_FILE = Path(os.environ.get("AGENT_PACE_QUOTA")
                   or Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "agent-metrics/quota.jsonl")
 EVAL_STATE = Path(os.environ.get("AGENT_EVAL_STATE")
                   or Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "agent-eval")
+TRANSCRIPTS = Path(os.environ.get("AGENT_PACE_TRANSCRIPTS")
+                   or Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude") / "projects")
 # The metrics store's hourly quota rollup: history older than the local log keeps.
 QUOTA_STORE = Path(os.environ.get("AGENT_PACE_QUOTA_STORE")
                    or Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share")) / "agent-metrics/store/quota")
@@ -56,6 +59,20 @@ PCT_MAX = 200
 # A reading older than this no longer says where the quota is now.
 STALE_S = 30 * 60
 CONCURRENCY_WINDOW_S = 4 * 3600
+# How long a refusal that states no wait is believed: longer than the hour
+# between scheduled runs, which are what asks again while nobody else does.
+REFUSAL_HOLD_S = 75 * 60
+# A reply this recent shows Claude is answering.
+REPLY_FRESH_S = 30 * 60
+TRANSCRIPT_LOOKBACK_S = 12 * 3600
+TAIL_BYTES = 512 * 1024
+# Lead threads run on this model family, so its refusals are what "out" means.
+LEAD_FAMILY = "opus"
+FAMILY = re.compile(r"claude-([a-z]+)")
+NAMED_MODEL = re.compile(r"for model claude-([a-z]+)")
+RETRY_AFTER = re.compile(r"retry after (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+RESETS_AT = re.compile(r"resets (?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d\d))?([ap]m) \(([A-Za-z_/+-]+)\)")
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # Past this share of the window the claude weight stops shrinking while there
 # is still quota left: unspent quota at the reset is wasted.
 END_GAME_F = 0.85
@@ -225,6 +242,119 @@ def load_policy():
     if len({lane["id"] for lane in lanes}) != len(lanes):
         die(EXIT_FAIL, f"{LANES_FILE} repeats a lane id")
     return cfg
+
+
+# ── Is Claude answering ──────────────────────────────────────────────────────
+# A quota percentage is only as fresh and complete as T3 Code's own check, so
+# "out" is decided only by what requests actually got back.
+
+def stated_end(text, at):
+    """When a refusal says to come back, or None."""
+    m = RETRY_AFTER.search(text)
+    if m and any(m.groups()):
+        h, mins, s = (int(x or 0) for x in m.groups())
+        return at + h * 3600 + mins * 60 + s
+    m = RESETS_AT.search(text)
+    if not m:
+        return None
+    month, day, hour, minute, half, zone = m.groups()
+    try:
+        tz = zoneinfo.ZoneInfo(zone)
+        then = dt.datetime.fromtimestamp(at, tz)
+        end = then.replace(hour=int(hour) % 12 + (12 if half == "pm" else 0), minute=int(minute or 0),
+                           second=0, microsecond=0)
+        if month:
+            end = end.replace(month=MONTHS.index(month) + 1, day=int(day))
+            if end < then - dt.timedelta(days=1):
+                end = end.replace(year=end.year + 1)
+        elif end <= then:
+            end += dt.timedelta(days=1)
+    except (ValueError, KeyError, OSError):
+        return None
+    return end.timestamp()
+
+
+def transcript_tail(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - TAIL_BYTES))
+            return f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def family(model):
+    m = FAMILY.match(str(model))
+    return m.group(1) if m else None
+
+
+def scan_transcripts(now):
+    """({model family: newest reply time}, [(refused at, ends, family or None)])
+    from the recently written session transcripts."""
+    replies, refusals = {}, []
+    for path in TRANSCRIPTS.rglob("*.jsonl"):
+        try:
+            if path.stat().st_mtime < now - TRANSCRIPT_LOOKBACK_S:
+                continue
+        except OSError:
+            continue
+        for line in transcript_tail(path):
+            if '"assistant"' not in line:
+                continue
+            try:
+                r = json.loads(line)
+                if r.get("type") != "assistant":
+                    continue
+                at = to_epoch(r.get("timestamp"))
+                if at is None or not now - TRANSCRIPT_LOOKBACK_S <= at <= now + 60:
+                    continue
+                msg = r["message"]
+                if r.get("isApiErrorMessage"):
+                    if r.get("error") != "rate_limit":
+                        continue
+                    text = " ".join(str(c.get("text", "")) for c in msg.get("content") or [] if isinstance(c, dict))
+                    end = stated_end(text, at)
+                    named = NAMED_MODEL.search(text)
+                    refusals.append((at, at + REFUSAL_HOLD_S if end is None else end,
+                                     named.group(1) if named else None))
+                elif family(msg.get("model")) and (msg.get("usage") or {}).get("output_tokens"):
+                    f = family(msg.get("model"))
+                    replies[f] = max(at, replies.get(f, at))
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                continue
+    return replies, refusals
+
+
+def claude_state(now):
+    """A refusal that names a model is answered only by that model's family, any
+    other by any reply. out: the lead's family has an unanswered refusal that has
+    not ended. ok: none, and a recent reply. unknown: neither, which is not
+    evidence of either. out_models lists what must not be given new work."""
+    replies, refusals = scan_transcripts(now)
+    newest = max(replies.values(), default=None)
+
+    def unanswered(r):
+        reply = replies.get(r[2]) if r[2] else newest
+        return reply is None or reply < r[0]
+
+    open_ = [r for r in refusals if unanswered(r)]
+    live = [r for r in open_ if now < r[1]]
+    lead = [r for r in open_ if r[2] in (None, LEAD_FAMILY)]
+    lead_live = [r for r in lead if now < r[1]]
+    if lead_live:
+        state = "out"
+    elif not lead and newest is not None and now - newest <= REPLY_FRESH_S:
+        state = "ok"
+    else:
+        state = "unknown"
+    models = ["all"] if any(r[2] is None for r in live) else sorted({r[2] for r in live})
+    shown = lead_live or live
+    return {"state": state, "out_models": models, "reply_at": iso(newest),
+            "refused_at": iso(max((r[0] for r in shown), default=None)),
+            "until": iso(max((r[1] for r in shown), default=None)),
+            # Minutes with a refusal, so one request retried is not counted twice.
+            "refusals": len({int(r[0] // 60) for r in lead})}
 
 
 # ── Quota and pacing ─────────────────────────────────────────────────────────
@@ -501,6 +631,8 @@ def pace_state(cfg, now):
          "hours_left": None, "claude_multiplier": 1.0,
          "five_hour_pct": None, "five_hour_resets_at": None, "five_hour_stale": False,
          "five_hour_paused": False,
+         "quota": "none" if newest is None else "stale" if now - newest > STALE_S else "fresh",
+         "claude": claude_state(now),
          "curve": {"mode": curve["mode"], "reason": curve["reason"], "history_h": curve["history_h"],
                    "elapsed_weighted_pct": None, "linear_line_pct": None},
          "_curve": curve}
@@ -558,6 +690,9 @@ def pace_state(cfg, now):
 
 
 def recommend(s, p):
+    if s["claude"]["out_models"]:
+        return (f"Claude is refusing requests ({', '.join(s['claude']['out_models'])}): those lanes are left out "
+                f"until {s['claude']['until']} or until it replies again")
     if s["five_hour_paused"]:
         return (f"five-hour window at {s['five_hour_pct']:g}%: claude lanes paused until "
                 f"{s['five_hour_resets_at']}; send work to free lanes or defer claude-only work")
@@ -565,9 +700,10 @@ def recommend(s, p):
     if state == "no-data":
         return "no seven-day reading: baseline shares"
     if state == "rolled":
-        return "seven-day window has reset since the last reading: baseline shares until it refreshes"
+        unknown = f"quota unknown, the last reading is {s['quota_age_min']:g} min old: " if s["quota"] == "stale" else ""
+        return unknown + "seven-day window has reset since the last reading: baseline shares until it refreshes"
     if state == "stale":
-        return f"quota reading is {s['quota_age_min']:g} min old: baseline shares until it refreshes"
+        return f"quota unknown, the last reading is {s['quota_age_min']:g} min old: baseline shares until it refreshes"
     gap = abs(s["gap_pct"])
     if state == "on":
         return f"on pace (within {float(p['band_pct']):g} points of the line): baseline shares"
@@ -623,7 +759,16 @@ class Ctx:
         self.by_id = {lane["id"]: lane for lane in self.lanes}
         self.pace = pace_state(cfg, now)
         self.evidence, self.evidence_note = load_evidence()
-        self.paused = self.pace["five_hour_paused"]
+        self.out_models = self.pace["claude"]["out_models"]
+        self.resume_at = self.pace["claude"]["until"] if self.out_models else self.pace["five_hour_resets_at"]
+
+    def refused(self, lane):
+        return lane["group"] == "claude" and bool(self.out_models) \
+            and ("all" in self.out_models or family(lane["model"]) in self.out_models)
+
+    def held(self, lane):
+        """A claude lane that gets no new work now."""
+        return lane["group"] == "claude" and (self.pace["five_hour_paused"] or self.refused(lane))
 
     def lane_class_stats(self, lane_id, cls):
         entry = (self.evidence or {}).get(lane_id, {})
@@ -734,8 +879,8 @@ def lane_note(ctx, lane):
     reason = ctx.blocked(lane)
     if reason:
         return reason
-    if lane["group"] == "claude" and ctx.paused:
-        return f"five-hour pause until {ctx.pace['five_hour_resets_at']}"
+    if ctx.held(lane):
+        return f"{'Claude is out' if ctx.refused(lane) else 'five-hour pause'} until {ctx.resume_at}"
     return "; ".join(x for x, on in (("explore: R0 only", lane["status"] == "explore"),
                                      ("public repos only", lane.get("public_only")),
                                      ("trial use only", lane.get("trial_only"))) if on)
@@ -745,7 +890,7 @@ def cmd_shares(args):
     ctx = Ctx(load_policy(), now_epoch())
     base = {}
     for lane in ctx.lanes:
-        blocked = ctx.blocked(lane) or (lane["group"] == "claude" and ctx.paused)
+        blocked = ctx.blocked(lane) or ctx.held(lane)
         base[lane["id"]] = 0.0 if blocked else float(lane["share"]) * ctx.multiplier(lane)
     weights, capped = apply_opus_cap(base, float(ctx.cfg["pacing"]["opus_share_cap"]))
     total = sum(weights.values())
@@ -757,7 +902,8 @@ def cmd_shares(args):
         rows.append({"lane": lane["id"], "group": lane["group"], "status": lane["status"], "share": lane["share"],
                      "effective_pct": round(100 * weights[lane["id"]] / total, 2) if total else 0.0, "note": note})
     out = {"state": ctx.pace["state"], "claude_multiplier": ctx.pace["claude_multiplier"],
-           "five_hour_paused": ctx.paused, "evidence": ctx.evidence_note or "agent-eval",
+           "five_hour_paused": ctx.pace["five_hour_paused"], "claude": ctx.pace["claude"]["state"],
+           "evidence": ctx.evidence_note or "agent-eval",
            "recommendation": ctx.pace["recommendation"], "lanes": rows}
     emit(out, args.json)
     return 0
@@ -830,7 +976,7 @@ def build_ladder(ctx, eligible, cls):
 
 
 def active(ctx, eligible):
-    return [x for x in eligible if not (x["group"] == "claude" and ctx.paused)]
+    return [x for x in eligible if not ctx.held(x)]
 
 
 def cmd_ladder(args):
@@ -848,7 +994,8 @@ def cmd_ladder(args):
     rungs = build_ladder(ctx, eligible, args.cls)
     rows = [{"rank": i + 1, "lane": lane["id"], "group": lane["group"], "evidence": round(post, 3)}
             for i, (lane, post) in enumerate(rungs)]
-    out = {"class": args.cls, "risk": args.risk, "five_hour_paused": ctx.paused,
+    out = {"class": args.cls, "risk": args.risk, "five_hour_paused": ctx.pace["five_hour_paused"],
+           "claude": ctx.pace["claude"]["state"],
            "evidence": ctx.evidence_note or "agent-eval", "ladder": rows}
     held = withheld_rows(ctx, args.cls, args.risk)
     if held:
@@ -890,7 +1037,7 @@ def pick_review_lane(ctx, lane, cls, risk):
     allowed, _ = review_rule(ctx, risk, lane["id"])
     cands = [c for c in ctx.lanes if can_review(c, risk) and allowed(c)]
     cands.sort(key=lambda c: c["id"] != "claude-sonnet")
-    usable = [c for c in cands if not ctx.blocked(c) and not (c["group"] == "claude" and ctx.paused)]
+    usable = [c for c in cands if not ctx.blocked(c) and not ctx.held(c)]
     # A paused claude lane still reviews once its window reopens; a free lane that
     # is out of service for days does not.
     pool = usable or ([c for c in cands if c["group"] == "claude"] if risk in ("R2", "R3") else [])
@@ -922,9 +1069,10 @@ def choose(ctx, args, busy):
         return {"result": "none", "reason": "no lane lists this class at this risk and is available and under its cap"}
     eligible = active(ctx, candidates)
     if not eligible:
-        return {"result": "defer", "defer_until": ctx.pace["five_hour_resets_at"],
-                "reason": (f"only claude lanes can take {cls} at {risk} and the five-hour window is at "
-                           f"{ctx.pace['five_hour_pct']:g}%: retry after the reset")}
+        held_by = ("Claude is refusing requests" if ctx.out_models
+                   else f"the five-hour window is at {ctx.pace['five_hour_pct']:g}%")
+        return {"result": "defer", "defer_until": ctx.resume_at,
+                "reason": f"only claude lanes can take {cls} at {risk} and {held_by}: retry after the reset"}
 
     pool = eligible
     if args.implementer and risk == "R1" and cls == "review-fix":

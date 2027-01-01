@@ -55,8 +55,9 @@ promote_min_n = 15
 # unavailable_until: ISO date; the lane is skipped before then.
 # no_explore: true keeps the lane out of the under-sampled exploration boost,
 #   so a costly lane stays at its share.
-# public_only: true for a provider that keeps or trains on prompts. `agent-pace`
-#   leaves the lane out unless --repo names a repository GitHub says is public.
+# public_only: true for a provider that keeps or trains on prompts, or whose
+#   terms nobody has read. `agent-pace` leaves the lane out unless --repo names
+#   a repository GitHub says is public.
 # trial_only: true where the terms allow testing but not production work. The
 #   lane is left out unless the caller passes --trial.
 # NVIDIA NIM breaks above about three requests at once, so at most three of its
@@ -323,9 +324,10 @@ share = 12
 max_risk = "R1"
 concurrency = 2
 prior = 0.70
+public_only = true
 classes = ["impl", "review-fix", "test", "docs", "summarize"]
-unavailable_until = "2026-12-31T22:00:00Z"
-notes = "Weekly Gemini quota ran out 2026-12-24 21:38 UTC. Keep share modest: heavy threads use it up quickly."
+unavailable_until = "2027-01-07T21:00:00Z"
+notes = "Tested 2026-12-31: 15 of 15 finished tasks. A full weekly pool lasted 14 minutes of tests, 30 tasks at the default high thinking level; the error gives the reset as 2027-01-07 about 20:35 UTC. Whether our plan keeps prompts is unknown, so public code only until someone has read the terms."
 
 [[lane]]
 id = "grok-4-6"
@@ -366,9 +368,10 @@ share = 3
 max_risk = "R0"
 concurrency = 1
 prior = 0.60
+public_only = true
 classes = ["docs", "test", "summarize"]
-unavailable_until = "2026-12-31T22:00:00Z"
-notes = "Alternate model on the same weekly Gemini quota as the high lane."
+unavailable_until = "2027-01-07T21:00:00Z"
+notes = "Tested 2026-12-31: 15 of 15 finished tasks. Shares the small weekly pool of the other Gemini lane, and its unknown prompt terms."
 
 [[lane]]
 id = "opencode-nim-nemotron-ultra"

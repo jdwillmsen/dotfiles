@@ -21,7 +21,8 @@ all three.
   only. Reuse them with follow-up messages. Helpers start no agents of their
   own, and get these limits and the read-only rule in their brief.
 - Deleting code or tests needs the owner's yes, naming the findings, at every
-  risk tier. Skipping, disabling or narrowing a test counts as deleting it.
+  risk tier. Skipping, disabling or narrowing a test counts as deleting it, even
+  when it is only a second run of the same test elsewhere.
 - Open PRs and tickets belong to `backlog-sweep` and `modernize`: note them,
   leave them alone.
 
@@ -52,8 +53,15 @@ says yes for that repository.
 
 Measure before looking for problems. Save each number with the exact command
 that produced it. Time a local command three times with the build tool's cache
-off, say which other caches stayed warm, and take the median. "Not applicable"
-and "could not measure" are valid entries; a guess is not.
+off, say which other caches stayed warm, and take the median. Download and
+install caches may stay warm. One run is enough for a command over five minutes
+on a shared machine; mark it `one run`. "Not applicable" and "could not measure"
+are valid entries; a guess is not.
+
+Exception to the live-service rule above: real use may be read, never changed,
+with `kubectl get` (never Secrets), `top`, `logs` and Prometheus queries. Put
+only numbers and redacted error text in the report, never secrets or personal
+data.
 
 | Mode | Measure |
 |---|---|
@@ -69,20 +77,22 @@ is public or private.
 
 ## 3. Find, then disprove
 
-Work in rounds. In each, finders (one per mode) look for problems not among
-those already judged, refuted ones included, then a different agent gets each
-new finding and its command and is told to prove it wrong: rerun it, search for
-the dynamic import, config entry, external caller or deploy reference that keeps
-the code alive, and check the number. Verdict: `holds`, `refuted` or `unproven`.
-Only `holds` is a finding. For a test or coverage claim, the disprover breaks
-the code in its own fresh copy of the clone, never the shared one, and watches
-the test.
+Work in rounds. In each, finders (one per mode; you may be one yourself) look
+for problems not among those already judged, refuted ones included, then a
+different agent gets each new finding and its command and is told to prove it
+wrong: rerun it, search for the dynamic import, config entry, external caller or
+deploy reference that keeps the code alive, and check the number. Verdict:
+`holds`, `refuted` or `unproven`. Only `holds` is a finding. For a test or
+coverage claim, the disprover breaks the code in its own fresh copy of the
+clone, never the shared one, and watches the test.
 
-A round that adds no finding that holds is empty. Stop after two empty rounds in
-a row, and at six rounds whatever happened. With no way to start a second agent,
-try to disprove each yourself in one round and label every finding `not
-independently checked`. Such a finding gets a second agent's check before it is
-fixed.
+A round is empty when it adds no finding that holds and is worth a PR of its
+own; list smaller ones without counting them. Stop after two empty rounds in a
+row, at six rounds, or when no helper can take a follow-up or the Claude usage
+runs out. Say in the report which it was. Findings not yet disproved are
+`unproven`, never `holds`. With no way to start a second agent, try to disprove
+each yourself in one round and label every finding `not independently checked`.
+Such a finding gets a second agent's check before it is fixed.
 
 ## 4. Report, then stop
 
@@ -91,11 +101,13 @@ owner:
 
 - repo, SHA, modes, rounds run, helpers used;
 - baseline table, with commands;
-- findings, by mode, largest gain first: id, mode, number now, change proposed,
-  what it would save (marked as an estimate, or `unmeasured`), risk tier, and
-  `deletes: yes|no`. The tier is the higher of `change-class --plan -` and the
-  shared rules' tier table (never lower what it prints; a deletion often reads
-  R1 and still needs the owner's yes);
+- findings, by mode: first what makes something fail or hides a failure, then
+  time somebody waits for, then machine time, storage and lines, each largest
+  first: id, mode, number now, change proposed, what it would save (marked as an
+  estimate, or `unmeasured`), risk tier, and `deletes: yes|no`. The tier is the
+  higher of `change-class --plan -` and the shared rules' tier table (never
+  lower what it prints; a deletion often reads R1 and still needs the owner's
+  yes);
 - refuted and unproven, one line each with the reason;
 - what was not measured, and why.
 

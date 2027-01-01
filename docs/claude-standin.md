@@ -61,7 +61,8 @@ and nowhere else, so there is only ever one stand-in.
 Public work only until its account's Privacy Mode is confirmed. `threads` lists
 a thread from the last day only when every pull request on it is in a public
 repo, or the stand-in started it; a thread with more pull requests than T3 lists
-is left out. It starts new work only from `state/ready.md`, which the lead keeps.
+is left out. It starts new work only from `state/ready.md`, where the lead lists free tickets.
+A practice round writes to `free-models/practice/`, not `state/`.
 
 ## Limits
 

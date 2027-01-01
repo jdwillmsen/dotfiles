@@ -44,7 +44,7 @@ start)
     echo "thread-1"
     ;;
 send) [ ! -f "$d/nosend" ] ;;
-list) if [ -f "$d/badlist" ]; then cat "$d/badlist"; elif [ -f "$d/title" ]; then printf '[{"threadId":"thread-9","title":"%s"}]\n' "$(cat "$d/title")"; else echo '[]'; fi ;;
+list) if [ -f "$d/badlist" ]; then cat "$d/badlist"; elif [ -f "$d/threads.json" ]; then cat "$d/threads.json"; elif [ -f "$d/title" ]; then printf '[{"threadId":"thread-9","title":"%s"}]\n' "$(cat "$d/title")"; else echo '[]'; fi ;;
 show) printf '{"thread":{"status":"%s"}}\n' "$(cat "$d/status")" ;;
 esac
 SH
@@ -438,6 +438,35 @@ count "project add $tmp/project --title Stand-in" 1
 reset
 at 0 0 drill --note "skip the blue thread"
 count "Your supervisor adds: skip the blue thread" 1
+
+# ── The stand-in's thread list: public only, no titles ──
+reset
+export CLAUDE_STANDIN_GH="$tmp/gh" CLAUDE_STANDIN_PROJECTS="$tmp/project" CLAUDE_STANDIN_ROUNDS="$tmp/rounds"
+# shellcheck disable=SC2016  # the stub expands these itself
+printf '#!/bin/sh\ncase "$3" in o/public) v=PUBLIC ;; o/secret) v=PRIVATE ;; *) exit 1 ;; esac\nprintf '\''{"visibility":"%%s"}\\n'\'' "$v"\n' >"$tmp/gh"
+chmod +x "$tmp/gh"
+mkdir -p "$tmp/rounds"
+echo '{"started":[{"thread":"mine"}]}' >"$tmp/rounds/2027-01-01T00:00Z.json"
+python3 -I - "$tmp/threads.json" "$(stamp 0)" "$(stamp -2000)" <<'PY'
+import json, sys
+path, fresh, old = sys.argv[1:]
+def t(i, repos, count=None, at=fresh):
+    return {"threadId": i, "title": "Secret title " + i, "status": "idle", "updatedAt": at,
+            "pullRequestCount": len(repos) if count is None else count,
+            "pullRequests": [{"repository": r, "url": f"https://github.com/{r}/pull/1"} for r in repos]}
+json.dump([t("open", ["o/public"]), t("shut", ["o/secret"]), t("mixed", ["o/public", "o/secret"]),
+           t("long", ["o/public"], count=9), t("bare", []), t("mine", []), t("stale", ["o/public"], at=old),
+           t("unknown", ["o/gone"])], open(path, "w"))
+PY
+at 0 0 threads
+has "threads[2]{id,status,pull_requests}:"
+has "open,idle,https://github.com/o/public/pull/1"
+has "mine,idle"
+grep -qiE "secret|shut|mixed|long|bare|stale|unknown" "$out" && fail "a thread or title it may not see was listed" "$(cat "$out")"
+echo 'not json' >"$tmp/badlist"
+at 0 1 threads
+has "threads[0]"
+rm "$tmp/badlist" "$tmp/threads.json"
 
 # ── An unreadable agent-pace starts nothing ──
 reset

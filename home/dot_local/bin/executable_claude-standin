@@ -25,7 +25,10 @@ PLAYBOOK = Path(os.environ.get("CLAUDE_STANDIN_PLAYBOOK") or CONFIG / "agents/st
 LANES = Path(os.environ.get("CLAUDE_STANDIN_LANES") or CONFIG / "agents/lanes.toml")
 T3 = os.environ.get("CLAUDE_STANDIN_T3") or str(HOME / ".local/bin/t3")
 PACE = os.environ.get("CLAUDE_STANDIN_PACE") or str(HOME / ".local/bin/agent-pace")
-PROJECT = os.environ.get("CLAUDE_STANDIN_PROJECT") or str(HOME / "projects/jdwillmsen")
+# An empty folder of its own: the stand-in's session can see whatever it starts
+# in, and the project folders hold private repositories.
+PROJECT = os.environ.get("CLAUDE_STANDIN_PROJECT") or str(
+    Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "claude-standin/work")
 ROUNDS = Path(os.environ.get("CLAUDE_STANDIN_ROUNDS")
               or HOME / "projects/jdwillmsen/reports/free-models/state")
 # The lane whose provider and model the stand-in runs on.
@@ -156,6 +159,15 @@ def find_thread(title):
         return None
 
 
+def ensure_project():
+    """Register the stand-in's folder with T3 when T3 does not know it. True
+    once it does."""
+    Path(PROJECT).mkdir(parents=True, exist_ok=True)
+    if find_thread("") is not None:
+        return True
+    return call([T3, "project", "add", PROJECT, "--title", "Stand-in"]) is not None
+
+
 def start_thread(title, message):
     """The new thread's id, or None. A lost reply still counts when the thread
     is listed."""
@@ -177,12 +189,14 @@ def round_message(head):
             "`verdict: continue`, write the state file and stop.")
 
 
-def opening(drill):
+def opening(drill, note=None):
     if drill:
+        extra = f" Your supervisor adds: {note}" if note else ""
         return (f"PRACTICE RUN: Claude is fine and a Claude lead is working. You are the stand-in, rehearsing.\n\n"
                 f"Read {PLAYBOOK}, including its practice section, and do one round READ ONLY: send no message, "
                 "start no worker, change nothing, and do not open threads about private repos. Write the state "
-                "file with \"practice\": true, listing what you would have done. A Claude lead checks it.")
+                "file with \"practice\": true, listing what you would have done. A Claude lead checks it. Where "
+                f"the playbook says `claude-standin check`, run `{command('check')}`." + extra)
     return round_message("Claude has stopped answering, so the Grok stand-in has taken over safe work. "
                          "Nothing is merged or changed live. Turn it off with `claude-standin off`.")
 
@@ -258,13 +272,13 @@ def adopt(state, thread):
         stop(state, "the stand-in was switched off")
 
 
-def launch(state, drill):
+def launch(state, drill, note=None):
     stamp = dt.datetime.fromtimestamp(now(), dt.timezone.utc).strftime("%d %b %H:%M:%S UTC")
     title = f"{'Stand-in: practice run' if drill else TITLE} ({stamp})"
     # On disk before T3 is asked, so a run cut short is looked for, not repeated.
     state["pending"] = {"title": title, "at": now(), "drill": drill}
     save(state)
-    thread = start_thread(title, opening(drill))
+    thread = start_thread(title, opening(drill, note))
     if thread:
         adopt(state, thread)
     else:
@@ -426,7 +440,8 @@ def main():
     on.add_argument("--lead", help="thread to tell when the stand-in stops")
     sub.add_parser("off", help="switch off and stop a running stand-in")
     sub.add_parser("tick", help="one timer step")
-    sub.add_parser("drill", help="one practice round now, whatever Claude's state")
+    drill = sub.add_parser("drill", help="one read-only practice round now, whatever Claude's state")
+    drill.add_argument("--note", help="extra conditions from whoever supervises the round")
     sub.add_parser("check", help=f"exit 0 to carry on, {EXIT_STOP} to stop")
     args = ap.parse_args()
     cmd = args.cmd or "status"
@@ -437,6 +452,9 @@ def main():
     with open(STATE_DIR / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = load()
+        if cmd in ("on", "drill") and not ensure_project():
+            say(error=f"T3 has no project at {PROJECT}", help=f"t3 project add {PROJECT} --title Stand-in")
+            return EXIT_FAIL
         if cmd == "on":
             state.update(enabled=True, gave_up=False, noticed=False)
             if args.lead:
@@ -453,7 +471,7 @@ def main():
             if state.get("thread") or state.get("pending"):
                 say(error="a stand-in is already running", thread=state.get("thread"))
                 return EXIT_FAIL
-            launch(state, drill=True)
+            launch(state, drill=True, note=args.note)
         else:
             tick(state)
         save(state)

@@ -24,6 +24,9 @@ only they may do.
 
 ## What happens
 
+The stand-in runs in its own empty folder, registered in T3 as the **Stand-in**
+project by `on` or `drill`, so its session does not start among private repos.
+
 1. `out` on two ticks in a row, with at least two refusals: a thread titled
    **Stand-in: Claude is out** appears in T3 Code.
 2. It gets one round every 30 minutes. Each round writes a state file under
@@ -45,7 +48,7 @@ waiting for an hour.
 claude-standin                      # switch, current stand-in, Claude's state
 claude-standin on --lead <thread>   # let the timer act; tell this thread after
 claude-standin off                  # stop now and stay off
-claude-standin drill                # one supervised, read-only practice round
+claude-standin drill --note <text>  # one supervised, read-only practice round
 claude-standin check                # used by the stand-in: exit 3 means stop
 ```
 

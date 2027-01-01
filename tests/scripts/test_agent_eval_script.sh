@@ -890,21 +890,42 @@ AGENT_EVAL_GH="$tmp/gh-limited" run 0 enrich
 grep -q "^rate_limited: true$" "$out" || fail "a search rate limit was not reported" "$(cat "$out")"
 grep -q "^errors: 0$" "$out" || fail "a search rate limit was counted as ticket errors" "$(cat "$out")"
 
-# Searches are spaced out, so a rescan stays under the 30-a-minute search limit.
-cat >"$tmp/gh-timed" <<'STUB'
+# Searches are spaced out, so a rescan stays under the 30-a-minute search limit. The tool's clock is
+# faked so that only its own sleeps advance it: timing real gh starts is at the mercy of a busy runner.
+cat >"$tmp/gh-logged" <<'STUB'
 #!/usr/bin/env bash
-date +%s.%N >>"$GH_TIMES"
+echo search >>"$GH_TIMES"
 echo '[]'
 STUB
-chmod +x "$tmp/gh-timed"
+chmod +x "$tmp/gh-logged"
 : >"$tmp/gh-times"
-GH_TIMES="$tmp/gh-times" AGENT_EVAL_GH_INTERVAL_S=0.3 AGENT_EVAL_GH="$tmp/gh-timed" run 0 enrich
-python3 - "$tmp/gh-times" <<'PY' || fail "enrich searches were not spaced by the configured interval"
-import sys
-t = [float(x) for x in open(sys.argv[1]).read().split()]
-assert len(t) >= 6, len(t)
-gaps = [b - a for a, b in zip(t, t[1:])]
-assert min(gaps) >= 0.25, min(gaps)
+GH_TIMES="$tmp/gh-times" AGENT_EVAL_GH_INTERVAL_S=0.3 AGENT_EVAL_GH="$tmp/gh-logged" \
+    python3 -I -B - "$ae" "$tmp/gh-times" >"$out" 2>"$err" <<'PY' || fail "enrich searches were not spaced by the configured interval" "$(cat "$out" "$err")"
+import importlib.machinery, importlib.util, sys, types
+loader = importlib.machinery.SourceFileLoader("agent_eval", sys.argv[1])
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(tool)
+log, clock = sys.argv[2], [1000.0]
+
+def sleep(seconds):
+    clock[0] += seconds
+    with open(log, "a") as fh:
+        fh.write(f"{seconds}\n")
+
+# Replaced in the tool's namespace only, so subprocess keeps the real clock.
+tool.time = types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+code = tool.main(["enrich"])
+assert code == 0, code
+waits = [0.0]
+for line in open(log).read().split():
+    if line == "search":
+        waits.append(0.0)
+    else:
+        waits[-1] += float(line)
+# waits[0] precedes the first search and the last entry follows the final one.
+gaps = waits[1:-1]
+assert len(gaps) >= 5, len(gaps)
+assert min(gaps) >= 0.3 - 1e-6, gaps
 PY
 
 # A ticket whose every attempt is a closed, unmerged PR is final and is not searched again; a merged one

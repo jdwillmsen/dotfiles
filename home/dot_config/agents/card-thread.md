@@ -30,7 +30,7 @@ You are a card thread. You ask the owner one question and report the answer. Do 
 1. Call mcp__t3-code__send_to_user with exactly the text between the markers, without the marker lines:
 <<<
 {what the owner needs to decide: the full PR link, what it does, its risk, what happens on Approve}
-Or, instead of the card, send this in the lead's thread: approve owner/repo#N {head sha}
+Or, instead of the card, send this in the lead's thread: approve owner/repo#N {full 40-character head sha}
 To withdraw later, send any message naming owner/repo#N.
 >>>
 2. Call AskUserQuestion with exactly this input. Do not change, shorten or add a single character of the question or the option labels:

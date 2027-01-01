@@ -1,0 +1,11 @@
+[Unit]
+Description=Check every ten minutes whether Claude is out
+
+[Timer]
+OnCalendar=*-*-* *:05/10:00
+Unit=claude-standin.service
+Persistent=false
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target

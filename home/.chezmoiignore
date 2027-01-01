@@ -52,6 +52,7 @@
 57-enable-agent-propose.sh
 58-enable-agent-delivery.sh
 60-reload-session-archive.sh
+61-enable-claude-standin.sh
 .config/git/work-identity
 .tmux.conf
 .tmux/**
@@ -68,6 +69,7 @@
 .config/claude-jira.json
 .local/bin/agent-*
 .local/bin/claude-usage
+.local/bin/claude-standin
 .local/bin/aipick
 .local/bin/check-openrouter-freshness
 .local/bin/refresh-openrouter-free

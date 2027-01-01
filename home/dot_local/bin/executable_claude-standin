@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""claude-standin — keep work moving while Claude is refusing requests.
+
+A timer runs `tick`. It asks agent-pace whether Claude is out and, when it is,
+starts one T3 thread on the stand-in model and gives it a round every half hour
+until Claude answers again. No model decides anything here, so it still works
+with Claude gone. Agent-facing: stdout is TOON-like, errors go to stdout.
+"""
+import argparse
+import datetime as dt
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+HOME = Path.home()
+STATE_DIR = Path(os.environ.get("CLAUDE_STANDIN_STATE")
+                 or Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "claude-standin")
+STATE_FILE = STATE_DIR / "state.json"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+PLAYBOOK = Path(os.environ.get("CLAUDE_STANDIN_PLAYBOOK") or CONFIG / "agents/standin.md")
+LANES = Path(os.environ.get("CLAUDE_STANDIN_LANES") or CONFIG / "agents/lanes.toml")
+T3 = os.environ.get("CLAUDE_STANDIN_T3") or str(HOME / ".local/bin/t3")
+PACE = os.environ.get("CLAUDE_STANDIN_PACE") or str(HOME / ".local/bin/agent-pace")
+PROJECT = os.environ.get("CLAUDE_STANDIN_PROJECT") or str(HOME / "projects/jdwillmsen")
+ROUNDS = Path(os.environ.get("CLAUDE_STANDIN_ROUNDS")
+              or HOME / "projects/jdwillmsen/reports/free-models/state")
+# The lane whose provider and model the stand-in runs on.
+LANE = "grok-build-4-7"
+TITLE = "Stand-in: Claude is out"
+# Claude must still be out this long after the first sighting, so one stray
+# refusal starts nothing.
+CONFIRM_S = 9 * 60
+ROUND_S = 30 * 60
+# Past a refusal's stated end, wait out one hourly scheduled run before
+# standing down: that run is what shows whether Claude answers.
+GRACE_S = 75 * 60
+# Two refusals, so one stray one on an idle box starts nothing.
+MIN_REFUSALS = 2
+# A thread that cannot be read, or sits waiting, for this long is given up.
+STUCK_S = 3600
+DRILL_S = 3600
+# T3 may still be creating a thread whose reply was lost.
+PENDING_S = 5 * 60
+# An outage that resumes this soon goes back to the same thread.
+REUSE_S = 6 * 3600
+MAX_FAILURES = 2
+BUSY = ("preparing", "queued", "starting", "running", "waiting")
+FAILED = ("failed", "cancelled", "interrupted", "rolled_back")
+TIMEOUT_S = 90
+EXIT_FAIL, EXIT_USAGE, EXIT_STOP = 1, 2, 3
+
+
+def now():
+    fixed = os.environ.get("CLAUDE_STANDIN_NOW")
+    return float(fixed) if fixed else dt.datetime.now(dt.timezone.utc).timestamp()
+
+
+def iso(epoch):
+    return None if epoch is None else dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def epoch(text):
+    try:
+        return dt.datetime.fromisoformat(text).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def say(**fields):
+    for key, value in fields.items():
+        print(f"{key}: {'null' if value is None else value}")
+
+
+def load():
+    try:
+        state = json.loads(STATE_FILE.read_text())
+        return state if isinstance(state, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        # Guessing "no stand-in" from a broken file could start a second one.
+        say(error=f"cannot read {STATE_FILE}: {e}", help="Move the file aside, then run `claude-standin status`")
+        sys.exit(EXIT_FAIL)
+
+
+def save(state):
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, STATE_FILE)
+
+
+def call(argv):
+    """Output of a command, or None when it did not succeed."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"claude-standin: {argv[0]}: {e}", file=sys.stderr)
+        return None
+    if r.returncode != 0:
+        print(f"claude-standin: {' '.join(argv[:3])} exited {r.returncode}: {r.stderr.strip()[:300]}",
+              file=sys.stderr)
+        return None
+    return r.stdout
+
+
+def claude_now():
+    """agent-pace's view of Claude. A failure reads as unknown, which starts nothing."""
+    out = call([PACE, "status", "--json"])
+    try:
+        c = json.loads(out)["claude"]
+        return {"state": c["state"], "until": epoch(c.get("until")), "refusals": int(c.get("refusals", 0))}
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return {"state": "unknown", "until": None, "refusals": 0}
+
+
+def lane_choice():
+    """(provider, model, why the lane is closed or None)."""
+    try:
+        with open(LANES, "rb") as f:
+            lane = next(x for x in tomllib.load(f)["lane"] if x["id"] == LANE)
+        until = lane.get("unavailable_until")
+        closed = None
+        if lane["status"] == "paused":
+            closed = f"lane {LANE} is paused"
+        elif until and (epoch(str(until)) or 0) > now():
+            closed = f"lane {LANE} is unavailable until {until}"
+        return lane["provider"], lane["model"], closed
+    except (OSError, tomllib.TOMLDecodeError, KeyError, StopIteration, TypeError) as e:
+        return None, None, f"cannot read lane {LANE}: {e!r}"
+
+
+def thread_status(thread):
+    out = call([T3, "thread", "show", thread, "--json"])
+    try:
+        return json.loads(out)["thread"]["status"]
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def send(thread, message):
+    return call([T3, "thread", "send", thread, message]) is not None
+
+
+def find_thread(title):
+    """The id of the project's thread with this title, "" when there is none,
+    None when T3 cannot say."""
+    out = call([T3, "thread", "list", "--project", PROJECT, "--json"])
+    try:
+        return next((t["threadId"] for t in json.loads(out) if t.get("title") == title), "")
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def start_thread(title, message):
+    """The new thread's id, or None. A lost reply still counts when the thread
+    is listed."""
+    provider, model, _ = lane_choice()
+    argv = [T3, "thread", "start", "--title", title]
+    if provider:
+        argv += ["--provider", provider, "--model", model]
+    words = (call(argv + [PROJECT, message]) or "").split()
+    return words[-1] if words else find_thread(title) or None
+
+
+def command(verb):
+    return f"{Path(__file__).resolve()} {verb}"
+
+
+def round_message(head):
+    return (f"{head}\n\nYou are the stand-in. Read {PLAYBOOK} and do exactly one round, then stop.\n"
+            f"Before you send or start anything, run `{command('check')}`. Unless it prints "
+            "`verdict: continue`, write the state file and stop.")
+
+
+def opening(drill):
+    if drill:
+        return (f"PRACTICE RUN: Claude is fine and a Claude lead is working. You are the stand-in, rehearsing.\n\n"
+                f"Read {PLAYBOOK}, including its practice section, and do one round READ ONLY: send no message, "
+                "start no worker, change nothing, and do not open threads about private repos. Write the state "
+                "file with \"practice\": true, listing what you would have done. A Claude lead checks it.")
+    return round_message("Claude has stopped answering, so the Grok stand-in has taken over safe work. "
+                         "Nothing is merged or changed live. Turn it off with `claude-standin off`.")
+
+
+def over(state, claude):
+    """Why the stand-in should stop, or None."""
+    if not state.get("enabled"):
+        return "the stand-in was switched off"
+    if claude["state"] == "ok":
+        return "Claude is answering again"
+    if claude["state"] == "out" or now() < (state.get("out_until") or 0) + GRACE_S:
+        return None
+    return "the limit's stated end passed and nothing shows Claude is still out"
+
+
+def tell_lead(state, message):
+    if state.get("lead"):
+        send(state["lead"], message)
+
+
+def clear(state):
+    """Forget the current thread, keeping it for an outage that resumes."""
+    thread, drill = state.pop("thread", None), state.pop("drill", False)
+    for key in ("started_at", "last_round_at", "stuck_since", "stopping", "stopping_at", "stop_sent", "out_since"):
+        state.pop(key, None)
+    state["failures"] = 0
+    if not drill:
+        state.update(previous_thread=thread, ended_at=now())
+
+
+def finish(state, extra=""):
+    thread, why = state.get("thread"), state.get("stopping")
+    if not state.get("drill"):
+        tell_lead(state, f"The stand-in ran from {iso(state.get('started_at'))} to {iso(now())} and stopped because "
+                         f"{why}.{extra} Read the newest state file in {ROUNDS} and check every "
+                         "ready_for_review item.")
+    clear(state)
+    say(result="stopped", why=why, thread=thread)
+
+
+def stop(state, why):
+    """Ask the thread to stop. It is held until its turn ends, so the lead is
+    not told it is free while a round is still running."""
+    message = (f"Stop: {why}. Write the state file one last time, say in one plain line what is left for the "
+               "Claude lead, and start nothing else.")
+    state.update(stopping=why, stop_sent=send(state["thread"], message))
+    # A retry keeps the first time, or a thread that takes no message is held forever.
+    state.setdefault("stopping_at", now())
+    say(result="stopping", why=why, thread=state["thread"])
+
+
+def give_up(state, why):
+    thread = state.get("thread")
+    send(thread, f"Nothing is standing in any more: {why}. Do nothing further. Reply only with 'noted'.")
+    tell_lead(state, f"The stand-in gave up: {why}. Nothing is standing in. Check {ROUNDS} and thread {thread}.")
+    state["gave_up"] = True
+    clear(state)
+    say(result="gave up", why=why, thread=thread)
+
+
+def adopt(state, thread):
+    pending = state.pop("pending")
+    state.update(thread=thread, drill=pending["drill"], started_at=pending["at"], last_round_at=now(), failures=0)
+    say(result="started", thread=thread, practice=str(pending["drill"]).lower())
+
+
+def launch(state, drill):
+    stamp = dt.datetime.fromtimestamp(now(), dt.timezone.utc).strftime("%d %b %H:%M:%S UTC")
+    title = f"{'Stand-in: practice run' if drill else TITLE} ({stamp})"
+    # On disk before T3 is asked, so a run cut short is looked for, not repeated.
+    state["pending"] = {"title": title, "at": now(), "drill": drill}
+    save(state)
+    thread = start_thread(title, opening(drill))
+    if thread:
+        adopt(state, thread)
+    else:
+        say(result="unsure", why="T3 did not confirm the thread; the next tick looks for it before trying again")
+
+
+def resolve(state):
+    """Settle a start whose reply was lost. True once nothing is pending."""
+    found = find_thread(state["pending"]["title"])
+    if found:
+        adopt(state, found)
+        return True
+    if found == "" and now() - state["pending"]["at"] >= PENDING_S:
+        state.pop("pending")
+        return True
+    say(result="unsure", why=f"looking for the thread titled {state['pending']['title']}")
+    return False
+
+
+def run_thread(state, claude):
+    thread = state["thread"]
+    status = thread_status(thread)
+    if state.get("stopping"):
+        if status is not None and status not in BUSY and state.get("stop_sent"):
+            finish(state)
+        elif now() - state["stopping_at"] >= STUCK_S:
+            finish(state, " Its last round may still be running.")
+        else:
+            if not state.get("stop_sent"):
+                stop(state, state["stopping"])
+            else:
+                say(result="stopping", thread=thread, thread_status=status)
+        return
+    if status is None or status == "waiting":
+        state["stuck_since"] = state.get("stuck_since") or now()
+        if now() - state["stuck_since"] >= STUCK_S:
+            if state.get("drill"):
+                state["stopping"] = "the practice thread could not be read or stayed waiting"
+                finish(state)
+            else:
+                give_up(state, "its thread could not be read or stayed waiting for an hour")
+            return
+    else:
+        state.pop("stuck_since", None)
+    if state.get("drill"):
+        if status is not None and status not in BUSY:
+            state["stopping"] = "the practice round finished"
+            finish(state)
+        elif now() - state["started_at"] >= DRILL_S:
+            stop(state, "the practice run took over an hour")
+        else:
+            say(result="practice running", thread=thread)
+        return
+    why = over(state, claude)
+    if why:
+        stop(state, why)
+        return
+    if status is None or status in BUSY or now() - state.get("last_round_at", 0) < ROUND_S:
+        say(result="standing in", thread=thread, thread_status=status)
+        return
+    if status in FAILED:
+        state["failures"] = state.get("failures", 0) + 1
+        if state["failures"] >= MAX_FAILURES:
+            give_up(state, f"its model failed {MAX_FAILURES} times")
+            return
+    else:
+        state["failures"] = 0
+    if send(thread, round_message("Next round.")):
+        state["last_round_at"] = now()
+        say(result="next round", thread=thread)
+    else:
+        say(result="failed", why="T3 did not take the message; the next tick tries again")
+
+
+def begin(state):
+    _, _, closed = lane_choice()
+    if closed:
+        if not state.get("noticed"):
+            state["noticed"] = bool(start_thread(
+                f"Claude is out: no stand-in ({iso(now())})",
+                f"Claude has stopped answering and nothing is standing in: {closed}. "
+                "Work waits until Claude is back. Reply only with 'noted'."))
+        say(result="no stand-in", why=closed)
+        return
+    previous = state.get("previous_thread")
+    if previous and now() - state.get("ended_at", 0) < REUSE_S:
+        # A busy thread after a failed send means only the reply was lost.
+        if send(previous, round_message("Claude is out again.")) or thread_status(previous) in BUSY:
+            state["pending"] = {"title": TITLE, "at": now(), "drill": False}
+            adopt(state, previous)
+        else:
+            state.pop("previous_thread")
+            say(result="failed", why="the earlier thread took no message; the next tick starts a new one")
+        return
+    launch(state, drill=False)
+
+
+def tick(state):
+    claude = claude_now()
+    if claude["state"] == "out":
+        state["out_until"] = claude["until"] or now()
+    elif claude["state"] == "ok" or now() >= (state.get("out_until") or 0) + GRACE_S:
+        # The outage is over, so the next one starts with a clean slate.
+        state.update(gave_up=False, noticed=False, out_since=None)
+    if state.get("pending") and not resolve(state):
+        return
+    if state.get("thread"):
+        run_thread(state, claude)
+        return
+    if not state.get("enabled") or claude["state"] != "out":
+        state["out_since"] = None
+        say(result="idle", claude=claude["state"], switch="on" if state.get("enabled") else "off")
+        return
+    state["out_since"] = state.get("out_since") or now()
+    if claude["refusals"] < MIN_REFUSALS:
+        say(result="waiting", claude="out", why="one refusal so far")
+    elif now() - state["out_since"] < CONFIRM_S:
+        say(result="waiting", claude="out", why="confirming on the next tick")
+    elif state.get("gave_up"):
+        say(result="idle", claude="out", why="the stand-in model failed; see the sidebar")
+    else:
+        begin(state)
+
+
+def report(state, cmd):
+    """status and check read only, so they never wait behind a slow tick."""
+    if cmd == "status":
+        claude = claude_now()
+        say(switch="on" if state.get("enabled") else "off", claude=claude["state"],
+            claude_until=iso(claude["until"]), thread=state.get("thread"),
+            practice=str(bool(state.get("drill"))).lower(), since=iso(state.get("started_at")),
+            stopping=state.get("stopping"), lead=state.get("lead"), state_files=ROUNDS)
+        return 0
+    why = None
+    if not state.get("thread") and not state.get("pending"):
+        why = "no stand-in is running"
+    elif state.get("stopping"):
+        why = state["stopping"]
+    elif state.get("drill") or (state.get("pending") or {}).get("drill"):
+        say(verdict="continue", practice="true", limit="read only: send and start nothing")
+        return 0
+    else:
+        why = over(state, claude_now())
+    say(verdict="stop" if why else "continue", why=why)
+    return EXIT_STOP if why else 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="claude-standin", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("status", help="the switch, any stand-in, and Claude as agent-pace sees it (default)")
+    on = sub.add_parser("on", help="let the timer start a stand-in when Claude is out")
+    on.add_argument("--lead", help="thread to tell when the stand-in stops")
+    sub.add_parser("off", help="switch off and stop a running stand-in")
+    sub.add_parser("tick", help="one timer step")
+    sub.add_parser("drill", help="one practice round now, whatever Claude's state")
+    sub.add_parser("check", help=f"exit 0 to carry on, {EXIT_STOP} to stop")
+    args = ap.parse_args()
+    cmd = args.cmd or "status"
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    if cmd in ("status", "check"):
+        return report(load(), cmd)
+    with open(STATE_DIR / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load()
+        if cmd == "on":
+            state.update(enabled=True, gave_up=False, noticed=False)
+            if args.lead:
+                state["lead"] = args.lead
+            say(switch="on", lead=state.get("lead"))
+        elif cmd == "off":
+            state["enabled"] = False
+            if state.get("thread") and not state.get("stopping"):
+                stop(state, "the stand-in was switched off")
+            say(switch="off")
+        elif cmd == "drill":
+            if state.get("thread") or state.get("pending"):
+                say(error="a stand-in is already running", thread=state.get("thread"))
+                return EXIT_FAIL
+            launch(state, drill=True)
+        else:
+            tick(state)
+        save(state)
+    return 0 if cmd != "drill" or state.get("thread") else EXIT_FAIL
+
+
+if __name__ == "__main__":
+    sys.exit(main())

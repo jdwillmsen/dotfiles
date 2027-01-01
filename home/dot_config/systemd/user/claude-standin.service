@@ -1,0 +1,12 @@
+[Unit]
+Description=Start or stop the stand-in when Claude runs out
+Documentation=file://%h/.local/share/chezmoi/docs/claude-standin.md
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/claude-standin tick
+# A user manager starts with a bare PATH.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+TimeoutStartSec=10min
+NoNewPrivileges=yes
+Nice=10

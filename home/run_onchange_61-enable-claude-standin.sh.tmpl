@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Reload trigger — systemd caches unit files, so re-run whenever a unit changes.
+# {{ include "dot_config/systemd/user/claude-standin.service" | sha256sum }}
+# {{ include "dot_config/systemd/user/claude-standin.timer" | sha256sum }}
+
+# The timer alone starts nothing: `claude-standin on` is a separate, per-box step.
+if [ "$(uname -s)" != "Linux" ]; then
+    echo "claude-standin: not Linux — skipping"
+    exit 0
+fi
+if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
+    echo "claude-standin: no systemd user manager — skipping"
+    exit 0
+fi
+
+# `systemctl --user` always acts on the real home, so a scratch-dest apply (CI,
+# tests/smoke.sh) must not enable a timer for the live user.
+manager_home="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^HOME=//p')"
+if [ -n "$manager_home" ] && [ "$manager_home" != "$HOME" ]; then
+    echo "claude-standin: applying to $HOME, not the user manager's $manager_home — skipping enable"
+    exit 0
+fi
+unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+if [ ! -f "$unit_dir/claude-standin.timer" ] || [ ! -x "$HOME/.local/bin/t3" ]; then
+    echo "claude-standin: no unit or no T3 Code here — skipping"
+    exit 0
+fi
+
+systemctl --user daemon-reload
+systemctl --user enable --now claude-standin.timer
+echo "claude-standin: timer enabled; the switch stays as it was (claude-standin status)"

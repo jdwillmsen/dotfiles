@@ -248,6 +248,9 @@ global `CLAUDE.md` now names the few cases that earn Opus. Write shared rules
 as explicit commands and checks — weaker models follow what is stated and do
 not infer the convention behind it.
 
+When Claude refuses requests altogether, `agent-pace` leaves its lanes out and
+[`claude-standin`](claude-standin.md) can put a Grok stand-in on safe work.
+
 ## Skill provisioning: three mechanisms, one source of truth
 
 There are three legitimate ways a skill arrives, and mixing them up is how the

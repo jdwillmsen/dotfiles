@@ -65,16 +65,19 @@ T3_DB = Path(os.environ.get("AGENT_EVAL_T3_DB", HOME / ".t3/userdata/statev2.sql
 GH = os.environ.get("AGENT_EVAL_GH", "gh")
 # GitHub's search API allows 30 requests a minute and a rescan of every ticket needs many more, so
 # searches are spaced out. Tests set this to 0.
-def _interval():
-    default = 2.3
+def _seconds(name, default):
     try:
-        v = float(os.environ.get("AGENT_EVAL_GH_INTERVAL_S", default))
+        v = float(os.environ.get(name, default))
     except ValueError:
         return default
     return v if math.isfinite(v) and v >= 0 else default
 
 
-GH_INTERVAL_S = _interval()
+GH_INTERVAL_S = _seconds("AGENT_EVAL_GH_INTERVAL_S", 2.3)
+# Other users share the limit, so a hit is waited out this long, and this many times in a row,
+# before the pass gives up. Tests set the wait to 0.
+GH_RETRY_WAIT_S = _seconds("AGENT_EVAL_GH_RETRY_WAIT_S", 60.0)
+GH_RETRIES = 3
 STREAMS_PATH = Path(os.environ.get("AGENT_EVAL_STREAMS",
                                    Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "streams.json"))
 T3_TIMEOUT_S = float(os.environ.get("AGENT_EVAL_T3_TIMEOUT_S", "10"))
@@ -975,19 +978,27 @@ def load_checked():
         return {}
     if not isinstance(data, dict):
         return {}
-    return {k: v for k, v in data.items() if isinstance(v, dict) and parse_ts(v.get("at"))}
+    return {k: v for k, v in data.items() if valid_entry(v)}
+
+
+def valid_entry(v):
+    return (isinstance(v, dict) and parse_ts(v.get("at")) is not None and isinstance(v.get("settled"), bool)
+            and isinstance(v.get("ids"), list) and all(isinstance(i, str) for i in v["ids"]))
 
 
 def mark_checked(key, group, settled):
     path = ledger_path(CHECKED_FILE)
     data = load_checked()
     data[key] = {"at": now().isoformat(), "settled": settled, "ids": sorted(o["id"] for o in group)}
+    tmp = None
     try:
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{CHECKED_FILE}.")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
         os.replace(tmp, path)
     except OSError as e:
+        if tmp:
+            Path(tmp).unlink(missing_ok=True)
         die(EXIT_FAIL, f"cannot write {tilde(path)}: {e.strerror}")
 
 
@@ -997,6 +1008,9 @@ def new_attempts(group, entry):
 
 def is_due(group, entry, at):
     if new_attempts(group, entry) or not entry.get("settled"):
+        return True
+    # Marked settled, yet the ledger holds no result: it was lost or never written.
+    if all(o.get("merged") is None for o in group):
         return True
     return at - parse_ts(entry["at"]) >= dt.timedelta(days=SETTLED_RECHECK_DAYS)
 
@@ -1062,17 +1076,30 @@ def cmd_enrich(args):
                  key=lambda k: check_order(k, by_ticket[k], checked.get(k)))
     updated, attempted, errors, limited, out_of_time = 0, 0, 0, False, False
     started = time.monotonic()
+    deadline = started + args.max_minutes * 60 if args.max_minutes else math.inf
+
+    def search(key, merged, owner):
+        for retry in range(1, GH_RETRIES + 1):
+            try:
+                return gh_search(key, merged, owner)
+            except RateLimited as e:
+                if time.monotonic() + GH_RETRY_WAIT_S >= deadline:
+                    raise
+                log(f"{key}: {e}; waiting {GH_RETRY_WAIT_S:g}s to try again ({retry} of {GH_RETRIES})")
+                time.sleep(GH_RETRY_WAIT_S)
+        return gh_search(key, merged, owner)
+
     for key in due:
         group = by_ticket[key]
         left = len(due) - attempted
-        if args.max_minutes and time.monotonic() - started >= args.max_minutes * 60:
+        if time.monotonic() >= deadline:
             log(f"time budget spent; stopping with {left} due ticket(s) unchecked, "
                 "the next run takes the longest unchecked first")
             out_of_time = True
             break
         try:
-            everything = unique_prs([p for owner in owners for p in gh_search(key, False, owner)])
-            merged_prs = unique_prs([p for owner in owners for p in gh_search(key, True, owner)])
+            everything = unique_prs([p for owner in owners for p in search(key, False, owner)])
+            merged_prs = unique_prs([p for owner in owners for p in search(key, True, owner)])
         except RateLimited as e:
             # Not a failure of the ticket, so it keeps its place at the front of the queue.
             log(f"{key}: {e}; stopping with {left} due ticket(s) unchecked, "

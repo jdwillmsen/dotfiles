@@ -31,6 +31,7 @@ export AGENT_EVAL_NOW="2026-10-23T12:00:00+00:00"
 export AGENT_EVAL_T3_DB="$tmp/missing.sqlite"
 export AGENT_EVAL_GH="$tmp/no-gh"
 export AGENT_EVAL_GH_INTERVAL_S=0
+export AGENT_EVAL_GH_RETRY_WAIT_S=0
 export AGENT_EVAL_STREAMS="$tmp/streams.json"
 printf '%s\n' '{"jiraSite":"https://x.invalid","streams":{"jdwillmsen":{"jira":"JDW"},"jdwlabs":{"jira":"JDWLABS"}}}' \
     >"$AGENT_EVAL_STREAMS"
@@ -1155,6 +1156,142 @@ PY
 grep -q "^out_of_time: true$" "$out" || fail "the budget did not stop the run" "$(cat "$out")"
 grep -q "due ticket(s) unchecked" "$err" || fail "the budget stop was not logged" "$(cat "$err")"
 [ -n "$(merged_ids)" ] && [ "$(merged_ids)" != "b-61 b-62 b-63" ] || fail "the budget run did not stop part way" "$(merged_ids)"
+
+# ── enrich order, locking and rate-limit waits ──
+cat >"$tmp/gh-order" <<'STUB'
+#!/usr/bin/env bash
+key="${*: -1}"
+echo "$key" >>"$GH_KEYS"
+[ "$key" != "${ERR_AT:-}" ] || { echo "HTTP 502" >&2; exit 1; }
+[ "$key" != "${LIMIT_AT:-}" ] || { echo "API rate limit exceeded" >&2; exit 1; }
+echo '[]'
+STUB
+chmod +x "$tmp/gh-order"
+order_run() { : >"$GH_KEYS"; AGENT_EVAL_GH="$tmp/gh-order" run 0 enrich; }
+rec_ticket() { # minute ticket : a completed attempt recorded at that minute
+    rec_at "2026-10-20T10:$1:00+00:00" --id "a-$2" --lane claude-sonnet --class impl --status completed --ticket "$2"
+}
+
+# Key order, age order and last-checked order all differ.
+fresh enrich-order
+rec_ticket 30 JDW-71
+rec_ticket 10 JDW-72
+rec_ticket 20 JDW-73
+order_run
+[ "$(asked)" = "JDW-72 JDW-73 JDW-71 " ] || fail "never-checked tickets were not taken oldest first" "$(asked)"
+python3 -I - "$AGENT_EVAL_STATE/enrich-state.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+for key, hour in (("JDW-71", 2), ("JDW-72", 3), ("JDW-73", 1)):
+    data[key]["at"] = f"2026-10-21T0{hour}:00:00+00:00"
+json.dump(data, open(sys.argv[1], "w"))
+PY
+order_run
+[ "$(asked)" = "JDW-73 JDW-71 JDW-72 " ] || fail "the longest-unchecked ticket was not taken first" "$(asked)"
+
+# A ticket that errors goes behind the ones not yet looked at.
+fresh enrich-error
+rec_ticket 10 JDW-74
+rec_ticket 20 JDW-75
+: >"$GH_KEYS"
+ERR_AT=JDW-74 LIMIT_AT=JDW-75 AGENT_EVAL_GH="$tmp/gh-order" run 1 enrich
+order_run
+[ "$(asked)" = "JDW-75 JDW-74 " ] || fail "a failing ticket stayed at the front" "$(asked)"
+
+# The ledger is read and appended under its lock: another writer holding it is waited for.
+fresh enrich-lock
+rec_ticket 10 JDW-76
+cat >"$tmp/gh-lock" <<'STUB'
+#!/usr/bin/env bash
+: >"$AGENT_EVAL_STATE/searched"
+echo '[{"number":1,"title":"feat: JDW-76","url":"https://github.com/jdwlabs/r/pull/76","state":"closed"}]'
+STUB
+chmod +x "$tmp/gh-lock"
+AGENT_EVAL_GH="$tmp/gh-lock" python3 -I - "$ae" "$AGENT_EVAL_STATE" >"$out" 2>"$err" <<'PY' || fail "enrich did not wait for the ledger lock" "$(cat "$out" "$err")"
+import fcntl, json, os, subprocess, sys, time
+ae, state = sys.argv[1:]
+ledger = os.path.join(state, "outcomes.jsonl")
+with open(ledger, "r+") as fh:
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    row = json.loads(fh.readline())
+    proc = subprocess.Popen([ae, "enrich"], stdout=subprocess.DEVNULL)
+    while not os.path.exists(os.path.join(state, "searched")):
+        assert proc.poll() is None, "enrich ended without searching"
+        time.sleep(0.05)
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        pass
+    fh.seek(0, os.SEEK_END)
+    fh.write(json.dumps(dict(row, review_findings=3)) + "\n")
+assert proc.wait(timeout=60) == 0
+last = json.loads(open(ledger).read().splitlines()[-1])
+assert (last["review_findings"], last["merged"]) == (3, True), last
+PY
+
+# A ticket is marked only after its result is saved.
+fresh enrich-unsaved
+rec_ticket 10 JDW-76
+chmod 400 "$AGENT_EVAL_STATE/outcomes.jsonl"
+AGENT_EVAL_GH="$tmp/gh-lock" run 1 enrich
+[ ! -e "$AGENT_EVAL_STATE/enrich-state.json" ] || fail "a ticket was marked checked without its result" \
+    "$(cat "$AGENT_EVAL_STATE/enrich-state.json")"
+
+# A settled mark with no result in the ledger, and an entry of the wrong shape, both leave a ticket due.
+fresh enrich-state-shape
+for k in 81 82 83 84; do rec_ticket "$((k - 40))" "JDW-$k"; done
+printf '%s' '{"JDW-81":{"at":"2026-10-23T11:00:00+00:00","settled":true,"ids":["a-JDW-81"]},
+"JDW-82":{"at":"2026-10-23T11:00:00+00:00","settled":true,"ids":7},
+"JDW-83":{"at":"2026-10-23T11:00:00+00:00","settled":true,"ids":[["x"]]},
+"JDW-84":{"at":12,"settled":"yes","ids":[]}}' >"$AGENT_EVAL_STATE/enrich-state.json"
+order_run
+grep -q "^due: 4$" "$out" || fail "an unusable state entry hid its ticket" "$(cat "$out" "$err")"
+
+# A state write that fails leaves no temp file.
+fresh enrich-tmp
+rec_ticket 10 JDW-85
+mkdir "$AGENT_EVAL_STATE/enrich-state.json"
+AGENT_EVAL_GH="$tmp/gh-order" run 1 enrich
+[ -z "$(find "$AGENT_EVAL_STATE" -name '.enrich-state.json.*')" ] || fail "a failed state write left a temp file" \
+    "$(ls -a "$AGENT_EVAL_STATE")"
+
+# A rate limit is waited out, a few times in a row and never past the time budget. The clock is faked.
+limited_run() { # hits max-minutes : prints "<rate_limited> <searches> <waits>"
+    rm -rf "$AGENT_EVAL_STATE"
+    mkdir -p "$AGENT_EVAL_STATE"
+    rec_ticket 10 JDW-86
+    env -u AGENT_EVAL_GH_RETRY_WAIT_S python3 -I -B - "$ae" "$1" "$2" 2>"$err" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, sys, types
+loader = importlib.machinery.SourceFileLoader("agent_eval", sys.argv[1])
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(tool)
+hits, clock, waits, calls = int(sys.argv[2]), [0.0], [], []
+
+def sleep(seconds):
+    waits.append(int(seconds))
+    clock[0] += seconds
+
+def gh_search(key, merged, owner):
+    calls.append(key)
+    if len(calls) <= hits:
+        raise tool.RateLimited("GitHub search rate limit")
+    return []
+
+tool.time = types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+tool.gh_search = gh_search
+text = io.StringIO()
+with contextlib.redirect_stdout(text):
+    assert tool.main(["enrich", "--max-minutes", sys.argv[3]]) == 0
+print("rate_limited: true" in text.getvalue(), len(calls), waits)
+PY
+}
+fresh enrich-wait
+got="$(limited_run 2 25)"
+[ "$got" = "False 6 [60, 60]" ] || fail "a short rate limit ended the pass" "$got $(cat "$err")"
+got="$(limited_run 99 25)"
+[ "$got" = "True 4 [60, 60, 60]" ] || fail "a lasting rate limit was not given up after three waits" "$got $(cat "$err")"
+got="$(limited_run 99 3)"
+[ "$got" = "True 3 [60, 60]" ] || fail "a wait ran past the time budget" "$got $(cat "$err")"
 
 # ── report ──
 # Window arithmetic is the same as agent-report's compute_windows, across a month of anchor dates.

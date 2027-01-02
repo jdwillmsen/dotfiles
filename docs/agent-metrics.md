@@ -1,7 +1,7 @@
 # Agent metrics store
 
-`~/.local/bin/agent-metrics` keeps one row of numbers per Claude Code session
-in a private git repo, logs the plan quota as a time series, and answers
+`~/.local/bin/agent-metrics` keeps one row of numbers per AI tool session
+(Claude Code and the [other tools](#other-tools)) in a private git repo, logs the plan quota as a time series, and answers
 whether the audit may spend on a model call. It calls no model itself.
 
 It is the first piece of the workflow audit loop: reports, the PR author and
@@ -19,7 +19,8 @@ reporting host and 05:00 on any other (see "More than one box"):
    inside them are leftovers of a run that died, and this run commits them.
 3. Finds main transcripts under `~/.claude/projects` where the file or any of
    its subagent files changed in the last 3 days (`--since`), and builds one
-   row for each.
+   row for each. It does the same for every [other tool](#other-tools)'s
+   sessions changed in that window.
 4. Upserts rows by session id into `sessions/YYYY-MM.jsonl`. A session that
    is not rescanned keeps its row, so history survives a
    transcript that has been deleted.
@@ -43,13 +44,15 @@ transcript reaches the store.
 
 | Group | Fields |
 |---|---|
-| Identity | `session_id`, `entrypoint`, `cli_version`, `started_at`, `ended_at`, `population`, `pipeline`, `repo`, `cwd_hash` |
+| Identity | `tool`, `session_id`, `entrypoint`, `cli_version`, `started_at`, `ended_at`, `population`, `pipeline`, `repo`, `cwd_hash` |
 | Effort | `wall_s`, `active_s`, `idle_s`, `wait_human_s`, `prompts`, `interrupts` |
 | Usage | `models` (per model, split into `main` and `subagent`), `cost_usd`, `unpriced_models`, `subagent_runs`, `subagent_types`, `skills`, `tools`, `mcp` |
 | Cache | `cache_read_share`, `model_switches`, `compactions` |
 | Friction | `tool_errors`, `denials`, `rate_limits`, `api_errors` |
 | Output | `commits`, `pushes`, `prs_created`, `pr_links` |
 | Quality | `bad_lines` |
+
+The table is a Claude Code row; [other tools](#other-tools) record less.
 
 Reading the numbers:
 
@@ -73,6 +76,63 @@ Reading the numbers:
 - **`session_id`** is the transcript's file name.
 - **Not handled:** forked or resumed sessions are not de-duplicated, and a
   session resumed across months stays in the month it started.
+
+## Other tools
+
+`tool` names the tool a row came from; a row without one is Claude Code's,
+written before the field existed. Parsers are in
+`~/.local/lib/agent-metrics/tool_sessions.py`.
+
+**Readers stay Claude-only.** Reports, trends, labels, findings and the budget
+base read rows through `claude_rows`, so another tool never changes their
+totals. Splitting by tool is for a reader that asks for it.
+
+A counter a tool does not record is **absent**, never 0. A field name means the
+same as in a Claude row, except that cache writes are one `cache_write` count
+(no 5-minute and 1-hour split) and `cost_usd` is only a cost the tool itself
+recorded. Nothing is priced from `pricing.json`. Every row has `session_id`,
+`started_at` and `prompts`.
+
+| `tool` | History read | Recorded | Not recorded |
+|---|---|---|---|
+| `codex` | `~/.codex/sessions`, `archived_sessions` rollouts | tokens per model, tools, MCP, errors, interrupts, compactions, git and gh outcomes | cost |
+| `opencode` | `~/.local/share/opencode/opencode.db` | tokens per model, tools, errors, compactions, git and gh outcomes | MCP, interrupts; its cost column is 0 for the models used here |
+| `grok` | `~/.grok/sessions` | tokens and cost per model, tools, MCP, errors, interrupts, git and gh outcomes; compactions when `signals.json` exists | tokens and cost when no turn finished |
+| `antigravity` | conversation databases under `~/.t3/userdata/providers/antigravity` and `~/.gemini/antigravity` | tokens per model, tools, MCP, failed tool steps | cost, command outcomes, interrupts |
+| `pi` | `~/.pi/agent/sessions` | tokens, cost, tools, errors, interrupts, compactions, git and gh outcomes | MCP |
+| `cursor` | `store.db` under `~/.cursor/acp-sessions` and `chats` | prompts, tool names, start time | end time, model, tokens, tool failures |
+| `muse` | `~/.local/share/muse/sessions` | times, prompts, model, failed model calls | tokens, tools |
+| `qwen` | `~/.qwen/projects/*/chats` | times, prompts, model, failed model calls | tokens, tools |
+| `aider` | `.aider.chat.history.md` in `~` and `~/projects/*/*` | start time, prompts, model, rounded tokens, cost | end time, tools |
+| `copilot` | VS Code Copilot Chat's `session-store.db` | times, prompts | model, tokens, tools |
+
+- Muse and Qwen had no session with a model reply when their parsers were
+  written, so where they put token counts is unknown.
+- Antigravity publishes no schema. Its protobuf field and step numbers were
+  read off local conversations, so a new version may need them checked; a
+  record that no longer decodes is counted in `bad_lines`.
+- `population` is set only where the history tells: `codex`, `grok`, and an
+  OpenCode child session. Codex subagent threads are rows of their own,
+  `scripted`, because a rollout does not name its parent.
+- A Cursor session that never sent a message has no `store.db` and no row.
+- **No readable history:** the Copilot CLI (`~/.copilot` holds only process
+  logs). The other directories under `~/.gemini` hold no conversation.
+- **Not collected:** Claude Code under another config directory
+  (`~/.claude-*`).
+- A file or database that cannot be read is skipped with one line naming the
+  tool and the error type. SQLite stores are opened read-only.
+
+The same [identifier filter](#what-a-row-holds) applies to every string. No
+title, prompt, answer, command, path or account column reaches a row.
+
+To fill in the history once, without touching Claude Code rows:
+
+```sh
+agent-metrics collect --no-claude --since 2000 --no-enrich
+```
+
+A version of `agent-metrics` from before `tool` cannot total a store that holds
+these rows, so update the reporting host before any box pushes them.
 
 ## Quota log
 
@@ -192,6 +252,7 @@ Anything that spends on a model runs `budget check` first and
 agent-metrics                               # store, last commit, latest quota
 agent-metrics collect --dry-run             # counts only; writes nothing
 agent-metrics collect --since 90            # one-time backfill
+agent-metrics collect --no-claude           # the other tools only
 agent-metrics collect --no-enrich           # skip the GitHub search per ticket
 agent-metrics delivery sync                 # mirror the delivery ledgers only
 agent-metrics providers                     # newest local reading per provider

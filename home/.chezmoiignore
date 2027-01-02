@@ -69,6 +69,7 @@
 .config/claude-jira.json
 .local/bin/agent-*
 .local/bin/claude-usage
+.local/lib/agent-metrics/**
 .local/bin/claude-standin
 .local/bin/aipick
 .local/bin/check-openrouter-freshness
@@ -92,6 +93,8 @@ AppData/**
 # running agent-audit from the source tree would land in ~/.local/bin.
 .local/bin/__pycache__
 .local/bin/__pycache__/**
+.local/lib/agent-metrics/__pycache__
+.local/lib/agent-metrics/__pycache__/**
 {{/* The per-stream project settings assume the devbox layout
      (~/projects/<owner>); anywhere else they would only create empty
      folders. */}}

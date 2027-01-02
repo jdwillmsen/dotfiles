@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """agent-metrics — per-session metrics store for this box's coding agents.
 
-Reads Claude Code transcripts and writes one row of numbers per session into
-a git repo, rolls up the plan-quota log the status line keeps, and answers
+Reads the session history of Claude Code and the other AI tools on this box and
+writes one row of numbers per session into a git repo, rolls up the plan-quota log the status line keeps, and answers
 whether a model spend fits the audit's budget. Calls no model itself.
 Agent-facing: stdout is TOON, diagnostics go to stderr.
 """
@@ -10,6 +10,7 @@ import argparse
 import datetime as dt
 import fcntl
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -60,6 +61,7 @@ INTERRUPTED = "[Request interrupted by user"
 OUTPUT_CMDS = (("commits", re.compile(r"\bgit\b[^|;&\n]*\bcommit\b")),
                ("pushes", re.compile(r"\bgit\b[^|;&\n]*\bpush\b")),
                ("prs_created", re.compile(r"\bgh\s+pr\s+create\b")))
+CLAUDE = "claude"
 USAGE_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 
 BASELINE_DAYS = 30
@@ -82,8 +84,9 @@ README = """# agent-metrics store
 
 Machine-written by `agent-metrics collect`; do not edit by hand.
 
-- `sessions/YYYY-MM.jsonl`: one row per Claude Code session, filed by the UTC
+- `sessions/YYYY-MM.jsonl`: one row per session of any AI tool, filed by the UTC
   month it started in, sorted by start time. Numbers and identifiers only.
+  `tool` names the tool; a row without one is Claude Code's.
 - `quota/YYYY-MM.jsonl`: plan-quota readings, at most one per hour.
 - `providers/YYYY-MM.jsonl`: each coding-agent provider's plan and quota
   windows, the highest reading per window and hour.
@@ -453,6 +456,7 @@ def build_row(main_path, sub_paths):
 
     return {
         "schema": SCHEMA,
+        "tool": CLAUDE,
         # The file name, not the first record's sessionId: it is unique per
         # transcript, so two files can never collapse into one row.
         "session_id": clean_id(Path(main_path).stem),
@@ -476,6 +480,22 @@ def build_row(main_path, sub_paths):
         "commits": counts["commits"], "pushes": counts["pushes"], "prs_created": counts["prs_created"],
         "pr_links": pr_links, "bad_lines": counts["bad_lines"],
     }
+
+
+# ── Other tools ──────────────────────────────────────────────────────────────
+
+def tool_rows(since_days):
+    """Rows for every other AI tool with local history (see tool_sessions.py)."""
+    path = Path(__file__).resolve().parent.parent / "lib/agent-metrics/tool_sessions.py"
+    spec = importlib.util.spec_from_file_location("tool_sessions", path)
+    module = importlib.util.module_from_spec(spec)
+    # chezmoi deploys whatever sits in the source tree, byte code included.
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = keep
+    return module.collect(sys.modules[__name__], HOME, since_days)
 
 
 # ── Store ────────────────────────────────────────────────────────────────────
@@ -524,8 +544,24 @@ def read_month(path):
         except (ValueError, KeyError):
             die(EXIT_USAGE, f"{tilde(path)} line {n} is not a session row",
                 f"Fix or remove the line in {tilde(STORE)}/sessions/{path.name}")
-        rows[r["session_id"]] = r
+        rows[row_key(r)] = r
     return rows
+
+
+def tool_of(r):
+    """Rows written before there was a `tool` field are all Claude Code's."""
+    return r.get("tool", CLAUDE)
+
+
+def row_key(r):
+    # Each tool names its sessions itself, so an id is only unique within one.
+    return r["session_id"] if tool_of(r) == CLAUDE else f"{tool_of(r)}:{r['session_id']}"
+
+
+def claude_rows(path):
+    """The Claude Code rows of one month file. Other tools record fewer fields,
+    so anything that totals or judges rows reads these."""
+    return [r for r in read_month(path).values() if tool_of(r) == CLAUDE]
 
 
 def write_lines(path, objs):
@@ -552,10 +588,10 @@ def upsert(rows, write=True):
         have = read_month(path)
         changed = 0
         for r in new:
-            if have.get(r["session_id"]) == r:
+            if have.get(row_key(r)) == r:
                 unchanged += 1
             else:
-                have[r["session_id"]] = r
+                have[row_key(r)] = r
                 changed += 1
         written += changed
         if changed and write:
@@ -991,7 +1027,7 @@ def collect(args):
             for stale in (STORE / d).rglob("*.tmp"):
                 stale.unlink()
 
-    sessions = find_sessions(args.since)
+    sessions = [] if args.no_claude else find_sessions(args.since)
     rows, skipped = [], 0
     for main, subs in sessions:
         try:
@@ -1004,9 +1040,12 @@ def collect(args):
             skipped += 1
         else:
             rows.append(row)
+    others = tool_rows(args.since)
+    rows += others
     written, unchanged = upsert(rows, write=not args.dry_run)
     enrich = "skipped" if args.dry_run or args.no_enrich else enrich_outcomes()
     out = {"files_scanned": len(sessions), "sessions_written": written, "sessions_unchanged": unchanged,
+           "tool_sessions": dict(sorted(Counter(r["tool"] for r in others).items())) or "none",
            "files_skipped": skipped, "quota_hours_added": rollup_quota(write=not args.dry_run),
            "provider_hours_added": rollup_providers(write=not args.dry_run),
            "delivery_rows_added": mirror_delivery(write=not args.dry_run), "eval_enrich": enrich,
@@ -1361,7 +1400,7 @@ def baseline(end):
     for path in sorted((STORE / "sessions").glob("*.jsonl")):
         if not lo[:7] <= path.stem <= hi[:7]:
             continue
-        for r in read_month(path).values():
+        for r in claude_rows(path):
             if not is_amount(r.get("cost_usd")):
                 die(EXIT_USAGE, f"{tilde(path)}: session {clean_id(r['session_id'])} has no usable cost_usd",
                     f"Fix or remove the row in {tilde(STORE)}/sessions/{path.name}")
@@ -1471,6 +1510,8 @@ def build_parser():
     c.set_defaults(func=cmd_collect)
     c.add_argument("--since", type=int, default=3, metavar="DAYS")
     c.add_argument("--dry-run", action="store_true")
+    c.add_argument("--no-claude", action="store_true",
+                   help="leave Claude Code transcripts alone, e.g. to backfill the other tools")
     c.add_argument("--no-push", action="store_true")
     c.add_argument("--no-enrich", action="store_true", help="skip `agent-eval enrich` (a GitHub search per ticket)")
     dv = sub.add_parser("delivery", help="mirror the agent-eval and merge-captain ledgers into the store")

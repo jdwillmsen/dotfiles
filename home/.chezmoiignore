@@ -56,7 +56,10 @@
 .config/git/work-identity
 .tmux.conf
 .tmux/**
+.agents
+.agents/**
 .codex/**
+.gemini/**
 .grok/**
 .config/opencode/**
 .config/muse/**

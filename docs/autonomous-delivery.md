@@ -6,6 +6,7 @@ purpose, and measure every model so the choice improves. The design and its
 reasoning are in `docs/superpowers/specs/2026-10-23-autonomous-delivery-design.md`;
 the options considered and the data behind them are in
 [`ticket-driven-agent-workflow.md`](ticket-driven-agent-workflow.md).
+The JDWLABS two-week planning cycle is in [`cadence.md`](cadence.md).
 
 ## The pieces
 

@@ -92,6 +92,13 @@ jsonl(".codex/sessions/2026/10/08/rollout-a.jsonl", [
     "{ broken " + M,
 ])
 
+# An older rollout writes events of its own in place of completed items.
+jsonl(".codex/sessions/2026/10/08/rollout-b.jsonl", [
+    {"timestamp": stamp(0), "type": "session_meta", "payload": {"id": "cdx-old", "cwd": CWD, "originator": "codex-tui"}},
+    ev(1, "user_message", message=M),
+    ev(2, "mcp_tool_call_end", invocation={"server": "jira", "tool": M, "arguments": {"q": M}}, result={"Ok": M}),
+])
+
 # Grok
 d = ".grok/sessions/%2Fx/grk-1"
 put(d + "/summary.json", {"info": {"id": "grk-1", "cwd": CWD}, "created_at": stamp(0), "generated_title": M,
@@ -307,6 +314,10 @@ has(r, prompts=1, interrupts=1, tool_errors=1, api_errors=1, rate_limits=1, comm
 has(r["models"]["main"]["gpt-x"], calls=2, input=160, cache_read=240, output=30)
 lacks(r, "cost_usd", "skills", "subagent_runs", "denials")
 
+r = row("codex", "cdx-old")
+has(r, prompts=1, mcp={"jira": 1})
+lacks(r, "commits", "pushes", "prs_created", "tool_errors")
+
 r = row("grok", "grk-1")
 has(r, prompts=1, tool_errors=1, api_errors=1, rate_limits=1, pushes=1, compactions=1, cost_usd=0.5,
     population="scripted", mcp={"jira": 1})
@@ -344,7 +355,7 @@ assert not {"input", "cost_usd"} & set(row("pi", "pi-3")["models"]["main"]["pi-m
 has(row("pi", "pi-4"), tools={"_invalid": 2, "@scope/tool": 1})
 assert list(row("pi", "pi-4")["models"]["main"]) == ["_invalid"]
 has(row("copilot", "cop-1"), prompts=1)
-assert len(rows) == 16, sorted(rows)
+assert len(rows) == 17, sorted(rows)
 PY
 
 # ── Readers stay Claude-only ──

@@ -232,6 +232,7 @@ def codex_session(am, path):
                 ("prompts", "interrupts", "compactions", "tool_errors", "api_errors", "rate_limits",
                  "commits", "pushes", "prs_created", "tools", "mcp", "bad_lines"))
     model, previous, named = None, None, False
+    itemised, old_prompts, old_mcp = False, [], []
     for d in jsonl(path, s):
         kind, p = d.get("type"), obj(d.get("payload"))
         sub = p.get("type")
@@ -270,7 +271,12 @@ def codex_session(am, path):
             cached, written = u.get("cached_input_tokens"), u.get("cache_write_input_tokens")
             s.usage(model, calls=1, input=uncached(u.get("input_tokens"), cached, written),
                     output=u.get("output_tokens"), cache_read=cached, cache_write=written)
+        elif sub == "user_message":
+            old_prompts.append(ts)
+        elif sub == "mcp_tool_call_end":
+            old_mcp.append(obj(p.get("invocation")).get("server"))
         elif sub == "item_completed":
+            itemised = True
             item = obj(p.get("item"))
             what = item.get("type")
             if what == "UserMessage":
@@ -284,6 +290,13 @@ def codex_session(am, path):
                 if item.get("server"):
                     s.mcp[clean(am, item["server"])] += 1
                 s.counts["tool_errors"] += item.get("status") == "failed"
+    # Legacy history mode has no completed items, only these events, and none
+    # that tells how a command ended.
+    if not itemised:
+        for ts in old_prompts:
+            s.prompt(ts)
+        s.mcp.update(clean(am, server) for server in old_mcp if server)
+        s.records -= {"tool_errors", "commits", "pushes", "prs_created"}
     return s
 
 

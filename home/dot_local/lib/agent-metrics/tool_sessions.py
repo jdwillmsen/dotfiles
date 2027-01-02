@@ -19,10 +19,34 @@ USAGE = ("input", "output", "cache_read", "cache_write")
 GROK_TICKS_PER_USD = 1e10
 EARLIEST = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc).timestamp()
 LATEST = dt.datetime(2100, 1, 1, tzinfo=dt.timezone.utc).timestamp()
+# A path or an address passes `clean_id`, whose characters allow both.
+PATH_OR_ADDRESS = re.compile(r"^[/~]|[^\s/@]@[^\s/@]+\.[A-Za-z]{2,}")
+# Every session of these comes from one database.
+SHARED_STORES = ("opencode", "copilot")
 
 
 def num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else 0
+
+
+def clean(am, value):
+    return "_invalid" if PATH_OR_ADDRESS.search(str(value)) else am.clean_id(value)
+
+
+def uncached(total, *cached):
+    """Input tokens that missed the cache, or None when no input was recorded."""
+    return None if total is None else max(0, num(total) - sum(map(num, cached)))
+
+
+def added(a, b):
+    return None if a is None and b is None else num(a) + num(b)
+
+
+def finite(v):
+    """Without the numbers a sum overflowed: the store refuses them."""
+    if not isinstance(v, dict):
+        return v
+    return {k: finite(x) for k, x in v.items() if not (isinstance(x, float) and not math.isfinite(x))}
 
 
 def obj(v):
@@ -67,7 +91,7 @@ class Session:
 
     def tool_call(self, name):
         if name:
-            self.tools[self.am.clean_id(name)] += 1
+            self.tools[clean(self.am, name)] += 1
 
     def command(self, command):
         """Count the git and gh outcomes of a command that succeeded."""
@@ -76,19 +100,20 @@ class Session:
             self.counts[kind] += bool(rx.search(command))
 
     def usage(self, model, calls=0, cost=0.0, **tokens):
-        name = self.am.clean_id(model) if model else "unknown"
+        name = clean(self.am, model) if model else "unknown"
         agg = self.models.setdefault(name, {})
         if calls:
             agg["calls"] = agg.get("calls", 0) + calls
         for k, v in tokens.items():
-            agg[k] = agg.get(k, 0) + num(v)
+            if v is not None:
+                agg[k] = agg.get(k, 0) + num(v)
         if num(cost):
             agg["cost_usd"] = round(agg.get("cost_usd", 0) + cost, 6)
             self.cost += cost
 
     def model(self, name):
         if name:
-            name = self.am.clean_id(name)
+            name = clean(self.am, name)
             self.models.setdefault(name, {})
             self.seq.append(name)
 
@@ -97,7 +122,7 @@ class Session:
         if not self.times:
             return None
         am = self.am
-        sid = am.clean_id(self.session_id)
+        sid = clean(am, self.session_id)
         if sid.startswith("_"):
             return None
         times = sorted(self.times)
@@ -117,9 +142,10 @@ class Session:
                 r["wait_human_s"] = round(wait)
         for key in ("entrypoint", "cli_version", "population"):
             if getattr(self, key):
-                r[key] = am.clean_id(getattr(self, key))
+                r[key] = clean(am, getattr(self, key))
         if isinstance(self.cwd, str) and self.cwd:
-            r["repo"], r["pipeline"] = am.locate(self.cwd)
+            repo, r["pipeline"] = am.locate(self.cwd)
+            r["repo"] = repo and clean(am, repo)
             r["cwd_hash"] = hashlib.sha256(self.cwd.encode(errors="replace")).hexdigest()[:12]
         for k in self.records:
             if k == "tools":
@@ -136,11 +162,11 @@ class Session:
         for agg in self.models.values():
             tok.update({k: agg.get(k, 0) for k in USAGE})
         denom = tok["input"] + tok["cache_read"] + tok["cache_write"]
-        if denom:
+        if denom and math.isfinite(denom):
             r["cache_read_share"] = round(tok["cache_read"] / denom, 4)
         if self.seq:
             r["model_switches"] = sum(1 for a, b in zip(self.seq, self.seq[1:]) if a != b)
-        return r
+        return finite(r)
 
 
 # ── Sources ──────────────────────────────────────────────────────────────────
@@ -174,7 +200,11 @@ def read_json(path):
 
 
 def open_db(path):
-    return sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro", uri=True, timeout=10)
+    # Reading an idle write-ahead-log database creates its side files, which
+    # then stay. With no log there is no writer, so it can be read as a plain
+    # file; with one, the files exist and the log holds the newest commits.
+    idle = "" if Path(f"{path}-wal").exists() else "&immutable=1"
+    return sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro{idle}", uri=True, timeout=10)
 
 
 def tables(db):
@@ -201,12 +231,14 @@ def codex_session(am, path):
     s = Session(am, "codex", Path(path).stem,
                 ("prompts", "interrupts", "compactions", "tool_errors", "api_errors", "rate_limits",
                  "commits", "pushes", "prs_created", "tools", "mcp", "bad_lines"))
-    model, previous = None, None
+    model, previous, named = None, None, False
     for d in jsonl(path, s):
         kind, p = d.get("type"), obj(d.get("payload"))
         sub = p.get("type")
         ts = s.time(d.get("timestamp"))
-        if kind == "session_meta":
+        if kind == "session_meta" and not named:
+            # A later one describes the thread this one was forked from.
+            named = True
             s.session_id = p.get("id") or s.session_id
             s.cwd, s.cli_version = p.get("cwd"), p.get("cli_version")
             origin = text(p.get("originator"))
@@ -235,8 +267,8 @@ def codex_session(am, path):
             if previous is not None and num(total.get("total_tokens")) >= num(previous.get("total_tokens")):
                 u = {k: num(v) - num(previous.get(k)) for k, v in total.items() if isinstance(v, (int, float))}
             previous = total
-            cached, written = num(u.get("cached_input_tokens")), num(u.get("cache_write_input_tokens"))
-            s.usage(model, calls=1, input=max(0, num(u.get("input_tokens")) - cached - written),
+            cached, written = u.get("cached_input_tokens"), u.get("cache_write_input_tokens")
+            s.usage(model, calls=1, input=uncached(u.get("input_tokens"), cached, written),
                     output=u.get("output_tokens"), cache_read=cached, cache_write=written)
         elif sub == "item_completed":
             item = obj(p.get("item"))
@@ -250,7 +282,7 @@ def codex_session(am, path):
                     s.command(item.get("command"))
             elif what == "McpToolCall":
                 if item.get("server"):
-                    s.mcp[am.clean_id(item["server"])] += 1
+                    s.mcp[clean(am, item["server"])] += 1
                 s.counts["tool_errors"] += item.get("status") == "failed"
     return s
 
@@ -271,14 +303,17 @@ def codex(am, home, cutoff):
 # ── Grok ─────────────────────────────────────────────────────────────────────
 
 def grok_session(am, d):
-    s = Session(am, "grok", d.name,
-                ("prompts", "interrupts", "tool_errors", "api_errors", "rate_limits",
-                 "commits", "pushes", "prs_created", "tools", "mcp", "bad_lines"))
+    events, updates = d / "events.jsonl", d / "updates.jsonl"
+    s = Session(am, "grok", d.name)
+    # Each log is the only record of its own counters.
+    if events.is_file():
+        s.records |= {"interrupts", "tool_errors", "api_errors", "tools", "mcp", "bad_lines"}
+    if updates.is_file():
+        s.records |= {"prompts", "rate_limits", "commits", "pushes", "prs_created", "bad_lines"}
     summary = read_json(d / "summary.json")
     s.cwd = obj(summary.get("info")).get("cwd")
     s.time(summary.get("created_at"))
     s.population = "scripted" if summary.get("session_kind") == "headless" else "interactive"
-    events = d / "events.jsonl"
     for e in jsonl(events, s) if events.is_file() else ():
         kind = e.get("type")
         s.time(e.get("ts"))
@@ -287,14 +322,13 @@ def grok_session(am, d):
         elif kind == "tool_completed":
             s.counts["tool_errors"] += e.get("outcome") == "error"
         elif kind == "mcp_tool_call_started" and e.get("server_name"):
-            s.mcp[am.clean_id(e["server_name"])] += 1
+            s.mcp[clean(am, e["server_name"])] += 1
         elif kind == "turn_started":
             s.model(e.get("model_id"))
         elif kind == "turn_ended":
             s.counts["api_errors"] += e.get("outcome") == "error"
             s.counts["interrupts"] += e.get("outcome") == "cancelled"
     prompts, commands, turns = set(), {}, []
-    updates = d / "updates.jsonl"
     for line in jsonl(updates, s) if updates.is_file() else ():
         params = obj(line.get("params"))
         u = obj(params.get("update"))
@@ -320,10 +354,10 @@ def grok_session(am, d):
     for usage in [total] if total else turns:
         for model, u in obj(usage.get("modelUsage")).items():
             u = obj(u)
-            cached, written = num(u.get("cachedReadTokens")), num(u.get("cacheCreationTokens"))
+            cached, written = u.get("cachedReadTokens"), u.get("cacheCreationTokens")
             s.usage(model, calls=num(u.get("modelCalls")),
                     cost=num(u.get("costUsdTicks")) / GROK_TICKS_PER_USD,
-                    input=max(0, num(u.get("inputTokens")) - cached - written),
+                    input=uncached(u.get("inputTokens"), cached, written),
                     output=u.get("outputTokens"), cache_read=cached, cache_write=written)
     signals = read_json(d / "signals.json")
     if "compactionCount" in signals:
@@ -352,7 +386,7 @@ def opencode_tool(s, name, state):
 def opencode_usage(s, model, tokens, calls):
     cache = obj(tokens.get("cache"))
     s.usage(model, calls=calls, input=tokens.get("input"),
-            output=num(tokens.get("output")) + num(tokens.get("reasoning")),
+            output=added(tokens.get("output"), tokens.get("reasoning")),
             cache_read=cache.get("read"), cache_write=cache.get("write"))
 
 
@@ -419,7 +453,7 @@ def opencode_session(am, path, table, sid):
         # compaction, so the difference goes to the session's model.
         columns = {"input": "tokens_input", "output": "tokens_output", "reasoning": "tokens_reasoning",
                    "read": "tokens_cache_read", "write": "tokens_cache_write"}
-        rest = {k: max(0, num(r.get(c)) - seen[k]) for k, c in columns.items()}
+        rest = {k: max(0, num(r[c]) - seen[k]) for k, c in columns.items() if r.get(c) is not None}
         if any(rest.values()):
             model = load_json(r.get("model")).get("id") or (s.seq[-1] if s.seq else None)
             opencode_usage(s, model, {**rest, "cache": rest}, 0)
@@ -509,7 +543,7 @@ def antigravity_session(am, path):
                 s.counts["tool_errors"] += status == STEP_ERROR
                 parts = name.split("_", 2)
                 if parts[0] == "mcp" and len(parts) == 3:
-                    s.mcp[am.clean_id(parts[1])] += 1
+                    s.mcp[clean(am, parts[1])] += 1
         for (raw,) in db.execute("select data from gen_metadata order by idx"):
             try:
                 gen = proto(proto(raw).get(1))
@@ -627,7 +661,7 @@ def pi(am, home, cutoff):
 
 # ── Muse ─────────────────────────────────────────────────────────────────────
 
-def muse_models(home):
+def muse_models(am, home):
     path = home / ".local/share/muse/session-index.db"
     if not path.is_file():
         return {}
@@ -637,7 +671,8 @@ def muse_models(home):
             return dict(db.execute("select session_id, model_id from sessions"))
         finally:
             db.close()
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        am.log(f"skipped muse model index: {type(e).__name__}")
         return {}
 
 
@@ -662,7 +697,7 @@ def muse_session(am, path, models):
 
 
 def muse(am, home, cutoff):
-    models = muse_models(home)
+    models = muse_models(am, home)
     for path in sorted((home / ".local/share/muse/sessions").glob("*/*/*/*/session.jsonl")):
         if newest(path) >= cutoff:
             yield path.parent.name, lambda path=path: [muse_session(am, path, models)]
@@ -690,52 +725,6 @@ def qwen(am, home, cutoff):
     for path in sorted((home / ".qwen/projects").glob("*/chats/*.jsonl")):
         if newest(path) >= cutoff:
             yield path.name, lambda path=path: [qwen_session(am, path)]
-
-
-# ── Aider ────────────────────────────────────────────────────────────────────
-
-AIDER_START = re.compile(r"# aider chat started at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s*$")
-AIDER_MODEL = re.compile(r"> (?:Main model|Model): (\S+)")
-AIDER_TOKENS = re.compile(r"> Tokens: ([\d.]+[kM]?) sent, (?:.*?, )?([\d.]+[kM]?) received\.(?: Cost: \$([\d.]+) message)?")
-
-
-def count_of(s):
-    scale = {"k": 1e3, "M": 1e6}.get(s[-1:])
-    return round(float(s[:-1]) * scale) if scale else round(float(s))
-
-
-def aider_sessions(am, path):
-    """One history file holds every session run in its directory. Aider writes
-    only the start time, in local time, and rounded token counts."""
-    out, s, model, in_prompt = [], None, None, False
-    with open(path, errors="replace") as fh:
-        for line in fh:
-            start = AIDER_START.match(line)
-            if start:
-                sid = hashlib.sha256(f"{path}\n{start[1]}".encode()).hexdigest()[:16]
-                s = Session(am, "aider", sid, ("prompts",))
-                s.time(dt.datetime.fromisoformat(start[1]).astimezone().timestamp())
-                s.cwd, model, in_prompt = str(path.parent), None, False
-                out.append(s)
-            elif s:
-                if line.startswith("#### "):
-                    # A prompt of several lines is one block of these.
-                    s.counts["prompts"] += not in_prompt
-                in_prompt = line.startswith("#### ")
-                if found := AIDER_MODEL.match(line):
-                    model = found[1]
-                    s.model(model)
-                elif found := AIDER_TOKENS.match(line):
-                    s.usage(model, calls=1, cost=float(found[3] or 0),
-                            input=count_of(found[1]), output=count_of(found[2]))
-    return out
-
-
-def aider(am, home, cutoff):
-    name = ".aider.chat.history.md"
-    for path in sorted([*home.glob(name), *home.glob(f"projects/*/*/{name}")]):
-        if newest(path) >= cutoff:
-            yield path.parent.name, lambda path=path: aider_sessions(am, path)
 
 
 # ── Copilot Chat ─────────────────────────────────────────────────────────────
@@ -778,7 +767,7 @@ def copilot(am, home, cutoff):
         yield sid, lambda sid=sid: copilot_session(am, path, sid)
 
 
-SOURCES = (codex, grok, opencode, antigravity, cursor, pi, muse, qwen, aider, copilot)
+SOURCES = (codex, grok, opencode, antigravity, cursor, pi, muse, qwen, copilot)
 
 
 def collect(am, home, since_days):
@@ -792,12 +781,30 @@ def collect(am, home, since_days):
         try:
             for name, parse in source(am, home, cutoff):
                 if parse is None:
-                    am.log(f"skipped {tool} session {am.clean_id(name)}: unreadable format")
+                    am.log(f"skipped {tool} session {clean(am, name)}: unreadable format")
                     continue
                 try:
                     rows += [r for r in (s.row() for s in parse()) if r]
+                except sqlite3.Error as e:
+                    if tool in SHARED_STORES:
+                        am.log(f"skipped {tool}: {type(e).__name__}")
+                        break
+                    am.log(f"skipped {tool} session {clean(am, name)}: {type(e).__name__}")
                 except Exception as e:
-                    am.log(f"skipped {tool} session {am.clean_id(name)}: {type(e).__name__}")
+                    am.log(f"skipped {tool} session {clean(am, name)}: {type(e).__name__}")
         except Exception as e:
             am.log(f"skipped {tool}: {type(e).__name__}")
-    return rows
+    return one_per_session(rows)
+
+
+def one_per_session(rows):
+    """A session can be kept in two places. Taking both would replace its row
+    with the other copy's on every run, so the fullest one stands."""
+    def fullness(r):
+        return (r.get("ended_at") or r["started_at"], r.get("prompts", 0), sum(r.get("tools", {}).values()),
+                json.dumps(r, sort_keys=True))
+
+    best = {}
+    for r in sorted(rows, key=fullness):
+        best[r["tool"], r["session_id"]] = r
+    return list(best.values())

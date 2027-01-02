@@ -88,6 +88,7 @@ jsonl(".codex/sessions/2026/10/08/rollout-a.jsonl", [
     count(9, (1300, 600, 70), (300, 200, 20)),
     ev(10, "turn_aborted", reason=M),
     ev(11, "task_complete", last_agent_message=M, error={"message": M, "codex_error_info": "usage_limit_exceeded"}),
+    {"timestamp": stamp(12), "type": "session_meta", "payload": {"id": "cdx-parent", "cwd": "/x", "originator": "codex_exec"}},
     "{ broken " + M,
 ])
 
@@ -218,6 +219,47 @@ jsonl(".qwen/projects/-x/chats/qw-1.jsonl", [
         "event.name": "qwen-code.api_error", "model": BAD, "error_message": M, "auth_type": MAIL}}},
 ])
 
+# The same Cursor session in both places, the chats copy holding less.
+db(".cursor/chats/x/cur-1/store.db", "create table meta (key text, value text); create table blobs (id text, data blob);",
+   meta=[("0", json.dumps({"createdAt": T * 1000}))], blobs=[("0", json.dumps(blobs[0]).encode())])
+
+# Sessions that recorded less than their tool can.
+put(".grok/sessions/%2Fx/grk-2/summary.json", {"info": {"id": "grk-2"}, "created_at": stamp(0)})
+jsonl(".pi/agent/sessions/--x--/pi-2.jsonl", [
+    {"type": "session", "id": "pi-2", "timestamp": stamp(0)},
+    msg(1, role="assistant", model="pi-model", content=[]),
+])
+huge = {"input": 1e308, "output": 1, "cost": {"total": 1e308}}
+jsonl(".pi/agent/sessions/--x--/pi-3.jsonl", [
+    {"type": "session", "id": "pi-3", "timestamp": stamp(0)},
+    msg(1, role="assistant", model="pi-model", usage=huge, content=[]),
+    msg(2, role="assistant", model="pi-model", usage=huge, content=[]),
+])
+# Identifier-shaped strings that are a path or an address.
+jsonl(".pi/agent/sessions/--x--/pi-4.jsonl", [
+    {"type": "session", "id": "pi-4", "timestamp": stamp(0)},
+    msg(1, role="assistant", model="joe@corp.com", content=[
+        {"type": "toolCall", "id": "a", "name": "/home/u/x/.env"}, {"type": "toolCall", "id": "b", "name": "~/x/.env"},
+        {"type": "toolCall", "id": "c", "name": "@scope/tool"}]),
+])
+
+# Write-ahead-log databases: one closed cleanly, one whose writer still has
+# its last commit only in the log.
+def wal(rel):
+    c = sqlite3.connect(path(rel))
+    c.execute("pragma journal_mode=wal")
+    c.execute("create table meta (key text, value text)")
+    c.execute("create table blobs (id text, data blob)")
+    c.execute("insert into meta values ('0', ?)", (json.dumps({"createdAt": T * 1000}),))
+    c.commit()
+    return c
+wal(".cursor/acp-sessions/cur-idle/store.db").close()
+live = wal(".cursor/acp-sessions/cur-live/store.db")
+live.execute("pragma wal_checkpoint(truncate)")
+live.execute("insert into blobs values ('1', ?)", (json.dumps(
+    {"role": "assistant", "content": [{"type": "tool-call", "toolName": "Grep"}]}).encode(),))
+live.commit()
+
 # Aider
 put(".aider.chat.history.md", "\n".join([
     "", "# aider chat started at 2026-10-08 10:00:00", "", f"> {M}", "> Model: aider-model with diff",
@@ -235,6 +277,8 @@ put(".local/share/muse/sessions/2026/10/08/muse-2/session.jsonl", M + " not json
 put(".cursor/chats/x/cur-bad/store.db", M + " not a database")
 put(".grok/sessions/%2Fx/grk-bad/summary.json", M)
 put(".codex/sessions/2026/10/08/rollout-z.jsonl.zst", M)
+sys.stdout.flush()
+os._exit(0)  # leaves the live writer's log behind, as a running tool would
 PY
 
 out="$tmp/out" err="$tmp/err"
@@ -242,6 +286,8 @@ out="$tmp/out" err="$tmp/err"
 ! grep -rq LEAKMARK "$tmp/store" "$out" "$err" || fail "free text leaked" "$(grep -r LEAKMARK "$tmp/store" "$out" "$err")"
 grep -q "skipped cursor session cur-bad: DatabaseError" "$err" || fail "a broken database is not reported" "$(cat "$err")"
 grep -q "skipped codex session rollout-z.jsonl.zst" "$err" || fail "a compressed rollout is not reported" "$(cat "$err")"
+idle="$fx/.cursor/acp-sessions/cur-idle"
+[ "$(ls "$idle")" = store.db ] || fail "reading an idle database left files beside it" "$(ls "$idle")"
 
 python3 - "$tmp/store" <<'PY' || fail "tool rows are wrong" "$(cat "$tmp"/store/sessions/*.jsonl)"
 import glob, json, sys
@@ -286,11 +332,19 @@ has(row("pi", "pi-1"), prompts=1, interrupts=1, compactions=1, commits=1, cost_u
 has(row("muse", "muse-1"), prompts=1, api_errors=1, models={"main": {"muse-model": {}}})
 lacks(row("muse", "muse-1"), "tools", "cost_usd", "commits")
 has(row("qwen", "qw-1"), prompts=1, api_errors=1, cli_version="0.1.0")
-aider = [r for (t, _), r in rows.items() if t == "aider"]
-has(aider[0], prompts=1, cost_usd=0.02)
-has(aider[0]["models"]["main"]["aider-model"], input=2300, output=45)
+assert not [k for k in rows if k[0] == "aider"], "aider history cannot be parsed safely"
+has(row("cursor", "cur-live"), tools={"Grep": 1})
+lacks(row("grok", "grk-2"), "prompts", "interrupts", "tool_errors", "api_errors", "rate_limits", "commits",
+      "pushes", "prs_created", "tools", "mcp", "bad_lines", "compactions", "models", "cost_usd")
+has(row("pi", "pi-2"), models={"main": {"pi-model": {"calls": 1}}})
+lacks(row("pi", "pi-2"), "cost_usd", "cache_read_share")
+lacks(row("pi", "pi-3"), "cost_usd", "cache_read_share")
+has(row("pi", "pi-3")["models"]["main"]["pi-model"], calls=2, output=2)
+assert not {"input", "cost_usd"} & set(row("pi", "pi-3")["models"]["main"]["pi-model"])
+has(row("pi", "pi-4"), tools={"_invalid": 2, "@scope/tool": 1})
+assert list(row("pi", "pi-4")["models"]["main"]) == ["_invalid"]
 has(row("copilot", "cop-1"), prompts=1)
-assert len(rows) == 11, sorted(rows)
+assert len(rows) == 16, sorted(rows)
 PY
 
 # ── Readers stay Claude-only ──
@@ -307,6 +361,19 @@ assert load("agent-trends").load_sessions("2026-10") == []
 assert load("agent-propose").window_rows(lo, hi) == []
 assert load("agent-label").window_sessions(30) == []
 PY
+
+# A shared store that stops reading part-way is one line, not one per session.
+mkdir -p "$tmp/broken/.local/share/opencode"
+python3 - "$tmp/broken/.local/share/opencode/opencode.db" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("create table session_v2 (id text, time_updated int)")
+c.executemany("insert into session_v2 values (?, ?)", [(f"ses_{i}", 1791453600000) for i in range(3)])
+c.commit()
+PY
+HOME="$tmp/broken" "$metrics" collect --dry-run --no-enrich --no-claude >"$out" 2>"$err" ||
+    fail "a broken store failed the run" "$(cat "$out" "$err")"
+[ "$(grep -c "skipped opencode" "$err")" = 1 ] || fail "a broken store is not one line" "$(cat "$err")"
 
 # A second run changes nothing, and --no-claude leaves transcripts alone.
 mkdir -p "$fx/.claude/projects/-a"

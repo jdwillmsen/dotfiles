@@ -90,8 +90,8 @@ totals. Splitting by tool is for a reader that asks for it.
 A counter a tool does not record is **absent**, never 0. A field name means the
 same as in a Claude row, except that cache writes are one `cache_write` count
 (no 5-minute and 1-hour split) and `cost_usd` is only a cost the tool itself
-recorded. Nothing is priced from `pricing.json`. Every row has `session_id`,
-`started_at` and `prompts`.
+recorded. Nothing is priced from `pricing.json`. Every row has `session_id` and
+`started_at`.
 
 | `tool` | History read | Recorded | Not recorded |
 |---|---|---|---|
@@ -103,7 +103,6 @@ recorded. Nothing is priced from `pricing.json`. Every row has `session_id`,
 | `cursor` | `store.db` under `~/.cursor/acp-sessions` and `chats` | prompts, tool names, start time | end time, model, tokens, tool failures |
 | `muse` | `~/.local/share/muse/sessions` | times, prompts, model, failed model calls | tokens, tools |
 | `qwen` | `~/.qwen/projects/*/chats` | times, prompts, model, failed model calls | tokens, tools |
-| `aider` | `.aider.chat.history.md` in `~` and `~/projects/*/*` | start time, prompts, model, rounded tokens, cost | end time, tools |
 | `copilot` | VS Code Copilot Chat's `session-store.db` | times, prompts | model, tokens, tools |
 
 - Muse and Qwen had no session with a model reply when their parsers were
@@ -117,22 +116,48 @@ recorded. Nothing is priced from `pricing.json`. Every row has `session_id`,
 - A Cursor session that never sent a message has no `store.db` and no row.
 - **No readable history:** the Copilot CLI (`~/.copilot` holds only process
   logs). The other directories under `~/.gemini` hold no conversation.
+- **Not collected:** Aider. `.aider.chat.history.md` writes answers unescaped,
+  so a line quoted in one reads as a model name or a token count.
 - **Not collected:** Claude Code under another config directory
   (`~/.claude-*`).
 - A file or database that cannot be read is skipped with one line naming the
-  tool and the error type. SQLite stores are opened read-only.
+  tool and the error type. SQLite stores are opened read-only, and one with no
+  write-ahead log as an immutable file, so that reading creates nothing beside
+  it.
 
-The same [identifier filter](#what-a-row-holds) applies to every string. No
-title, prompt, answer, command, path or account column reaches a row.
+The same [identifier filter](#what-a-row-holds) applies to every string, and
+for these tools a value that starts with `/` or `~` or looks like an email
+address is also stored as `_invalid`. No title, prompt, answer, command, path or
+account column reaches a row.
 
-To fill in the history once, without touching Claude Code rows:
+### Rolling out `tool`
 
-```sh
-agent-metrics collect --no-claude --since 2000 --no-enrich
-```
+A version of `agent-metrics` from before `tool` cannot share a store with these
+rows: its `budget check` exits 2 on them, and it matches rows by session id
+alone. A normal run also adds `"tool":"claude"` to the Claude rows it rescans.
+So update every box that shares the store at once:
 
-A version of `agent-metrics` from before `tool` cannot total a store that holds
-these rows, so update the reporting host before any box pushes them.
+1. On every box, stop the timers that run `collect`, and let a running one
+   finish. `agent-report@.service` collects first, so its timers count:
+
+   ```sh
+   systemctl --user stop agent-metrics-collect.timer 'agent-report-*.timer' 'agent-propose-*.timer'
+   ```
+2. Run `chezmoi apply` on every box, then check that it restarted none of them
+   (`systemctl --user list-timers 'agent-*'`).
+3. Start them again on every box (`agent-report-*` and `agent-propose-*` run on
+   the reporting host only):
+
+   ```sh
+   systemctl --user start agent-metrics-collect.timer
+   systemctl --user start agent-report-{daily,weekly,biweekly,monthly,quarterly,yearly}.timer
+   systemctl --user start agent-propose-{daily,weekly,monthly}.timer
+   ```
+4. From the reporting host, fill in the history without touching Claude rows:
+
+   ```sh
+   agent-metrics collect --no-claude --since 2000 --no-enrich
+   ```
 
 ## Quota log
 

@@ -1040,12 +1040,13 @@ def collect(args):
             skipped += 1
         else:
             rows.append(row)
-    others = tool_rows(args.since)
+    others, others_skipped = tool_rows(args.since)
     rows += others
     written, unchanged = upsert(rows, write=not args.dry_run)
     enrich = "skipped" if args.dry_run or args.no_enrich else enrich_outcomes()
     out = {"files_scanned": len(sessions), "sessions_written": written, "sessions_unchanged": unchanged,
            "tool_sessions": dict(sorted(Counter(r["tool"] for r in others).items())) or "none",
+           "tool_sessions_skipped": others_skipped,
            "files_skipped": skipped, "quota_hours_added": rollup_quota(write=not args.dry_run),
            "provider_hours_added": rollup_providers(write=not args.dry_run),
            "delivery_rows_added": mirror_delivery(write=not args.dry_run), "eval_enrich": enrich,

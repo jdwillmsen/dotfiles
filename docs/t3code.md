@@ -216,6 +216,7 @@ bare binary name, except Antigravity's ACP server, which T3 downloads and runs
 from its own tools directory. It sells nothing and stores no
 credential of its own: every CLI below is installed and authenticated
 separately, and the harness only launches what is already working.
+Prices and usage limits for those CLIs are in [`t3-provider-pricing-research.md`](t3-provider-pricing-research.md).
 
 | Provider | Binary | Installed by | Sign-in |
 |---|---|---|---|

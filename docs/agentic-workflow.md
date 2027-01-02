@@ -40,6 +40,7 @@ manual step on a new machine.
 | **caveman** | Token-efficient output mode, off by default; `/caveman` turns it on for a session. | `claudePlugins` marketplace install; default mode `off` in `dot_config/caveman/config.json` (and the `AppData/Roaming` copy on Windows) |
 | **design-brief** | Product brief (`PRODUCT.md`) and design brief with tokens (`DESIGN.md`) before UI work, a mode per surface (persuade / operate / read / experience), a short banned AI-slop list, and before/after screenshots from a real browser on the PR. Ideas adapted from impeccable and T3 Code's verify rule; no scripts or hooks. | Hand-written and vendored in `private_dot_claude/skills/design-brief/` |
 | **babysit-pr, modernize, takeover, catch-up** | PR and old-work follow-through, adapted from Theo's tstack to the delivery rules; the other six tstack skills are left out. See [tstack-skills.md](tstack-skills.md). | Hand-maintained in `private_dot_claude/skills/`, rendered into `private_dot_codex/skills/` |
+| **visual-explainer** | A decision, plan, before/after or status as one HTML picture, from a JSON file. One standard-library script, no network. | Hand-written in `private_dot_claude/skills/visual-explainer/`, rendered into the folders in [Where each tool loads visual-explainer](#where-each-tool-loads-visual-explainer) |
 
 ### Claude Code hooks
 
@@ -250,6 +251,30 @@ not infer the convention behind it.
 
 When Claude refuses requests altogether, `agent-pace` leaves its lanes out and
 [`claude-standin`](claude-standin.md) can put a Grok stand-in on safe work.
+
+## Where each tool loads visual-explainer
+
+Every tool T3 Code drives loads skills, so no `AGENTS.md` line points at this
+one. The source is `private_dot_claude/skills/visual-explainer/`;
+`dot_agents/skills/` and `private_dot_gemini/config/skills/` include it. There is no
+`~/.codex/skills` copy, because Codex reads `~/.agents/skills` and would list
+the skill twice. Listings were taken in a temporary `HOME` holding only these
+three folders, on 2027-01-02.
+
+| Tool | Loads it from | How proven |
+|---|---|---|
+| Claude Code | `~/.claude/skills` | `claude -p --output-format stream-json` lists it in the session's `skills` |
+| Codex 0.180.0 | `~/.agents/skills` | `codex debug prompt-input` |
+| Grok Build CLI 1.0.122 | `~/.agents/skills` (also reads `~/.claude/skills`, listed once) | `grok inspect --json` |
+| Cursor provider (cursor-agent 2026.12.23) | `~/.agents/skills` | Vendor [docs](https://cursor.com/docs/skills) (redirect to `docs.grok.com`) only: it has no offline skill listing |
+| OpenCode 2.7.0 | `~/.agents/skills` (also `~/.claude/skills`) | `GET /api/skill` on a temporary `opencode serve` |
+| Muse Code 1.5.5 | `~/.agents/skills` (its `~/.claude/skills` copy is reported shadowed) | `muse skills list` |
+| Pi 1.12.0 | `~/.agents/skills` | `get_commands` over `pi --mode rpc` |
+| Antigravity | `~/.gemini/config/skills` | Vendor [docs](https://antigravity.google/docs/skills/) only: T3 manages its server and no CLI is installed |
+
+claude.ai cannot read this machine. Build its upload with
+`python3 ~/.claude/skills/visual-explainer/render.py --zip <path>`: the same
+script, with the T3-only steps of `SKILL.md` swapped for `claude-ai.md`.
 
 ## Skill provisioning: three mechanisms, one source of truth
 

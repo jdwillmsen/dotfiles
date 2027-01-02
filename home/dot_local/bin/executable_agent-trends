@@ -106,7 +106,8 @@ def family(model_id):
 def load_sessions(lo_month):
     sessions = []
     for path in month_files("sessions", lo_month):
-        for sid, r in am.read_month(path).items():
+        for r in am.claude_rows(path):
+            sid = r["session_id"]
             ts = am.parse_ts(r["started_at"])
             if ts is None:
                 unreadable(path, f"session {sid} has started_at {r['started_at']!r}")

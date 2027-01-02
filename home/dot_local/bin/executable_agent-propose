@@ -313,7 +313,7 @@ def window_rows(lo, hi):
     rows = []
     for path in sorted((am.STORE / "sessions").glob("*.jsonl")):
         if lo[:7] <= path.stem <= hi[:7]:
-            rows += [r for r in am.read_month(path).values() if lo <= r["started_at"] < hi]
+            rows += [r for r in am.claude_rows(path) if lo <= r["started_at"] < hi]
     return rows
 
 

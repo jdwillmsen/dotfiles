@@ -344,7 +344,7 @@ def window_sessions(since_days):
         if not lo <= path.stem <= hi:
             continue
         labelled = read_labels(am.STORE / "labels" / path.name)
-        for r in am.read_month(path).values():
+        for r in am.claude_rows(path):
             t = am.parse_ts(r["started_at"])
             if t is not None and t >= cutoff:
                 found.append((r, r["session_id"] in labelled))

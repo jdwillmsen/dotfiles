@@ -198,7 +198,7 @@ def load_sessions(lo, hi):
     for path in sorted((am.STORE / "sessions").glob("*.jsonl")):
         if not lo[:7] <= path.stem <= hi[:7]:
             continue
-        for r in am.read_month(path).values():
+        for r in am.claude_rows(path):
             if lo <= r["started_at"] < hi:
                 check_row(r, path)
                 rows.append(r)

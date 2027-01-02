@@ -343,6 +343,40 @@ grep -q '"homepage": "kept"' "$tmp/profile/Profile 1/Preferences" || fail "other
 grep -q '"name": "work"' "$tmp/profile/Profile 1/Preferences" || fail "other profile settings must survive"
 run stop --force >/dev/null
 
+# Old tabs must not come back, whichever profile holds them; the logins must stay.
+for d in Default "Profile 1"; do
+    mkdir -p "$tmp/profile/$d/Sessions" "$tmp/profile/$d/Sessions_Encrypted"
+    touch "$tmp/profile/$d/Sessions/Session_1" "$tmp/profile/$d/Sessions_Encrypted/Session_1" "$tmp/profile/$d/Cookies"
+done
+# Each daemon runs in its own memory-capped scope, and its pid file still names it.
+cat >"$bin/systemd-run" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$tmp/systemd-run.log"
+while [ \$# -gt 0 ]; do
+    case "\$1" in --) shift; break ;; -p) shift 2 ;; -*) shift ;; *) break ;; esac
+done
+exec "\$@"
+EOF
+chmod +x "$bin/systemd-run"
+out="$(run start)"
+l1="$(lease "$out")"
+for d in Default "Profile 1"; do
+    [ ! -e "$tmp/profile/$d/Sessions" ] && [ ! -e "$tmp/profile/$d/Sessions_Encrypted" ] || fail "old tabs must be cleared in $d"
+    [ -e "$tmp/profile/$d/Cookies" ] || fail "clearing tabs must keep logins in $d"
+done
+for c in xvfb chrome vnc web; do
+    grep -q -- "MemoryMax=4G.*OOMPolicy=continue --unit=agent-browser-slot0-$c-[0-9]* -- " "$tmp/systemd-run.log" || fail "$c needs its own scope" "$(cat "$tmp/systemd-run.log")"
+done
+ps -p "$(cat "$tmp/run/chrome.pid")" -o args= | grep -q "^$bin/google-chrome --user-data-dir" || fail "the pid file must name chrome itself"
+# A later start finds the browser running and must leave its tabs alone.
+mkdir -p "$tmp/profile/Default/Sessions"
+l2="$(lease "$(run start)")"
+[ -e "$tmp/profile/Default/Sessions" ] || fail "a running browser's tabs must be left alone"
+run stop "$l2" >/dev/null
+out="$(run stop "$l1")"
+grep -q 'stopped: 4' <<<"$out" || fail "stop must end scoped daemons" "$out"
+rm "$bin/systemd-run"
+
 # No tailnet means no viewer at all: never fall back to another interface.
 printf '#!/usr/bin/env bash\nexit 1\n' >"$bin/tailscale"
 out="$(run start)" && fail "start without a tailnet address must fail" "$out"

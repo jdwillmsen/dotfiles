@@ -26,6 +26,7 @@ LIB_DIR="${AGENT_BROWSER_LIB:-$HOME/.local/share/agent-browser}"
 NOVNC_DIR="${AGENT_BROWSER_NOVNC_DIR:-/usr/share/novnc}"
 MAX_SLOTS="${AGENT_BROWSER_MAX_SLOTS:-4}"
 LEASE_TTL="${AGENT_BROWSER_LEASE_TTL:-7200}"  # seconds without use before a lease is stale
+MEMORY_MAX="${AGENT_BROWSER_MEMORY_MAX:-4G}"  # per component; a tab over it dies alone
 LEASES="$RUN_BASE/leases"
 COMPONENTS="xvfb chrome vnc web"
 
@@ -192,8 +193,17 @@ launch() {  # launch NAME CMD... ; detached, pid recorded
     # setsid: in the caller's process group, a timeout or job kill aimed at the
     # command that first started the browser took it down for every agent. A
     # background job is never a group leader, so setsid execs in place and $!
-    # stays the daemon's pid.
-    setsid "${@:2}" >"$RUN/$1.log" 2>&1 9>&- &
+    # stays the daemon's pid; systemd-run --scope execs in place too.
+    # Own scope: inside the calling agent's, the browser counted toward that
+    # agent's memory cap, and either one going over it killed both.
+    local scope=(systemd-run --user --scope --quiet --collect -p "MemoryMax=$MEMORY_MAX"
+        -p MemorySwapMax=256M -p OOMPolicy=continue)
+    if "${scope[@]}" -- true >/dev/null 2>&1 9>&-; then
+        scope+=(--unit="agent-browser-slot$SLOT-$1-$$" --)
+    else
+        scope=()
+    fi
+    setsid "${scope[@]}" "${@:2}" >"$RUN/$1.log" 2>&1 9>&- &
     echo $! >"$RUN/$1.pid"
 }
 
@@ -238,6 +248,13 @@ for path in paths:
 PY
 }
 
+# A synced Google account can carry "Continue where you left off", which reopened
+# every tab ever left behind at each start and filled the memory. Tabs belong to
+# leases, so nothing needs the old ones. Only while Chrome is down.
+forget_old_tabs() {
+    rm -rf "$PROFILE"/{Default,"Profile "*}/{Sessions,Sessions_Encrypted}
+}
+
 bring_up() {
     local ip
     for bin in Xvfb google-chrome x11vnc websockify curl flock pgrep setsid; do
@@ -251,6 +268,7 @@ bring_up() {
     alive chrome || {
         # A damaged profile is Chrome's to repair; it must not keep the browser down.
         no_password_prompts || echo "warning: could not turn off password saving in $PROFILE"
+        forget_old_tabs || echo "warning: could not clear old tabs in $PROFILE"
         # Background tabs must keep running at full speed: every lease but the
         # one in front is a background tab.
         # The basic password store keeps Chrome off the desktop keyring. With no

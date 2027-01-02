@@ -48,7 +48,14 @@ navigation or sign-out in slot 0 reaches every tab there). A slot does not isola
 account's data on the server: two agents editing one LinkedIn profile conflict in any slot.
 A slot's profile may be signed in to a different account from slot 0, so agents confirm the
 signed-in user before acting there. Otherwise share slot 0. Each Chrome costs roughly
-300-500 MB of memory.
+300-900 MB of memory.
+
+**Memory.** Each component runs in its own systemd scope (`agent-browser-slotN-*`), capped at
+4 GB (`AGENT_BROWSER_MEMORY_MAX`), so the browser no longer counts toward the cap of the agent
+that started it and neither takes the other down. Over the cap, tabs die one at a time.
+Chrome moves its own main process to an uncapped scope; its tabs stay under the cap. Without a
+user systemd, or with a cap value systemd rejects, all of it runs uncapped, as before. Each browser start also drops the tabs
+saved from last time: a synced "Continue where you left off" setting once reopened about 70.
 
 **Guard.** Agents kept bypassing leases with scripts that connect to `127.0.0.1:9222` and
 take a tab from `context.pages`, driving other agents' tabs and the human's login tab. The

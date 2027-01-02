@@ -19,10 +19,15 @@ USAGE = ("input", "output", "cache_read", "cache_write")
 GROK_TICKS_PER_USD = 1e10
 EARLIEST = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc).timestamp()
 LATEST = dt.datetime(2100, 1, 1, tzinfo=dt.timezone.utc).timestamp()
-# A path or an address passes `clean_id`, whose characters allow both.
-PATH_OR_ADDRESS = re.compile(r"^[/~]|[^\s/@]@[^\s/@]+\.[A-Za-z]{2,}")
+# Paths and addresses pass `clean_id`, whose characters allow both: a leading
+# `/`, `~`, `./`, `../`, drive letter or `file:`, or an address anywhere.
+PATH_OR_ADDRESS = re.compile(r"^(?:[/~]|\.{1,2}/|[A-Za-z]:[\\/]|(?i:file):)|[^\s/@]@[^\s/@]+\.[A-Za-z]{2,}")
 # Every session of these comes from one database.
 SHARED_STORES = ("opencode", "copilot")
+# The columns of an OpenCode session that are read. The others, such as the
+# title, are conversation.
+OPENCODE_SESSION = ("directory", "version", "parent_id", "model", "cost", "tokens_input", "tokens_output",
+                    "tokens_reasoning", "tokens_cache_read", "tokens_cache_write", "time_created")
 
 
 def num(v):
@@ -162,7 +167,8 @@ class Session:
         for agg in self.models.values():
             tok.update({k: agg.get(k, 0) for k in USAGE})
         denom = tok["input"] + tok["cache_read"] + tok["cache_write"]
-        if denom and math.isfinite(denom):
+        cached = any("cache_read" in agg or "cache_write" in agg for agg in self.models.values())
+        if cached and denom and math.isfinite(denom):
             r["cache_read_share"] = round(tok["cache_read"] / denom, 4)
         if self.seq:
             r["model_switches"] = sum(1 for a, b in zip(self.seq, self.seq[1:]) if a != b)
@@ -199,12 +205,25 @@ def read_json(path):
         return {}
 
 
+def wal_of(path):
+    # SQLite keeps the log beside the file a link points to.
+    return Path(f"{Path(path).resolve()}-wal")
+
+
 def open_db(path):
     # Reading an idle write-ahead-log database creates its side files, which
-    # then stay. With no log there is no writer, so it can be read as a plain
-    # file; with one, the files exist and the log holds the newest commits.
-    idle = "" if Path(f"{path}-wal").exists() else "&immutable=1"
-    return sqlite3.connect(f"file:{urllib.parse.quote(str(path))}?mode=ro{idle}", uri=True, timeout=10)
+    # then stay. `immutable` avoids that by ignoring locks and logs, so it is
+    # only for a database the header calls write-ahead-log and that has no log.
+    # Any other is read normally, and refuses while a writer holds it.
+    target = Path(path).resolve()
+    with open(target, "rb") as fh:
+        write_ahead = fh.read(19)[18:] == b"\x02"
+    idle = "&immutable=1" if write_ahead and not wal_of(target).exists() else ""
+    db = sqlite3.connect(f"file:{urllib.parse.quote(str(target))}?mode=ro{idle}", uri=True, timeout=10)
+    # Text that is not UTF-8 raises for the session that holds it. The default
+    # raises the same error class as a store that cannot be read at all.
+    db.text_factory = bytes.decode
+    return db
 
 
 def tables(db):
@@ -222,7 +241,7 @@ def newest(*paths):
 
 
 def db_newest(path):
-    return newest(path, f"{path}-wal")
+    return newest(path, wal_of(path))
 
 
 # ── Codex ────────────────────────────────────────────────────────────────────
@@ -450,10 +469,9 @@ def opencode_messages(s, db, table, sid):
 def opencode_session(am, path, table, sid):
     db = open_db(path)
     try:
-        db.row_factory = sqlite3.Row
-        r = db.execute(f"select * from {table} where id=?", (sid,)).fetchone()
-        r = {k: r[k] for k in r.keys()}
-        db.row_factory = None
+        have = {c[1] for c in db.execute(f"pragma table_info({table})")}
+        columns = [c for c in OPENCODE_SESSION if c in have]
+        r = dict(zip(columns, db.execute(f"select {','.join(columns)} from {table} where id=?", (sid,)).fetchone()))
         s = Session(am, "opencode", sid,
                     ("prompts", "compactions", "tool_errors", "api_errors",
                      "commits", "pushes", "prs_created", "tools", "bad_lines"))
@@ -486,12 +504,14 @@ def opencode(am, home, cutoff):
         # The newer table wins: it holds the migrated copy of an older session.
         for table in ("session", "session_v2"):
             if table in have:
-                for (sid,) in db.execute(f"select id from {table} where time_updated >= ?", (int(cutoff * 1000),)):
-                    found[sid] = table
+                # As bytes, so that one bad id cannot end the listing.
+                for (sid,) in db.execute(f"select cast(id as blob) from {table} where time_updated >= ?",
+                                         (int(cutoff * 1000),)):
+                    found[sid or b""] = table
     finally:
         db.close()
     for sid, table in sorted(found.items()):
-        yield sid, lambda sid=sid, table=table: opencode_session(am, path, table, sid)
+        yield sid.decode(errors="replace"), lambda sid=sid, table=table: opencode_session(am, path, table, sid.decode())
 
 
 # ── Antigravity ──────────────────────────────────────────────────────────────
@@ -613,10 +633,24 @@ def cursor_session(am, path):
     return s
 
 
+def fullest_copy(am, paths, cutoff):
+    """One of the places a session is kept. The window is applied after the
+    choice, so that --since never decides which copy makes the row."""
+    def fullness(found):
+        s, path = found
+        return s.counts["prompts"], max(s.times, default=0), sum(s.tools.values()), db_newest(path)
+
+    s, path = max(((cursor_session(am, p), p) for p in paths), key=fullness)
+    return [s] if db_newest(path) >= cutoff else []
+
+
 def cursor(am, home, cutoff):
+    copies = {}
     for path in sorted([*home.glob(".cursor/acp-sessions/*/store.db"), *home.glob(".cursor/chats/*/*/store.db")]):
-        if db_newest(path) >= cutoff:
-            yield path.parent.name, lambda path=path: [cursor_session(am, path)]
+        copies.setdefault(path.parent.name, []).append(path)
+    for sid, paths in copies.items():
+        if any(db_newest(p) >= cutoff for p in paths):
+            yield sid, lambda paths=paths: fullest_copy(am, paths, cutoff)
 
 
 # ── Pi ───────────────────────────────────────────────────────────────────────
@@ -681,7 +715,9 @@ def muse_models(am, home):
     try:
         db = open_db(path)
         try:
-            return dict(db.execute("select session_id, model_id from sessions"))
+            rows = db.execute("select cast(session_id as blob), cast(model_id as blob) from sessions")
+            return {(sid or b"").decode(errors="replace"): (model or b"").decode(errors="replace")
+                    for sid, model in rows}
         finally:
             db.close()
     except sqlite3.Error as e:
@@ -773,11 +809,11 @@ def copilot(am, home, cutoff):
         return
     db = open_db(path)
     try:
-        ids = [r[0] for r in db.execute("select id from sessions")]
+        ids = [r[0] or b"" for r in db.execute("select cast(id as blob) from sessions")]
     finally:
         db.close()
     for sid in ids:
-        yield sid, lambda sid=sid: copilot_session(am, path, sid)
+        yield sid.decode(errors="replace"), lambda sid=sid: copilot_session(am, path, sid.decode())
 
 
 SOURCES = (codex, grok, opencode, antigravity, cursor, pi, muse, qwen, copilot)
@@ -786,15 +822,17 @@ SOURCES = (codex, grok, opencode, antigravity, cursor, pi, muse, qwen, copilot)
 def collect(am, home, since_days):
     """Rows of every session changed inside the window. Nothing here may fail
     the run. A log line names the tool and the error type only: an error's
-    message can quote the file."""
+    message can quote the file. Returns the rows and how many sessions were
+    skipped."""
     cutoff = am.now().timestamp() - since_days * 86400
-    rows = []
+    rows, skipped = [], 0
     for source in SOURCES:
         tool = source.__name__
         try:
             for name, parse in source(am, home, cutoff):
                 if parse is None:
                     am.log(f"skipped {tool} session {clean(am, name)}: unreadable format")
+                    skipped += 1
                     continue
                 try:
                     rows += [r for r in (s.row() for s in parse()) if r]
@@ -803,18 +841,20 @@ def collect(am, home, since_days):
                         am.log(f"skipped {tool}: {type(e).__name__}")
                         break
                     am.log(f"skipped {tool} session {clean(am, name)}: {type(e).__name__}")
+                    skipped += 1
                 except Exception as e:
                     am.log(f"skipped {tool} session {clean(am, name)}: {type(e).__name__}")
+                    skipped += 1
         except Exception as e:
             am.log(f"skipped {tool}: {type(e).__name__}")
-    return one_per_session(rows)
+    return one_per_session(rows), skipped
 
 
 def one_per_session(rows):
     """A session can be kept in two places. Taking both would replace its row
     with the other copy's on every run, so the fullest one stands."""
     def fullness(r):
-        return (r.get("ended_at") or r["started_at"], r.get("prompts", 0), sum(r.get("tools", {}).values()),
+        return (r.get("prompts", 0), r.get("ended_at") or r["started_at"], sum(r.get("tools", {}).values()),
                 json.dumps(r, sort_keys=True))
 
     best = {}

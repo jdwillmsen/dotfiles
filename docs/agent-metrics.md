@@ -120,14 +120,18 @@ recorded. Nothing is priced from `pricing.json`. Every row has `session_id` and
   so a line quoted in one reads as a model name or a token count.
 - **Not collected:** Claude Code under another config directory
   (`~/.claude-*`).
-- A file or database that cannot be read is skipped with one line naming the
-  tool and the error type. SQLite stores are opened read-only, and one with no
-  write-ahead log as an immutable file, so that reading creates nothing beside
-  it.
+- A session that cannot be read, such as one holding text that is not UTF-8,
+  is skipped with one line naming the tool and the error type, and counted in
+  `tool_sessions_skipped`. A database that cannot be read at all, or that a
+  writer has locked, is one line and no rows.
+- SQLite stores are opened read-only. A write-ahead-log database with no log is
+  read as an immutable file, so that reading creates nothing beside it.
 
 The same [identifier filter](#what-a-row-holds) applies to every string, and
-for these tools a value that starts with `/` or `~` or looks like an email
-address is also stored as `_invalid`. No title, prompt, answer, command, path or
+for these tools a value is also stored as `_invalid` when it looks like an email
+address or starts like a path or file URL (`/`, `~`, `./`, `../`, a drive
+letter or `file:`). A relative path with no such mark, such as `home/u/.env`,
+cannot be told from a model name like `vendor/model` and is kept. No title, prompt, answer, command, path or
 account column reaches a row.
 
 ### Rolling out `tool`

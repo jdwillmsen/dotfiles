@@ -247,7 +247,13 @@ jsonl(".pi/agent/sessions/--x--/pi-4.jsonl", [
     {"type": "session", "id": "pi-4", "timestamp": stamp(0)},
     msg(1, role="assistant", model="joe@corp.com", content=[
         {"type": "toolCall", "id": "a", "name": "/home/u/x/.env"}, {"type": "toolCall", "id": "b", "name": "~/x/.env"},
-        {"type": "toolCall", "id": "c", "name": "@scope/tool"}]),
+        {"type": "toolCall", "id": "c", "name": "@scope/tool"}]
+        + [{"type": "toolCall", "id": n, "name": n} for n in
+           ("C:/Users/u/.env", "file:/home/u/.env", "FILE:x/.env", "./x/.env", "../x/.env")]),
+])
+jsonl(".pi/agent/sessions/--x--/pi-5.jsonl", [
+    {"type": "session", "id": "pi-5", "timestamp": stamp(0)},
+    msg(1, role="assistant", model="pi-model", usage={"input": 5, "output": 6}, content=[]),
 ])
 
 # Write-ahead-log databases: one closed cleanly, one whose writer still has
@@ -267,6 +273,13 @@ live.execute("insert into blobs values ('1', ?)", (json.dumps(
     {"role": "assistant", "content": [{"type": "tool-call", "toolName": "Grep"}]}).encode(),))
 live.commit()
 
+linked = wal("elsewhere/cur-link.db")
+linked.execute("pragma wal_checkpoint(truncate)")
+linked.execute("insert into blobs values ('1', ?)", (json.dumps(
+    {"role": "assistant", "content": [{"type": "tool-call", "toolName": "Glob"}]}).encode(),))
+linked.commit()
+os.symlink(os.path.join(fx, "elsewhere/cur-link.db"), path(".cursor/acp-sessions/cur-link/store.db"))
+
 # Aider
 put(".aider.chat.history.md", "\n".join([
     "", "# aider chat started at 2026-10-08 10:00:00", "", f"> {M}", "> Model: aider-model with diff",
@@ -284,6 +297,21 @@ put(".local/share/muse/sessions/2026/10/08/muse-2/session.jsonl", M + " not json
 put(".cursor/chats/x/cur-bad/store.db", M + " not a database")
 put(".grok/sessions/%2Fx/grk-bad/summary.json", M)
 put(".codex/sessions/2026/10/08/rollout-z.jsonl.zst", M)
+def spoil(rel, *statements):
+    c = sqlite3.connect(path(rel))
+    for s in statements:
+        c.execute(s)
+    c.commit()
+    c.close()
+bad = "cast(x'ff4c' as text)"
+spoil(".vscode-server/data/User/globalStorage/github.copilot-chat/session-store.db",
+      f"insert into sessions values ('cop-badcwd', {bad}, 'b', 's', '{stamp(0)}', '{stamp(9)}')",
+      f"insert into sessions values ({bad}, '/x', 'b', 's', '{stamp(0)}', '{stamp(9)}')")
+copied = ("insert into session_v2 select {}, {}, {}, version, parent_id, model, cost, tokens_input, tokens_output,"
+          " tokens_reasoning, tokens_cache_read, tokens_cache_write, time_created, time_updated from session"
+          " where id='ses_old'")
+spoil(".local/share/opencode/opencode.db", copied.format("'ses_badtitle'", "directory", bad),
+      copied.format("'ses_badcwd'", bad, "title"))
 sys.stdout.flush()
 os._exit(0)  # leaves the live writer's log behind, as a running tool would
 PY
@@ -293,6 +321,8 @@ out="$tmp/out" err="$tmp/err"
 ! grep -rq LEAKMARK "$tmp/store" "$out" "$err" || fail "free text leaked" "$(grep -r LEAKMARK "$tmp/store" "$out" "$err")"
 grep -q "skipped cursor session cur-bad: DatabaseError" "$err" || fail "a broken database is not reported" "$(cat "$err")"
 grep -q "skipped codex session rollout-z.jsonl.zst" "$err" || fail "a compressed rollout is not reported" "$(cat "$err")"
+grep -q "^tool_sessions_skipped: 5" "$out" || fail "skipped sessions are not counted" "$(cat "$out" "$err")"
+! grep -qE "skipped (copilot|opencode):" "$err" || fail "one undecodable session hid its store" "$(cat "$err")"
 idle="$fx/.cursor/acp-sessions/cur-idle"
 [ "$(ls "$idle")" = store.db ] || fail "reading an idle database left files beside it" "$(ls "$idle")"
 
@@ -352,10 +382,13 @@ lacks(row("pi", "pi-2"), "cost_usd", "cache_read_share")
 lacks(row("pi", "pi-3"), "cost_usd", "cache_read_share")
 has(row("pi", "pi-3")["models"]["main"]["pi-model"], calls=2, output=2)
 assert not {"input", "cost_usd"} & set(row("pi", "pi-3")["models"]["main"]["pi-model"])
-has(row("pi", "pi-4"), tools={"_invalid": 2, "@scope/tool": 1})
+has(row("pi", "pi-4"), tools={"_invalid": 7, "@scope/tool": 1})
+lacks(row("pi", "pi-5"), "cache_read_share")
+has(row("cursor", "cur-link"), tools={"Glob": 1})
+has(row("opencode", "ses_badtitle"), tools={})
 assert list(row("pi", "pi-4")["models"]["main"]) == ["_invalid"]
 has(row("copilot", "cop-1"), prompts=1)
-assert len(rows) == 17, sorted(rows)
+assert len(rows) == 20, sorted(rows)
 PY
 
 # ── Readers stay Claude-only ──
@@ -385,6 +418,59 @@ PY
 HOME="$tmp/broken" "$metrics" collect --dry-run --no-enrich --no-claude >"$out" 2>"$err" ||
     fail "a broken store failed the run" "$(cat "$out" "$err")"
 [ "$(grep -c "skipped opencode" "$err")" = 1 ] || fail "a broken store is not one line" "$(cat "$err")"
+
+# A rollback-journal database with a writer in a transaction is locked, not
+# read around.
+python3 - "$tmp/locked" "$metrics" <<'PY' || fail "a locked store was read or not reported once"
+import os, sqlite3, subprocess, sys
+home, metrics = sys.argv[1:]
+d = os.path.join(home, ".vscode-server/data/User/globalStorage/github.copilot-chat")
+os.makedirs(d)
+c = sqlite3.connect(os.path.join(d, "session-store.db"), isolation_level=None)
+c.execute("create table sessions (id text, cwd text, created_at text, updated_at text)")
+c.execute("create table turns (session_id text, turn_index int, timestamp text)")
+for i in range(3):
+    c.execute("insert into sessions values (?, '/x', '2026-10-08T10:00:00Z', '2026-10-08T10:00:00Z')", (f"c{i}",))
+c.execute("begin exclusive")
+c.execute("update sessions set cwd='/uncommitted'")
+r = subprocess.run([metrics, "collect", "--dry-run", "--no-enrich", "--no-claude"],
+                   env={**os.environ, "HOME": home}, capture_output=True, text=True)
+assert r.returncode == 0, r.stdout + r.stderr
+assert r.stderr.count("skipped copilot: OperationalError") == 1, r.stderr
+assert "copilot:" not in r.stdout, r.stdout
+PY
+
+# A Cursor session kept twice: the copy with more prompts stands, whatever
+# --since leaves in the window.
+git init -q -b main "$tmp/dupstore"
+python3 - "$tmp/dup" <<'PY'
+import json, os, sqlite3, sys
+T = 1791453600
+def copy(rel, created, prompts, mtime=None):
+    p = os.path.join(sys.argv[1], rel)
+    os.makedirs(os.path.dirname(p))
+    c = sqlite3.connect(p)
+    c.execute("create table meta (key text, value text)")
+    c.execute("create table blobs (id text, data blob)")
+    c.execute("insert into meta values ('0', ?)", (json.dumps({"createdAt": created * 1000}),))
+    for i in range(prompts):
+        c.execute("insert into blobs values (?, ?)", (str(i), json.dumps(
+            {"role": "user", "providerOptions": {"cursor": {"requestId": str(i)}}}).encode()))
+    c.commit()
+    c.close()
+    if mtime:
+        os.utime(p, (mtime, mtime))
+copy(".cursor/acp-sessions/cur-2/store.db", T, 1, T - 40 * 86400)
+copy(".cursor/chats/x/cur-2/store.db", T + 100, 0)
+PY
+dup() { HOME="$tmp/dup" AGENT_METRICS_STORE="$tmp/dupstore" "$metrics" collect --no-push --no-enrich --no-claude \
+    --since "$1" >"$out" 2>"$err" || fail "collect failed" "$(cat "$out" "$err")"; }
+dup 3
+! grep -rq cur-2 "$tmp/dupstore/sessions" 2>/dev/null ||
+    fail "the emptier copy was taken because the fuller one is older" "$(cat "$tmp"/dupstore/sessions/*.jsonl)"
+dup 90
+grep -q '"prompts":1,.*"session_id":"cur-2"' "$tmp"/dupstore/sessions/2026-10.jsonl ||
+    fail "the copy with more prompts did not stand" "$(cat "$tmp"/dupstore/sessions/*.jsonl)"
 
 # A second run changes nothing, and --no-claude leaves transcripts alone.
 mkdir -p "$fx/.claude/projects/-a"
